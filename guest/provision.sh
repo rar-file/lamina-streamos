@@ -16,9 +16,14 @@ ls -la /etc/netplan /etc/network /etc/systemd/network /etc/default/grub.d 2>&1 |
 
 echo "== DNS for the build (the image points at systemd-resolved, which is not running here)"
 if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then mv /etc/resolv.conf /etc/resolv.conf.lamina-orig; fi
-printf 'nameserver 10.0.2.3
-nameserver 1.1.1.1
+# libguestfs' appliance network is 169.254.0.0/16 with its DNS at 169.254.2.3 (QEMU user-net)
+printf 'nameserver 169.254.2.3
+nameserver 10.0.2.3
+nameserver 8.8.8.8
+options timeout:2 attempts:1
 ' > /etc/resolv.conf
+ip -4 addr 2>/dev/null || true; ip route 2>/dev/null || true; grep '^hosts' /etc/nsswitch.conf || true
+getent hosts deb.debian.org || echo "WARN: DNS still failing"
 
 echo "== packages"
 echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90lamina-norecommends
