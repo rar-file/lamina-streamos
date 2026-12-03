@@ -16,7 +16,7 @@ docker run --rm -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" debian:trixie bash -eux
   apt-get install -y --no-install-recommends build-essential cmake pkg-config xz-utils ca-certificates \
       libopus-dev libexpat1-dev libssl-dev libavahi-client-dev libcurl4-openssl-dev libevdev-dev \
       libudev-dev libavcodec-dev libavutil-dev libsdl2-dev uuid-dev
-  tar -C /work/me-src -xf /dl/me.tar.xz --strip-components=1
+  tar -C /work/me-src -xf /dl/me.tar.xz
   cmake -S /work/me-src -B /work/me-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
   cmake --build /work/me-src/build -j"$(nproc)"
   DESTDIR=/work/me-root cmake --install /work/me-src/build
