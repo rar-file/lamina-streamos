@@ -14,6 +14,12 @@ cat /etc/debian_version
 dpkg -l | grep -E 'netplan|ifupdown|systemd-networkd|systemd-resolved|network-manager|cloud-init|grub-(pc|efi)|linux-image' || true
 ls -la /etc/netplan /etc/network /etc/systemd/network /etc/default/grub.d 2>&1 || true
 
+echo "== DNS for the build (the image points at systemd-resolved, which is not running here)"
+if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then mv /etc/resolv.conf /etc/resolv.conf.lamina-orig; fi
+printf 'nameserver 10.0.2.3
+nameserver 1.1.1.1
+' > /etc/resolv.conf
+
 echo "== packages"
 echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90lamina-norecommends
 echo 'man-db man-db/auto-update boolean false' | debconf-set-selections || true
@@ -107,6 +113,8 @@ fi
 grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
 
 echo "== tidy"
+rm -f /etc/resolv.conf
+if [ -e /etc/resolv.conf.lamina-orig ] || [ -L /etc/resolv.conf.lamina-orig ]; then mv /etc/resolv.conf.lamina-orig /etc/resolv.conf; fi
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
 apt-get clean; rm -rf /var/lib/apt/lists/* /root/guest /var/log/*.log /var/log/apt/* /tmp/* /var/tmp/*
 echo "provision done"
