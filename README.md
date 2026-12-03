@@ -93,6 +93,13 @@ when it should not):
 4. the USB image booted as a USB stick under UEFI;
 5. (information only) the same with Secure Boot on.
 
+Timing numbers from CI are information only; no test fails on them. In particular the
+self-test's `render` is ~40 ms per frame in CI: GitHub's runners are themselves VMs, so our test
+VM is nested, and its emulated VGA memory is dirty-tracked by QEMU, which makes every write into
+screen memory slow (`selftest bench` shows conversion into RAM vs. into the screen buffer). This
+is CI-only: in VirtualBox on a normal PC the owner measured render 0.7-3 ms (decode 1.4 ms,
+present 1.0 ms, estimated total 22-27 ms over Tailscale with rtt 13 ms).
+
 The engine's ldd gate (every library present) runs inside the image build.
 
 ## The images
