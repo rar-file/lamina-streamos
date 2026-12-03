@@ -48,9 +48,16 @@ jobs:
           ls -l /dev/kvm
 
       - name: Install tools
+        timeout-minutes: 12
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 python3-pil apt-utils
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            if timeout 240 sudo apt-get $APT update &&                timeout 360 sudo apt-get $APT install -y --no-install-recommends                  libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 python3-pil apt-utils; then
+              break
+            fi
+            echo "apt attempt $i failed, retrying"; sleep 5
+          done
+          command -v virt-customize
           # passt fails under sudo on 24.04 runners (AppArmor); without it libguestfs uses QEMU's own user network
           sudo apt-get remove -y passt || true
 
