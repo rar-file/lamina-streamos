@@ -1,4 +1,4 @@
-# /etc/lamina/stream.conf: the ONE place that says which PC this laptop streams.
+# /etc/lamina/stream.conf: the ONE place that says which PC this laptop streams, and how.
 # Written at image build time from the workflow inputs.
 
 # PC running Sunshine (e.g. its Tailscale address).
@@ -7,21 +7,49 @@ LAMINA_HOST=@HOST@
 # Name shown on screen ("Connecting to <name>..."). Empty = ask the PC for its name.
 LAMINA_PC_LABEL="@LABEL@"
 
-# What to stream, and how.
+# What to stream.
 LAMINA_APP=Desktop
-LAMINA_RES=@RES@
-LAMINA_FPS=@FPS@
-LAMINA_BITRATE=@BITRATE@
 LAMINA_CODEC=H.264
 
-# Screen mode to force at start (VirtualBox VMSVGA starts small). Empty = leave it.
+# Stream size in a VM. "auto" = the screen's own size.
+LAMINA_RES=@RES@
+# On a real laptop (not a VM) use this instead; auto = the panel's own resolution and mode.
+LAMINA_RES_ON_HARDWARE=auto
+# Screen mode to use in a VM (VirtualBox starts small). Empty = the screen's preferred mode.
 LAMINA_SCREEN=@RES@
 
-# 1 = Moonlight's stats overlay (fps etc.) on top of the stream.
-LAMINA_STATS=0
+# Frames per second: 60, 90 or 120. Above 60 the PC must also render that fast
+# (a 120 Hz monitor on it, or a virtual display set to 120 Hz).
+LAMINA_FPS=@FPS@
 
-# Empty = a fresh random 4-digit PIN for each pairing attempt (shown on screen).
+# Bitrate in kbit/s (20000 = 20 Mbps, plenty for a 1080p desktop).
+LAMINA_BITRATE=@BITRATE@
+
+# direct = lamina-stream drives the screen itself (no compositor); cage = the v0 path.
+LAMINA_DISPLAY=direct
+
+# How frames reach the screen. immediate = flip at once (tearing allowed where the GPU can,
+# otherwise the newest frame on the next refresh); mailbox = always on the next refresh.
+# Never a queue: a frame that is overtaken is dropped.
+LAMINA_PRESENT=immediate
+
+# Lag meter at start: 0 = hidden (Ctrl+Alt+Shift+L shows/hides it any time), 1 = shown.
+LAMINA_LAGMETER=0
+
+# Seconds of self-test at boot (plays a recorded 1080p60 stream through the real decode and
+# display path, with the lag meter, then carries on as normal). 0 = off.
+LAMINA_SELFTEST=0
+
+# Sound: on/off. Device empty = the first sound card (ALSA "sysdefault").
+LAMINA_AUDIO=on
+LAMINA_AUDIO_DEVICE=
+
+# Empty = one random 4-digit PIN per boot, shown on screen until pairing succeeds.
 LAMINA_PIN=
 
 # Seconds to wait for the first video frame before giving up and retrying.
 LAMINA_CONNECT_TIMEOUT=120
+
+# This laptop's pairing identity (client key + certificate): made on the first boot of each
+# install and kept across boots, so the PC only needs the PIN once per install.
+LAMINA_KEYDIR=/var/lib/lamina/client

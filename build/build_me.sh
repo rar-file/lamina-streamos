@@ -34,6 +34,12 @@ docker run --rm -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v "$PWD/engine:/engine
   grep -q "HAVE_LAMINA" /work/me-src/build/CMakeFiles/moonlight.dir/flags.make
   DESTDIR=/work/me-root cmake --install /work/me-src/build
   ln -sf moonlight /work/me-root/usr/local/bin/lamina-stream
+  # GPL: licence, our notice and the exact patches travel inside the image
+  D=/work/me-root/usr/share/doc/lamina-stream
+  mkdir -p $D/patches
+  cp /work/me-src/LICENSE $D/LICENSE
+  cp /engine/NOTICE $D/NOTICE
+  cp /engine/patches/*.patch $D/patches/
   # runtime packages = owners of every shared library the binary + its own libs need
   export LD_LIBRARY_PATH=/work/me-root/usr/local/lib
   for f in /work/me-root/usr/local/bin/moonlight /work/me-root/usr/local/lib/*.so*; do ldd "$f"; done \

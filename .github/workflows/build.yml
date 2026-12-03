@@ -12,17 +12,17 @@ on:
         required: false
         default: "your PC"
       resolution:
-        description: "Screen + stream resolution"
+        description: "Stream resolution in a VM (real laptops use their panel's own)"
         required: true
         default: "1920x1080"
       fps:
-        description: "Stream frame rate"
+        description: "Stream frame rate: 60, 90 or 120 (above 60 the PC must render that fast)"
         required: true
         default: "60"
       bitrate:
         description: "Stream bitrate, kbit/s"
         required: true
-        default: "10000"
+        default: "20000"
 
 permissions:
   contents: read
@@ -30,13 +30,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       LAMINA_HOST: ${{ inputs.host }}
       LAMINA_LABEL: ${{ inputs.pc_label }}
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
+      IMG: lamina_streamos_v0_2
     steps:
       - uses: actions/checkout@v4
 
@@ -52,34 +53,61 @@ jobs:
         run: |
           APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
           for i in 1 2 3; do
-            if timeout 240 sudo apt-get $APT update &&                timeout 360 sudo apt-get $APT install -y --no-install-recommends                  libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 python3-pil apt-utils; then
+            if timeout 240 sudo apt-get $APT update && timeout 360 sudo apt-get $APT install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils ovmf squashfs-tools python3 python3-pil apt-utils xz-utils; then
               break
             fi
             echo "apt attempt $i failed, retrying"; sleep 5
           done
           command -v virt-customize
+          ls /usr/share/OVMF/
           # passt fails under sudo on 24.04 runners (AppArmor); without it libguestfs uses QEMU's own user network
           sudo apt-get remove -y passt || true
 
       - name: Build image (virt-customize)
         run: bash build/build.sh
 
-      - name: Test boot (as shipped; the PC is unreachable from GitHub)
-        run: python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 100 --res "$LAMINA_RES" --tag shipped
+      - name: "Test boot 1: as shipped, BIOS (the PC is unreachable from GitHub)"
+        run: |
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 75 --res "$LAMINA_RES" --tag shipped \
+            --expect "display: " --expect "audio: ok" --expect "splash shown: Connecting to your PC..."
 
-      - name: Test boot (fake PC on the runner, reaches the PIN screen)
+      - name: "Test boot 2: fake PC, self-test video + lag meter hotkey, PIN screen"
         run: |
           mkdir -p out/test
           python3 build/fakehost.py > out/test/fakehost.log 2>&1 &
-          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\n' > work/override.conf
-          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --override work/override.conf --tag pin
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=11\n' > work/override.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --override work/override.conf \
+            --tag pin --meter-test --expect "selftest done" --expect "stats selftest" --expect "pin " \
+            --expect "lag meter on" --expect "lag meter off" --expect "audio: ok"
 
-      - name: Package disk (compressed qcow2)
-        if: always()
+      - name: "Test boot 3: compositor fallback path (cage), fake PC"
         run: |
-          mkdir -p out/image
-          qemu-img convert -p -c -O qcow2 work/lamina.qcow2 out/image/lamina_streamos_v0.qcow2
-          cd out/image && sha256sum lamina_streamos_v0.qcow2 | tee lamina_streamos_v0.qcow2.sha256
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_DISPLAY=cage\n' > work/override-cage.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 90 --res "$LAMINA_RES" --override work/override-cage.conf \
+            --tag cage --expect "pin " --expect "splash shown"
+
+      - name: USB stick image (raw, BIOS + UEFI)
+        run: |
+          mkdir -p out/usb
+          qemu-img convert -p -O raw work/lamina.qcow2 "out/usb/$IMG.img"
+          ls -las out/usb
+
+      - name: "Test boot 4: the USB image as a USB stick, UEFI"
+        run: |
+          python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-uefi --uefi --usb \
+            --expect "display: " --expect "splash shown: Connecting to your PC..."
+
+      - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
+        continue-on-error: true
+        run: |
+          python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-secureboot --secureboot --usb \
+            --expect "display: "
+
+      - name: Compress USB image
+        run: |
+          cd out/usb
+          xz -T0 -6 -v "$IMG.img"
+          sha256sum "$IMG.img.xz" | tee "$IMG.img.xz.sha256"
           ls -la
 
       - name: Upload test results
@@ -94,10 +122,12 @@ jobs:
             work/provision.log
             work/customize.log
           if-no-files-found: warn
+          retention-days: 14
 
-      - name: Upload image
+      - name: Upload USB image (also the source of the VirtualBox .ova)
         uses: actions/upload-artifact@v4
         with:
-          name: image
-          path: out/image/
+          name: usb
+          path: out/usb/
           compression-level: 0
+          retention-days: 7

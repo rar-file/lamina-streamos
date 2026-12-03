@@ -1,8 +1,8 @@
 #!/bin/bash
-# provision.sh: turns the stock Debian 13 "generic" cloud image into StreamOS v0.
+# provision.sh: turns the stock Debian 13 "generic" cloud image into StreamOS.
 # Runs INSIDE the image under virt-customize (a chroot: no running systemd, no cloud-init).
 # Inputs (env): LAMINA_HOST LAMINA_LABEL LAMINA_RES LAMINA_FPS LAMINA_BITRATE
-# Expects: /root/guest (this folder) and /opt/moonlight (the extracted Moonlight AppImage).
+# Expects: /root/guest (this folder), /root/debs (offline apt repo), /root/me-root (the engine).
 set -euxo pipefail
 mkdir -p /var/lib/lamina
 exec > >(tee /var/lib/lamina/provision.log) 2>&1
@@ -11,8 +11,11 @@ export DEBIAN_FRONTEND=noninteractive
 
 echo "== image facts"
 cat /etc/debian_version
-dpkg -l | grep -E 'netplan|ifupdown|systemd-networkd|systemd-resolved|network-manager|cloud-init|grub-(pc|efi)|linux-image' || true
+dpkg -l | grep -E 'netplan|ifupdown|systemd-networkd|systemd-resolved|network-manager|cloud-init|grub-(pc|efi)|shim|linux-image|initramfs' || true
 ls -la /etc/netplan /etc/network /etc/systemd/network /etc/default/grub.d 2>&1 || true
+grep -rH '^MODULES' /etc/initramfs-tools/ 2>&1 || true
+lsblk -o NAME,SIZE,PARTTYPENAME,FSTYPE,MOUNTPOINT 2>&1 || true
+df -h / /boot/efi 2>&1 || true
 
 echo "== packages"
 echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90lamina-norecommends
@@ -40,20 +43,23 @@ else
     fi
 fi
 command -v cage
+command -v amixer
 
-echo "== Moonlight engine: moonlight-embedded (CLI only, no GUI)"
+echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI)"
 cp -a /root/me-root/. /
-chown -R root:root /usr/local
+chown -R root:root /usr/local /usr/share/lamina /usr/share/doc/lamina-stream
 rm -rf /root/me-root
 echo /usr/local/lib > /etc/ld.so.conf.d/lamina-local.conf
 ldconfig
 test -x /usr/local/bin/moonlight
+test -L /usr/local/bin/lamina-stream
+test -s /usr/share/lamina/selftest-1080p60.h264
 missing=0
 for f in /usr/local/bin/moonlight /usr/local/lib/*.so*; do
     m=$(ldd "$f" 2>&1 | grep 'not found' || true)
     if [ -n "$m" ]; then echo "MISSING ($f): $m"; missing=1; fi
 done
-[ "$missing" = 0 ] || { echo "FATAL: moonlight-embedded runtime libraries missing"; exit 1; }
+[ "$missing" = 0 ] || { echo "FATAL: stream engine runtime libraries missing"; exit 1; }
 /usr/local/bin/moonlight help 2>&1 | head -12 || true
 
 echo "== kiosk user + files"
@@ -61,7 +67,7 @@ id lamina 2>/dev/null || useradd --create-home --shell /usr/sbin/nologin --comme
 usermod -aG video,render,input,audio lamina
 passwd -l lamina
 install -d /usr/lib/lamina /usr/share/lamina /etc/lamina
-install -m 0755 "$G/lamina-session" "$G/lamina-splash.py" /usr/lib/lamina/
+install -m 0755 "$G/lamina-start" "$G/lamina-session" "$G/lamina-splash.py" /usr/lib/lamina/
 install -m 0644 "$G"/fonts/*.ttf /usr/share/lamina/
 sed -e "s|@HOST@|${LAMINA_HOST}|g" -e "s|@LABEL@|${LAMINA_LABEL}|g" -e "s|@RES@|${LAMINA_RES}|g" \
     -e "s|@FPS@|${LAMINA_FPS}|g" -e "s|@BITRATE@|${LAMINA_BITRATE}|g" "$G/stream.conf.in" > /etc/lamina/stream.conf
@@ -72,6 +78,11 @@ install -m 0644 "$G/pam.lamina-kiosk" /etc/pam.d/lamina-kiosk
 install -m 0644 "$G/90-lamina.rules" /etc/udev/rules.d/90-lamina.rules
 echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
+
+echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
+install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
+[ -z "$(ls -A /var/lib/lamina/client)" ] || { echo "FATAL: a client identity is baked into the image"; exit 1; }
+rm -rf /home/lamina/.cache/moonlight
 
 echo "== blank cursor theme (no mouse arrow on the status screens; the stream draws the PC's own cursor)"
 python3 - <<'PYCUR'
@@ -97,17 +108,43 @@ mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\n' > /etc/systemd/logind.conf.d/90-lamina.conf
 printf 'kernel.sysrq = 0\nkernel.printk = 3 3 3 3\n' > /etc/sysctl.d/90-lamina.conf
 
-echo "== network: DHCP on any wired NIC (VirtualBox NAT / QEMU user-net)"
+echo "== network: DHCP on any wired NIC (VirtualBox NAT / QEMU user-net / Ethernet / USB tethering)"
 mkdir -p /etc/systemd/network
-printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n' > /etc/systemd/network/90-lamina-dhcp.network
+# ClientIdentifier=mac: every laptop asks DHCP with its own NIC, even though all copies of the
+# image share one machine-id.
+printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n\n[DHCPv4]\nClientIdentifier=mac\n' > /etc/systemd/network/90-lamina-dhcp.network
 [ -x /usr/lib/systemd/systemd-networkd ] || [ -x /lib/systemd/systemd-networkd ] || apt-get install -y systemd-networkd || true
 systemctl enable systemd-networkd.service
 systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
+
+echo "== sound: ALSA straight to the card (no sound server adding latency)"
+systemctl unmask alsa-restore.service alsa-state.service 2>/dev/null || true
+ls /usr/share/alsa/cards 2>/dev/null | head -3 || true
 
 echo "== remove what a kiosk must not have"
 apt-get purge -y cloud-init openssh-server unattended-upgrades 2>/dev/null || apt-get purge -y cloud-init || true
 rm -rf /etc/cloud /var/lib/cloud
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+
+echo "== USB sticks on real laptops: UEFI removable path, all storage drivers in the initramfs"
+if [ -d /boot/efi/EFI ]; then
+    find /boot/efi -maxdepth 3 | sort
+    if [ ! -e /boot/efi/EFI/BOOT/BOOTX64.EFI ] && [ -e /boot/efi/EFI/debian/shimx64.efi ]; then
+        mkdir -p /boot/efi/EFI/BOOT
+        cp /boot/efi/EFI/debian/shimx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI
+    fi
+    for f in grubx64.efi mmx64.efi; do
+        [ -e /boot/efi/EFI/BOOT/$f ] || [ ! -e /boot/efi/EFI/debian/$f ] || cp /boot/efi/EFI/debian/$f /boot/efi/EFI/BOOT/$f
+    done
+    # shim's fallback (fbx64.efi) would write a boot entry into the laptop's firmware: never
+    rm -f /boot/efi/EFI/BOOT/fbx64.efi
+    find /boot/efi -maxdepth 3 | sort
+fi
+if ! grep -rqs '^MODULES=most' /etc/initramfs-tools/initramfs.conf /etc/initramfs-tools/conf.d/ \
+   || grep -rqs '^MODULES=dep' /etc/initramfs-tools/conf.d/; then
+    printf 'MODULES=most\n' > /etc/initramfs-tools/conf.d/90-lamina-usb
+    update-initramfs -u -k all
+fi
 
 echo "== GRUB: no menu, quiet boot, editing locked"
 cat > /etc/default/grub.d/90-lamina.cfg <<EOF
@@ -118,7 +155,7 @@ GRUB_DISABLE_RECOVERY=true
 GRUB_DISABLE_OS_PROBER=true
 GRUB_TERMINAL=console
 GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
-GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty1 consoleblank=0 video=${LAMINA_RES}"
+GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty1 consoleblank=0"
 EOF
 set +x   # never log the GRUB password
 PW=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
@@ -143,4 +180,5 @@ grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
 echo "== tidy"
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
 apt-get clean; rm -rf /var/lib/apt/lists/* /root/guest /var/log/*.log /var/log/apt/* /tmp/* /var/tmp/*
+df -h / 2>&1 || true
 echo "provision done"

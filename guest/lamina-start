@@ -1,0 +1,54 @@
+#!/bin/bash
+# lamina-start: what the kiosk service runs on tty1, as the locked "lamina" user. Never returns
+# on purpose; if it exits, systemd starts the kiosk again a second later.
+#
+#   1. lamina-stream (default): one program that drives the screen itself (KMS, no compositor)
+#      and is the whole kiosk: our status screens, pairing, the PC's desktop, reconnecting.
+#   2. The v0 path, used only if this machine has no usable KMS display (lamina-stream exits 3)
+#      or lamina-stream keeps crashing: cage + lamina-session + our splash, same patched engine.
+set -u
+set -a
+# shellcheck source=/dev/null
+. /etc/lamina/stream.conf
+# test hook: a QEMU test run can override settings (written by lamina-override.service)
+# shellcheck source=/dev/null
+[ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
+set +a
+RUN="${XDG_RUNTIME_DIR:-/tmp}/lamina"
+mkdir -p "$RUN"
+
+mark() {
+    logger -t lamina -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+
+# A real laptop (not a VM): stream at the panel's own resolution, in its own mode.
+virt=$(systemd-detect-virt 2>/dev/null || true)
+if [ "${virt:-none}" = none ] && [ -n "${LAMINA_RES_ON_HARDWARE:-}" ]; then
+    LAMINA_RES=$LAMINA_RES_ON_HARDWARE
+    LAMINA_SCREEN=
+fi
+export LAMINA_RES LAMINA_SCREEN
+
+# Sound is plain ALSA (no sound server in the way): make sure the usual controls are up.
+for c in Master PCM Front Speaker Headphone; do
+    amixer -q sset "$c" 90% unmute >/dev/null 2>&1 || true
+done
+
+fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
+if [ "${LAMINA_DISPLAY:-direct}" = direct ] && [ "$fails" -lt 3 ]; then
+    /usr/local/bin/lamina-stream
+    rc=$?
+    if [ "$rc" != 3 ]; then
+        echo $((fails + 1)) > "$RUN/direct-fails"
+        mark "lamina-stream exited rc=$rc (restart $((fails + 1)))"
+        exit "$rc"
+    fi
+    mark "display: no direct display here, using the compositor path"
+fi
+
+# v0 path: cage runs ONE program (lamina-session); software rendering, invisible pointer.
+export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland
+export XCURSOR_THEME=lamina-blank XCURSOR_SIZE=24
+exec /usr/bin/cage -d -- /usr/lib/lamina/lamina-session

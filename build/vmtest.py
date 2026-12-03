@@ -1,45 +1,79 @@
 #!/usr/bin/env python3
 """vmtest.py: boot the built disk in QEMU (KVM if available), watch the guest's timing marks and
-take screenshots over QMP. Disk is opened with -snapshot, so the image is never changed.
+take screenshots over QMP. Disks are opened with -snapshot, so the image is never changed.
 
 usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080] [--tag NAME]
+                 [--uefi] [--secureboot] [--usb] [--expect TEXT ...] [--meter-test]
 
   --override FILE   pass FILE as fw_cfg opt/lamina/stream.conf (the guest's test hook)
-Writes OUTDIR/<tag>-*.png, OUTDIR/<tag>-markers.log, -journal.log, -serial.log, -timeline.txt
+  --uefi            q35 + OVMF (UEFI) instead of pc + SeaBIOS
+  --secureboot      UEFI with Secure Boot enforced (Microsoft keys enrolled)
+  --usb             the disk is a USB stick (usb-storage on xHCI) instead of virtio
+  --expect TEXT     fail unless a guest marker containing TEXT appears (repeatable)
+  --meter-test      after the PIN screen: Ctrl+Alt+Shift+L -> the lag meter must appear;
+                    again -> it must be gone
+
+Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
+be empty unless the meter was switched on (it is off by default). Screens taken while the
+self-test plays its video are exempt from the graphite rule (that picture is ours too) and kept.
+Writes OUTDIR/<tag>-*.png, -markers.log, -journal.log, -serial.log, -timeline.txt, -summary.txt
 """
-import argparse, json, os, socket, subprocess, sys, time
+import argparse, glob, json, os, shutil, socket, subprocess, sys, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("disk"); ap.add_argument("out")
 ap.add_argument("--seconds", type=int, default=150)
 ap.add_argument("--override"); ap.add_argument("--res", default="1920x1080")
 ap.add_argument("--tag", default="boot")
+ap.add_argument("--uefi", action="store_true"); ap.add_argument("--secureboot", action="store_true")
+ap.add_argument("--usb", action="store_true")
+ap.add_argument("--expect", action="append", default=[])
+ap.add_argument("--meter-test", action="store_true")
 a = ap.parse_args()
+if a.secureboot:
+    a.uefi = True
 os.makedirs(a.out, exist_ok=True)
 P = lambda n: os.path.abspath(os.path.join(a.out, f"{a.tag}-{n}"))
 qmp_path = P("qmp.sock")
-for f in (qmp_path,):
-    if os.path.exists(f): os.remove(f)
+if os.path.exists(qmp_path):
+    os.remove(qmp_path)
 xres, yres = a.res.split("x")
 kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
-cmd = ["qemu-system-x86_64", "-machine", "pc" + (",accel=kvm" if kvm else ""),
-       "-cpu", "host" if kvm else "max", "-smp", "2", "-m", "2048",
-       "-drive", f"file={a.disk},if=virtio,format=qcow2", "-snapshot",
-       "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
-       "-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=32",
-       "-device", "qemu-xhci", "-device", "usb-tablet",
-       "-display", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
-       "-serial", f"file:{P('serial.log')}",
-       "-device", "virtio-serial-pci",
-       "-chardev", f"file,id=mk,path={P('markers.log')}",
-       "-device", "virtserialport,chardev=mk,name=lamina.markers",
-       "-chardev", f"file,id=jr,path={P('journal.log')}",
-       "-device", "virtserialport,chardev=jr,name=lamina.journal"]
+fmt = "raw" if a.disk.endswith((".img", ".raw")) else "qcow2"
+
+machine = ("q35" if a.uefi else "pc") + (",accel=kvm" if kvm else "") + (",smm=on" if a.secureboot else "")
+cmd = ["qemu-system-x86_64", "-machine", machine, "-cpu", "host" if kvm else "max", "-smp", "2", "-m", "2048"]
+if a.uefi:
+    code = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd" if a.secureboot else "/usr/share/OVMF/OVMF_CODE_4M.fd"
+    vars_src = "/usr/share/OVMF/OVMF_VARS_4M.ms.fd" if a.secureboot else "/usr/share/OVMF/OVMF_VARS_4M.fd"
+    vars_copy = P("ovmf-vars.fd")
+    shutil.copyfile(vars_src, vars_copy)
+    cmd += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}"]
+    if a.secureboot:
+        cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
+cmd += ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"]
+if a.usb:
+    cmd += ["-drive", f"file={a.disk},if=none,id=stick,format={fmt},snapshot=on",
+            "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,removable=on"]
+else:
+    cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}", "-snapshot"]
+cmd += ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+        "-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
+        "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
+        "-display", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
+        "-serial", f"file:{P('serial.log')}",
+        "-device", "virtio-serial-pci",
+        "-chardev", f"file,id=mk,path={P('markers.log')}",
+        "-device", "virtserialport,chardev=mk,name=lamina.markers",
+        "-chardev", f"file,id=jr,path={P('journal.log')}",
+        "-device", "virtserialport,chardev=jr,name=lamina.journal"]
 if a.override:
     cmd += ["-fw_cfg", f"name=opt/lamina/stream.conf,file={os.path.abspath(a.override)}"]
 print(" ".join(cmd), flush=True)
 t0 = time.monotonic()
 vm = subprocess.Popen(cmd)
+
 
 def qmp():
     for _ in range(100):
@@ -51,19 +85,47 @@ def qmp():
     f.readline(); f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n"); f.flush(); f.readline()
     return f
 
+
 q = qmp()
-def shot(name):
-    path = P(name + ".png")
-    q.write(json.dumps({"execute": "screendump", "arguments": {"filename": path, "format": "png"}}) + "\n"); q.flush()
+
+
+def qcmd(obj):
+    q.write(json.dumps(obj) + "\n"); q.flush()
     while True:
         r = json.loads(q.readline())
         if "return" in r or "error" in r:
-            break
-    print(f"[{time.monotonic()-t0:6.1f}s] screenshot {path} {r.get('error','')}", flush=True)
+            return r
 
-timeline, seen, n_shot, last_periodic = [], 0, 0, 0
+
+exempt = set()     # screenshots that show our self-test video
+
+
+def shot(name, video=False):
+    path = P(name + ".png")
+    r = qcmd({"execute": "screendump", "arguments": {"filename": path, "format": "png"}})
+    if video:
+        exempt.add(os.path.basename(path))
+    print(f"[{time.monotonic()-t0:6.1f}s] screenshot {path} {r.get('error', '')}", flush=True)
+
+
+def hotkey_meter():
+    r = qcmd({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k}
+              for k in ("ctrl", "alt", "shift", "l")], "hold-time": 150}})
+    print(f"[{time.monotonic()-t0:6.1f}s] sent Ctrl+Alt+Shift+L {r.get('error', '')}", flush=True)
+
+
+timeline, seen, last_periodic = [], 0, 0.0
 want = [("splash shown", "connecting"), ("pin ", "pin"), ("paired", "paired"), ("streaming", "streaming")]
 taken = set()
+in_selftest, selftest_grace, selftest_shot_due = False, 0.0, None
+meter_shots = []
+pending = []       # [due, what]: what = ("shot", name) | ("key",) ; postponed while the self-test plays
+
+
+def meter_on_shot():
+    shot("meter-on"); meter_shots.append("meter-on")
+
+
 end = t0 + a.seconds
 while time.monotonic() < end and vm.poll() is None:
     time.sleep(0.25)
@@ -75,36 +137,83 @@ while time.monotonic() < end and vm.poll() is None:
     for line in lines[seen:]:
         timeline.append(f"host+{now:6.1f}s  {line}")
         print(timeline[-1], flush=True)
+        if "selftest start" in line:
+            in_selftest, selftest_shot_due = True, now + 5.0
+        if "selftest done" in line:
+            in_selftest, selftest_grace = False, now + 3.0
         for key, name in want:
             if key in line and name not in taken:
                 taken.add(name)
-                time.sleep(2.0 if name != "streaming" else 6.0)   # let the frame settle
-                shot(name)
+                d = now + (6.0 if name == "streaming" else 2.0)    # let the frame settle
+                pending.append([d, lambda n=name: shot(n)])
+                if name == "pin" and a.meter_test:
+                    pending += [[d + 0.2, hotkey_meter], [d + 2.7, meter_on_shot],
+                                [d + 2.9, hotkey_meter], [d + 5.4, lambda: shot("meter-off")]]
     seen = len(lines)
+    pending.sort(key=lambda p: p[0])
+    now = time.monotonic() - t0
+    if in_selftest or now < selftest_grace:
+        for p in pending:
+            p[0] += 0.25           # our screens come back after the self-test
+    while pending and now >= pending[0][0]:
+        pending.pop(0)[1]()
+    if selftest_shot_due is not None and now >= selftest_shot_due:
+        selftest_shot_due = None
+        shot("selftest-video", video=True)
     if now - last_periodic >= 20:
-        last_periodic = now; n_shot += 1; shot(f"t{int(now):03d}")
+        last_periodic = now
+        video = in_selftest or now < selftest_grace
+        shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
+dead = vm.poll() is not None
 shot("final")
-q.write(json.dumps({"execute": "quit"}) + "\n"); q.flush()
-vm.wait(timeout=30)
+try:
+    qcmd({"execute": "quit"})
+except Exception:
+    pass
+try:
+    vm.wait(timeout=30)
+except subprocess.TimeoutExpired:
+    vm.kill()
 open(P("timeline.txt"), "w").write("\n".join(timeline) + "\n")
 
-# Every screen in a CI test must be OUR screen: graphite background with text on it.
-# (No PC is reachable from CI, so a stream never starts here.) Catches a blank screen and any
-# Moonlight window/dialog showing through.
-import glob
+# ------------------------------------------------------------------ checks
 from PIL import Image
-bad = []
+BG = (0x2C, 0x2D, 0x30)
+bad, notes = [], []
 for f in sorted(glob.glob(P("*.png"))):
+    base = os.path.basename(f)
     img = Image.open(f).convert("RGB")
-    colours = img.getcolors(maxcolors=1 << 22) or []
     n = img.width * img.height
+    if base in exempt:
+        print(f"vid {base}: self-test video (exempt)", flush=True)
+        continue
+    colours = img.getcolors(maxcolors=1 << 22) or []
     top_count, top_rgb = max(colours) if colours else (n, (0, 0, 0))
-    ok = top_rgb == (0x2C, 0x2D, 0x30) and len(colours) >= 3 and top_count / n < 0.999
-    print(f"{'ok ' if ok else 'BAD'} {os.path.basename(f)}: dominant #{'%02x%02x%02x' % top_rgb} "
-          f"{top_count / n:.1%}, {len(colours)} colours", flush=True)
-    if not ok:
-        bad.append(os.path.basename(f))
+    ours = top_rgb == BG and len(colours) >= 3 and top_count / n < 0.999
+    # the lag meter lives in the top-left corner: empty unless it was switched on
+    corner = img.crop((0, 0, int(img.width * 0.3), int(img.height * 0.35)))
+    ink = sum(c for c, rgb in (corner.getcolors(maxcolors=1 << 22) or []) if rgb != BG)
+    meter_ok = ink > 300 if base.endswith("meter-on.png") else ink == 0
+    print(f"{'ok ' if ours and meter_ok else 'BAD'} {base}: dominant #{'%02x%02x%02x' % top_rgb} "
+          f"{top_count / n:.1%}, {len(colours)} colours, meter corner ink {ink}", flush=True)
+    if not ours:
+        bad.append(base + " (not our screen)")
+    elif not meter_ok:
+        bad.append(base + (" (lag meter missing)" if base.endswith("meter-on.png") else " (lag meter showing)"))
+
+text = open(P("markers.log"), encoding="utf-8", errors="replace").read() if os.path.exists(P("markers.log")) else ""
+for e in a.expect:
+    if e not in text:
+        bad.append(f"marker never seen: {e!r}")
+if a.meter_test and "meter-on" not in meter_shots:
+    bad.append("lag meter test never ran (no PIN screen)")
+if dead:
+    bad.append("QEMU exited early")
+
+summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video:", "lag meter", "config:"))]
+open(P("summary.txt"), "w").write("\n".join(summary) + "\n")
+print("---- summary\n" + "\n".join(summary), flush=True)
 if bad:
-    print("FAIL: not our screen in: " + ", ".join(bad), flush=True)
+    print("FAIL: " + "; ".join(bad), flush=True)
     sys.exit(1)
 print("done", flush=True)

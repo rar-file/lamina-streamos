@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 [[ "$LAMINA_HOST" =~ ^[A-Za-z0-9.:-]+$ ]]           || { echo "bad host"; exit 1; }
 [[ "$LAMINA_LABEL" =~ ^[A-Za-z0-9\ ._-]{0,40}$ ]]   || { echo "bad label"; exit 1; }
 [[ "$LAMINA_RES" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]      || { echo "bad resolution"; exit 1; }
-[[ "$LAMINA_FPS" =~ ^[0-9]{2,3}$ ]]                 || { echo "bad fps"; exit 1; }
+[[ "$LAMINA_FPS" =~ ^(30|60|90|120|144)$ ]]         || { echo "bad fps (30/60/90/120/144)"; exit 1; }
 [[ "$LAMINA_BITRATE" =~ ^[0-9]{3,6}$ ]]             || { echo "bad bitrate"; exit 1; }
 
 DEB_URL=https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-generic-amd64-20261130-2678.qcow2
@@ -27,8 +27,11 @@ bash build/build_me.sh
 bash build/fetch_debs.sh
 
 cp dl/debian.qcow2 work/lamina.qcow2
+# 4 GiB: room for laptop firmware; the root partition is the last one, so it simply grows.
+qemu-img resize work/lamina.qcow2 4G
 export LIBGUESTFS_BACKEND=direct
 sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network \
+    --run-command 'growpart /dev/sda 1 && resize2fs /dev/sda1 || echo "WARN: root not grown"' \
     --copy-in guest:/root \
     --copy-in dl/debs:/root \
     --copy-in work/me-root:/root \

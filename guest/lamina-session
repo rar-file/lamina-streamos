@@ -12,8 +12,13 @@ set -u
 # shellcheck source=/dev/null
 [ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
 : "${LAMINA_HOST:=10.0.2.2}" "${LAMINA_PC_LABEL:=}" "${LAMINA_APP:=Desktop}"
-: "${LAMINA_RES:=1920x1080}" "${LAMINA_FPS:=60}" "${LAMINA_BITRATE:=10000}" "${LAMINA_CODEC:=H.264}"
+: "${LAMINA_RES:=1920x1080}" "${LAMINA_FPS:=60}" "${LAMINA_BITRATE:=20000}" "${LAMINA_CODEC:=H.264}"
 : "${LAMINA_SCREEN:=}" "${LAMINA_PIN:=}" "${LAMINA_CONNECT_TIMEOUT:=120}"
+: "${LAMINA_KEYDIR:=/var/lib/lamina/client}"
+[ "$LAMINA_RES" = auto ] && LAMINA_RES=1920x1080
+# lag meter + present mode reach the engine through the environment
+export LAMINA_LAGMETER LAMINA_PRESENT 2>/dev/null || true
+KEYS=(-keydir "$LAMINA_KEYDIR")   # the same pairing identity as lamina-stream
 
 RUN="$XDG_RUNTIME_DIR/lamina"; mkdir -p "$RUN"
 MARK=/dev/virtio-ports/lamina.markers
@@ -66,7 +71,7 @@ label() {  # what we call the PC on screen
 }
 reachable() { curl -s -m 4 -o /dev/null "http://$LAMINA_HOST:47989/serverinfo"; }
 # paired? moonlight-embedded's "list" refuses with "You must pair with the PC first"
-paired() { timeout 30 stdbuf -oL -eL "$MOONLIGHT" list "$LAMINA_HOST" > "$RUN/list.log" 2>&1; }
+paired() { timeout 30 stdbuf -oL -eL "$MOONLIGHT" list "${KEYS[@]}" "$LAMINA_HOST" > "$RUN/list.log" 2>&1; }
 
 # run_ml MODE ARGS... : run moonlight-embedded, output line-buffered into a log (+ journal copy)
 run_ml() {
@@ -129,7 +134,7 @@ while true; do
         PIN=$(pin)
         status "Pairing with $NAME. PIN $PIN"
         [ "${PIN_MARKED:-}" = "$PIN" ] || { mark "pin $PIN"; PIN_MARKED=$PIN; }
-        run_ml pair pair -pin "$PIN" "$LAMINA_HOST"; rc=$?
+        run_ml pair pair "${KEYS[@]}" -pin "$PIN" "$LAMINA_HOST"; rc=$?
         mark "pair: rc=$rc $(tr '\n' ' ' < "$RUN/moonlight-pair.log" | cut -c1-200)"
         if grep -q -i -E 'succes+fully paired|already paired' "$RUN/moonlight-pair.log"; then
             rm -f "$RUN/pin"; mark "paired"
@@ -141,7 +146,7 @@ while true; do
     status "Connecting to $NAME..."
     W=${LAMINA_RES%x*}; H=${LAMINA_RES#*x}
     CODEC=h264; case "$LAMINA_CODEC" in H.265|HEVC|hevc|h265) CODEC=h265;; AV1|av1) CODEC=av1;; esac
-    run_ml stream stream -app "$LAMINA_APP" -width "$W" -height "$H" -fps "$LAMINA_FPS" \
+    run_ml stream stream "${KEYS[@]}" -app "$LAMINA_APP" -width "$W" -height "$H" -fps "$LAMINA_FPS" \
         -bitrate "$LAMINA_BITRATE" -codec "$CODEC" -platform sdl -nosops "$LAMINA_HOST"
     mark "stream: exited: $(tail -n 3 "$RUN/moonlight-stream.log" | tr '\n' ' ' | cut -c1-200)"
     status "Reconnecting..."

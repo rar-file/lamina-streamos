@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 rm -rf dl/debs; mkdir -p dl/debs
 cat guest/packages.txt work/me-runtime-packages.txt 2>/dev/null | grep -E '^[a-z0-9]' | sort -u > work/all-packages.txt
 docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/work/all-packages.txt:/packages.txt:ro" debian:trixie bash -euxc '
-  apt-get update
+  # firmware for real laptops (GPU, Ethernet) lives in Debian main archive component non-free-firmware
+  sed -i "s/^Components: main$/Components: main non-free-firmware/" /etc/apt/sources.list.d/debian.sources
+  apt-get -o Acquire::Retries=3 update
   want=""
   for p in $(cat /packages.txt); do
     if apt-cache show "$p" >/dev/null 2>&1; then want="$want $p"; else echo "WARN: no package $p in trixie"; fi
