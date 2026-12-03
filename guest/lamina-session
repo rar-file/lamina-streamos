@@ -49,7 +49,7 @@ export QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
 
 status "Connecting..."
 # The splash: restarted if it ever dies.
-( while true; do /usr/bin/python3 /usr/lib/lamina/lamina-splash.py >> "$RUN/splash.log" 2>&1; sleep 1; done ) &
+( while true; do /usr/bin/python3 /usr/lib/lamina/lamina-splash.py 2>&1 | logger -t lamina-splash; sleep 1; done ) &
 mark "session started host=$LAMINA_HOST"
 
 label() {  # what we call the PC on screen
@@ -59,6 +59,9 @@ label() {  # what we call the PC on screen
     echo "${n:-your PC}"
 }
 reachable() { curl -s -m 4 -o /dev/null "http://$LAMINA_HOST:47989/serverinfo"; }
+# Moonlight keeps the PC's certificate once paired: the one reliable "paired" signal.
+MLCONF="$HOME/.config/Moonlight Game Streaming Project/Moonlight.conf"
+paired_ok() { grep -q 'srvcert=@ByteArray(-----BEGIN' "$MLCONF" 2>/dev/null; }
 
 # run_ml MODE ARGS... : run Moonlight; keep our splash on top of Moonlight's own pages until the
 # stream window itself appears; kill it if it hangs or stops on an error dialog.
@@ -68,6 +71,8 @@ run_ml() {
     : > "$log"
     "$MOONLIGHT" "$@" >> "$log" 2>&1 &
     local pid=$!
+    ( tail -n +1 -F "$log" 2>/dev/null | logger -t "moonlight-$mode" ) &   # journal copy (debug)
+    local tailpid=$!
     t0=$(date +%s)
     while kill -0 "$pid" 2>/dev/null; do
         sleep 1; now=$(date +%s)
@@ -87,10 +92,13 @@ run_ml() {
             fi
         else  # pair: Moonlight's own pairing dialog stays under the splash, which shows the PIN
             [ $(( (now - t0) % 3 )) = 0 ] && raise
+            if paired_ok; then sleep 3; kill "$pid" 2>/dev/null; break; fi   # done; skip any dialog
             if [ $((now - t0)) -gt 600 ]; then mark "pair: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break; fi
         fi
     done
-    wait "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null; local rc=$?
+    sleep 1; kill "$tailpid" 2>/dev/null; pkill -P "$tailpid" 2>/dev/null
+    return $rc
 }
 
 while true; do
@@ -113,7 +121,7 @@ while true; do
         [ "${PIN_MARKED:-}" = "$PIN" ] || { mark "pin $PIN"; PIN_MARKED=$PIN; }
         run_ml pair pair "$LAMINA_HOST" --pin "$PIN"; rc=$?
         mark "pair: rc=$rc $(tail -n 4 "$RUN/moonlight-pair.log" | tr '\n' ' ' | cut -c1-300)"
-        if [ $rc = 0 ] && ! grep -q -i -E 'fail|error|wrong|incorrect' "$RUN/moonlight-pair.log"; then
+        if paired_ok; then
             touch "$PAIRED"; rm -f "$RUN/pin"; mark "paired"
         else
             sleep 5      # same PIN stays on screen; try again

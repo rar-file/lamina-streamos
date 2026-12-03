@@ -201,7 +201,7 @@ def main():
         st["serial"] = None
         while st["serial"] is None:
             wl.dispatch(on_event, block=True)
-        wl.send(xs, 3, u32(st["serial"]))                  # ack_configure
+        wl.send(xs, 4, u32(st["serial"]))                  # ack_configure (xdg_surface opcode 4)
         w, h = st["size"] if st["size"] != (0, 0) else (1280, 720)
         buf = buffer_for(w, h)
         if pool["drawn"] != text:
