@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Thu, 3 Dec 2026 22:19:55 +0000
+Subject: [PATCH] Input for a kiosk: no quit combo, always grabbed,
+ Ctrl+Alt+Shift+L hotkey, absolute pointers
+
+---
+ src/input/evdev.c | 38 +++++++++++++++++++++++++++++++++++++-
+ src/input/sdl.c   |  7 +++++++
+ 2 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index e938a8f..4386f3a 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -63,6 +63,9 @@ struct input_device {
+   bool is_keyboard;
+   bool is_mouse;
+   bool is_touchscreen;
++  bool is_tablet;          // Lamina: absolute pointer (VirtualBox/QEMU USB tablet, pen tablets)
++  int absX, absY, absMinX, absMinY, absRangeX, absRangeY;
++  bool absMoved;
+   int rotate;
+   struct mapping* map;
+   int key_map[KEY_CNT];
+@@ -134,6 +137,11 @@ static bool waitingToExitOnModifiersUp = false;
+ 
+ int evdev_gamepads = 0;
+ 
++// Lamina kiosk: never quit on Ctrl+Alt+Shift+Q (there is nothing to quit to), and report
++// Ctrl+Alt+Shift+<key> hotkeys (L = lag meter) instead of sending them to the PC.
++bool evdev_kiosk_mode = false;
++void (*evdev_hotkey_handler)(int key) = NULL;
++
+ #define ACTION_MODIFIERS (MODIFIER_SHIFT|MODIFIER_ALT|MODIFIER_CTRL)
+ #define QUIT_KEY KEY_Q
+ #define QUIT_BUTTONS (PLAY_FLAG|BACK_FLAG|LB_FLAG|RB_FLAG)
+@@ -327,6 +335,10 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+ 
+   switch (ev->type) {
+   case EV_SYN:
++    if (dev->is_tablet && dev->absMoved) {
++      LiSendMousePositionEvent(dev->absX - dev->absMinX, dev->absY - dev->absMinY, dev->absRangeX, dev->absRangeY);
++      dev->absMoved = false;
++    }
+     if (dev->mouseDeltaX != 0 || dev->mouseDeltaY != 0) {
+       switch (dev->rotate) {
+       case 90:
+@@ -406,8 +418,15 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+           dev->modifiers &= ~modifier;
+       }
+ 
++      // Lamina hotkeys: Ctrl+Alt+Shift+L toggles the lag meter (never sent to the PC)
++      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && ev->code == KEY_L) {
++        if (ev->value == 1 && evdev_hotkey_handler)
++          evdev_hotkey_handler('L');
++        return true;
++      }
++
+       // After the quit key combo is pressed, quit once all keys are raised
+-      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
++      if (!evdev_kiosk_mode && (dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
+           ev->code == QUIT_KEY && ev->value != 0) {
+         waitingToExitOnModifiersUp = true;
+         return true;
+@@ -617,6 +636,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+       break;
+     }
+ 
++    if (dev->is_tablet) {
++      if (ev->code == ABS_X) { dev->absX = ev->value; dev->absMoved = true; }
++      else if (ev->code == ABS_Y) { dev->absY = ev->value; dev->absMoved = true; }
++      break;
++    }
++
+     if (dev->map == NULL)
+       break;
+ 
+@@ -905,6 +930,17 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+   devices[dev].is_keyboard = is_keyboard;
+   devices[dev].is_mouse = is_mouse;
+   devices[dev].is_touchscreen = is_touchscreen;
++  if (!is_gamepad && !is_touchscreen && is_mouse &&
++      libevdev_has_event_code(evdev, EV_ABS, ABS_X) && libevdev_has_event_code(evdev, EV_ABS, ABS_Y)) {
++    devices[dev].is_tablet = true;
++    devices[dev].absMinX = libevdev_get_abs_minimum(evdev, ABS_X);
++    devices[dev].absMinY = libevdev_get_abs_minimum(evdev, ABS_Y);
++    int rx = libevdev_get_abs_maximum(evdev, ABS_X) - devices[dev].absMinX;
++    int ry = libevdev_get_abs_maximum(evdev, ABS_Y) - devices[dev].absMinY;
++    devices[dev].absRangeX = rx < 1 ? 1 : (rx > 32767 ? 32767 : rx);
++    devices[dev].absRangeY = ry < 1 ? 1 : (ry > 32767 ? 32767 : ry);
++    printf("Absolute pointer: %s\n", name);
++  }
+   devices[dev].rotate = rotate;
+   devices[dev].touchDownX = TOUCH_UP;
+   devices[dev].touchDownY = TOUCH_UP;
+diff --git a/src/input/sdl.c b/src/input/sdl.c
+index 72a2a3e..943020f 100644
+--- a/src/input/sdl.c
++++ b/src/input/sdl.c
+@@ -511,6 +511,13 @@ int sdlinput_handle_event(SDL_Window* window, SDL_Event* event) {
+       modifiers |= MODIFIER_META;
+     }
+ 
++    // Lamina: Ctrl+Alt+Shift+L toggles the lag meter and is never sent to the PC
++    if ((modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && event->key.keysym.sym == SDLK_l) {
++      if (event->type == SDL_KEYDOWN && !event->key.repeat)
++        return SDL_TOGGLE_LAGMETER;
++      return SDL_NOTHING;
++    }
++
+     LiSendKeyboardEvent(0x80 << 8 | button, event->type==SDL_KEYDOWN?KEY_ACTION_DOWN:KEY_ACTION_UP, modifiers);
+ 
+     // Quit the stream if all the required quit keys are down

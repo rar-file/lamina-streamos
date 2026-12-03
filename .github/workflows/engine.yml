@@ -1,0 +1,30 @@
+name: engine
+
+# Quick check: build only the patched stream engine (lamina-stream) for Debian 13. ~3 min.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "v0.2" ]
+    paths: [ "engine/**", "build/build_me.sh", ".github/workflows/engine.yml" ]
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine (debian:trixie container)
+        run: bash build/build_me.sh
+      - name: Upload engine
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: |
+            work/me-root/
+            work/me-build.log
+            work/me-runtime-packages.txt
+          if-no-files-found: warn

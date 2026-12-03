@@ -1,0 +1,28 @@
+Lamina StreamOS stream engine (lamina-stream)
+=============================================
+
+The stream engine in StreamOS is Moonlight Embedded 2.7.1
+(https://github.com/moonlight-stream/moonlight-embedded), Copyright (C) Iwan Timmer and the
+Moonlight contributors, with the moonlight-common-c library it bundles. It is free software
+under the GNU General Public License, version 3 or later (GPL-3.0-or-later). Its full licence
+text ships inside the upstream release tarball (LICENSE) and is installed with the image.
+
+The files in engine/patches/ are our modifications to it. They are applied, in order, to the
+unmodified upstream release tarball (pinned by SHA-256 in build/build_me.sh) when the image is
+built. The patches, and the new files they add under src/lamina/, are Copyright (C) 2026 Lamina
+and are licensed under the same GPL-3.0-or-later terms. The complete corresponding source of the
+engine in any StreamOS image is: that tarball + these patches + build/build_me.sh.
+
+  0001  Low-latency decode and present: FFmpeg low-delay with slice threads only (no frame
+        threads), the first decoder that opens is used; the SDL path presents without a vsync
+        queue and only the newest frame (older undisplayed frames are dropped).
+  0002  Input for a kiosk: no quit key combo, devices stay grabbed, Ctrl+Alt+Shift+L toggles
+        the lag meter (never sent to the PC), absolute pointers (VirtualBox/QEMU tablets).
+  0003  libgamestream for a long-running process: re-initialisable HTTP client, connect and
+        request timeouts, no certificate leak on repeated init.
+  0004  lamina-stream: one process that drives the display directly (KMS, no compositor),
+        draws our status screens, pairs, streams and reconnects forever; the hidden lag meter
+        (stats from moonlight-common-c's per-frame timestamps, host latency, RTT, and page-flip
+        times); a self-test that plays a recorded stream through the same path.
+
+Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.

@@ -1,0 +1,279 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Thu, 3 Dec 2026 22:19:54 +0000
+Subject: [PATCH] Low-latency decode and present (FFmpeg slice threads only, no
+ vsync queue, newest frame wins)
+
+---
+ src/sdl.c          | 87 ++++++++++++++++++++++++++++++++++++++++------
+ src/sdl.h          |  9 +++++
+ src/video/ffmpeg.c | 16 +++++++--
+ src/video/sdl.c    | 36 +++++++++++++++----
+ 4 files changed, 128 insertions(+), 20 deletions(-)
+
+diff --git a/src/sdl.c b/src/sdl.c
+index 25567de..ace6cb1 100644
+--- a/src/sdl.c
++++ b/src/sdl.c
+@@ -24,6 +24,20 @@
+ 
+ #include <Limelight.h>
+ 
++#include <stdlib.h>
++#include <string.h>
++
++#ifdef HAVE_LAMINA
++#include "lamina/lamina.h"
++#include <libavutil/frame.h>
++static SDL_Texture *meter;
++static uint32_t *meter_px;
++static int meter_w, meter_h, meter_used_w, meter_used_h, screen_h;
++static uint64_t meter_ver;
++#endif
++
++struct sdl_latest sdl_latest;
++
+ static bool done;
+ static int fullscreen_flags;
+ 
+@@ -50,7 +64,22 @@ void sdl_init(int width, int height, bool fullscreen) {
+     exit(1);
+   }
+ 
+-  renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
++  // Lamina: no vsync queue by default. Each frame is presented as soon as it is decoded
++  // (LAMINA_PRESENT=vsync brings vsync back).
++  const char* present = getenv("LAMINA_PRESENT");
++  bool vsync = present != NULL && strcmp(present, "vsync") == 0;
++  SDL_SetHint(SDL_HINT_RENDER_VSYNC, vsync ? "1" : "0");
++  renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | (vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
++#ifdef HAVE_LAMINA
++  screen_h = height;
++  meter_w = width / 2;
++  meter_h = height / 2;
++  meter_px = calloc((size_t)meter_w * meter_h, 4);
++  meter = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, meter_w, meter_h);
++  text_init();
++  lm_overlay_on = getenv("LAMINA_LAGMETER") != NULL && strcmp(getenv("LAMINA_LAGMETER"), "1") == 0;
++  stats_start();
++#endif
+   if (!renderer) {
+     printf("SDL_CreateRenderer failed: %s\n", SDL_GetError());
+     exit(1);
+@@ -73,12 +102,21 @@ void sdl_loop() {
+   SDL_Event event;
+ 
+   SDL_SetRelativeMouseMode(SDL_TRUE);
++#ifdef HAVE_LAMINA
++  stats_stream_begin("stream");
++  stats_rtt_allow(1);
++#endif
+ 
+   while(!done && SDL_WaitEvent(&event)) {
+     switch (sdlinput_handle_event(window, &event)) {
+     case SDL_QUIT_APPLICATION:
+       done = true;
+       break;
++#ifdef HAVE_LAMINA
++    case SDL_TOGGLE_LAGMETER:
++      lm_toggle_overlay();
++      break;
++#endif
+     case SDL_TOGGLE_FULLSCREEN:
+       fullscreen_flags ^= SDL_WINDOW_FULLSCREEN;
+       SDL_SetWindowFullscreen(window, fullscreen_flags);
+@@ -96,16 +134,41 @@ void sdl_loop() {
+         done = true;
+       else if (event.type == SDL_USEREVENT) {
+         if (event.user.code == SDL_CODE_FRAME) {
+-          if (++sdlCurrentFrame <= sdlNextFrame - SDL_BUFFER_FRAMES) {
+-            //Skip frame
+-          } else if (SDL_LockMutex(mutex) == 0) {
+-            Uint8** data = ((Uint8**) event.user.data1);
+-            int* linesize = ((int*) event.user.data2);
+-            SDL_UpdateYUVTexture(bmp, NULL, data[0], linesize[0], data[1], linesize[1], data[2], linesize[2]);
++          // Lamina: draw the newest frame there is (mailbox), never an older queued one
++          if (SDL_LockMutex(mutex) == 0) {
++            AVFrame* f = (AVFrame*) sdl_latest.frame;
++            struct sdl_latest got = sdl_latest;
++            sdl_latest.frame = NULL;
++            sdl_latest.event_pending = false;
++            if (f != NULL)
++              SDL_UpdateYUVTexture(bmp, NULL, f->data[0], f->linesize[0], f->data[1], f->linesize[1], f->data[2], f->linesize[2]);
+             SDL_UnlockMutex(mutex);
+-            SDL_RenderClear(renderer);
+-            SDL_RenderCopy(renderer, bmp, NULL, NULL);
+-            SDL_RenderPresent(renderer);
++            if (f != NULL) {
++              sdlCurrentFrame++;
++              SDL_RenderClear(renderer);
++              SDL_RenderCopy(renderer, bmp, NULL, NULL);
++#ifdef HAVE_LAMINA
++              if (lm_overlay_on && meter) {
++                uint64_t v = stats_overlay_version();
++                if (v != meter_ver || meter_used_w == 0) {
++                  memset(meter_px, 0, (size_t)meter_w * meter_h * 4);
++                  text_overlay_rgba(meter_px, meter_w, meter_h, screen_h, &meter_used_w, &meter_used_h);
++                  SDL_UpdateTexture(meter, NULL, meter_px, meter_w * 4);
++                  meter_ver = v;
++                }
++                int px = text_overlay_px(screen_h);
++                SDL_Rect src = { 0, 0, meter_used_w, meter_used_h }, dst = { px, px, meter_used_w, meter_used_h };
++                SDL_RenderCopy(renderer, meter, &src, &dst);
++              }
++              uint64_t t_drawn = lm_now_us();
++              stats_frame(got.host_us, got.xfer_us, got.queue_us, got.decode_us, t_drawn - got.t0 - got.decode_us);
++#endif
++              SDL_RenderPresent(renderer);
++#ifdef HAVE_LAMINA
++              uint64_t t_shown = lm_now_us();
++              stats_presented(t_shown - t_drawn, t_shown - got.t0);
++#endif
++            }
+           } else
+             fprintf(stderr, "Couldn't lock mutex\n");
+         }
+@@ -113,6 +176,10 @@ void sdl_loop() {
+     }
+   }
+ 
++#ifdef HAVE_LAMINA
++  stats_rtt_allow(0);
++  stats_stream_end();
++#endif
+   SDL_DestroyWindow(window);
+   SDL_Quit();
+ }
+diff --git a/src/sdl.h b/src/sdl.h
+index 65345ba..d117613 100644
+--- a/src/sdl.h
++++ b/src/sdl.h
+@@ -28,6 +28,7 @@
+ #define SDL_MOUSE_GRAB 2
+ #define SDL_MOUSE_UNGRAB 3
+ #define SDL_TOGGLE_FULLSCREEN 4
++#define SDL_TOGGLE_LAGMETER 5
+ 
+ #define SDL_CODE_FRAME 0
+ 
+@@ -39,4 +40,12 @@ void sdl_loop();
+ extern SDL_mutex *mutex;
+ extern int sdlCurrentFrame, sdlNextFrame;
+ 
++// Lamina: only the newest decoded frame is kept (no queue); written by video/sdl.c under `mutex`
++struct sdl_latest {
++  void* frame;           // AVFrame*, NULL = nothing new
++  bool event_pending;    // one SDL_CODE_FRAME event in flight at most
++  unsigned long long t0, decode_us, host_us, xfer_us, queue_us;
++};
++extern struct sdl_latest sdl_latest;
++
+ #endif /* HAVE_SDL */
+diff --git a/src/video/ffmpeg.c b/src/video/ffmpeg.c
+index 0839416..62abe2c 100644
+--- a/src/video/ffmpeg.c
++++ b/src/video/ffmpeg.c
+@@ -61,8 +61,15 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+ 
+   ffmpeg_decoder = perf_lvl & VAAPI_ACCELERATION ? VAAPI : SOFTWARE;
+ 
+-  for (int try = 0; try < 6; try++) {
+-    if (videoFormat & VIDEO_FORMAT_MASK_H264) {
++  // Lamina: LAMINA_FFMPEG_DECODER names one decoder to use (e.g. "h264" = plain software).
++  const char* forced = getenv("LAMINA_FFMPEG_DECODER");
++  bool opened = false;
++
++  for (int try = 0; try < 6 && !opened; try++) {
++    decoder = NULL; // Lamina: a try that names no decoder must not re-open the previous one
++    if (forced && *forced) {
++      if (try == 0) decoder = avcodec_find_decoder_by_name(forced);
++    } else if (videoFormat & VIDEO_FORMAT_MASK_H264) {
+       if (ffmpeg_decoder == SOFTWARE) {
+         if (try == 0) decoder = avcodec_find_decoder_by_name("h264_nvv4l2"); // Tegra
+         if (try == 1) decoder = avcodec_find_decoder_by_name("h264_nvmpi"); // Tegra
+@@ -109,10 +116,12 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+     // Report decoding errors to allow us to request a key frame
+     decoder_ctx->err_recognition = AV_EF_EXPLODE;
+ 
++    // Slice threads only: frame threading would add (threads - 1) frames of delay.
+     if (perf_lvl & SLICE_THREADING) {
+       decoder_ctx->thread_type = FF_THREAD_SLICE;
+       decoder_ctx->thread_count = thread_count;
+     } else {
++      decoder_ctx->thread_type = FF_THREAD_SLICE;
+       decoder_ctx->thread_count = 1;
+     }
+ 
+@@ -126,9 +135,10 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+       avcodec_free_context(&decoder_ctx);
+       continue;
+     }
++    opened = true; // Lamina: stop at the first decoder that opens (upstream kept going and leaked it)
+   }
+ 
+-  if (decoder == NULL) {
++  if (!opened) {
+     printf("Couldn't find decoder\n");
+     return -1;
+   }
+diff --git a/src/video/sdl.c b/src/video/sdl.c
+index 1a7f6cf..4f830c9 100644
+--- a/src/video/sdl.c
++++ b/src/video/sdl.c
+@@ -49,9 +49,17 @@ static void sdl_cleanup() {
+   ffmpeg_destroy();
+ }
+ 
++#ifdef HAVE_LAMINA
++#include "../lamina/lamina.h"
++#endif
++
+ static int sdl_submit_decode_unit(PDECODE_UNIT decodeUnit) {
+   PLENTRY entry = decodeUnit->bufferList;
+   int length = 0;
++#ifdef HAVE_LAMINA
++  unsigned long long li_now = LiGetMicroseconds();
++  unsigned long long t0 = lm_now_us();
++#endif
+ 
+   ensure_buf_size(&ffmpeg_buffer, &ffmpeg_buffer_size, decodeUnit->fullLength + AV_INPUT_BUFFER_PADDING_SIZE);
+ 
+@@ -62,17 +70,31 @@ static int sdl_submit_decode_unit(PDECODE_UNIT decodeUnit) {
+   }
+   ffmpeg_decode(ffmpeg_buffer, length);
+ 
++  // Lamina: mailbox. The newest frame replaces any frame the screen has not taken yet (that
++  // one is dropped, never queued) and at most one "new frame" event is in flight.
+   SDL_LockMutex(mutex);
+   AVFrame* frame = ffmpeg_get_frame(false);
+   if (frame != NULL) {
+     sdlNextFrame++;
+-
+-    SDL_Event event;
+-    event.type = SDL_USEREVENT;
+-    event.user.code = SDL_CODE_FRAME;
+-    event.user.data1 = &frame->data;
+-    event.user.data2 = &frame->linesize;
+-    SDL_PushEvent(&event);
++#ifdef HAVE_LAMINA
++    if (sdl_latest.frame != NULL)
++      stats_dropped();
++    sdl_latest.t0 = t0;
++    sdl_latest.decode_us = lm_now_us() - t0;
++    sdl_latest.host_us = decodeUnit->frameHostProcessingLatency * 100ull;
++    sdl_latest.xfer_us = decodeUnit->enqueueTimeUs > decodeUnit->receiveTimeUs ? decodeUnit->enqueueTimeUs - decodeUnit->receiveTimeUs : 0;
++    sdl_latest.queue_us = li_now > decodeUnit->enqueueTimeUs ? li_now - decodeUnit->enqueueTimeUs : 0;
++#endif
++    sdl_latest.frame = frame;
++    if (!sdl_latest.event_pending) {
++      sdl_latest.event_pending = true;
++      SDL_Event event;
++      event.type = SDL_USEREVENT;
++      event.user.code = SDL_CODE_FRAME;
++      event.user.data1 = NULL;
++      event.user.data2 = NULL;
++      SDL_PushEvent(&event);
++    }
+   }
+   SDL_UnlockMutex(mutex);
+ 
