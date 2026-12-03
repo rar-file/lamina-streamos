@@ -16,20 +16,11 @@ cd "$(dirname "$0")/.."
 
 DEB_URL=https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-generic-amd64-20261130-2678.qcow2
 DEB_SHA512=34df5beb4e112480ee30c205083cc0890ca2b9f27471b15dcf183799c3c5a547ce0b5fa75fcf1447a353ba077a9da1fee2820ef147027a977c57ffc3f8fe7af0
-ML_URL=https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/Moonlight-6.2.0-x86_64.AppImage
-ML_SHA256=787b0dcbd42ae90620e76fb8d77d7c441ba6473a91c2d7fc3a0fc2466f992437
-
 mkdir -p dl work
 [ -f dl/debian.qcow2 ] || curl -fsSL -o dl/debian.qcow2 "$DEB_URL"
 echo "$DEB_SHA512  dl/debian.qcow2" | sha512sum -c -
-[ -f dl/moonlight.AppImage ] || curl -fsSL -o dl/moonlight.AppImage "$ML_URL"
-echo "$ML_SHA256  dl/moonlight.AppImage" | sha256sum -c -
-
-# Unpack the AppImage's squashfs without running it (offset = end of the ELF runtime).
-OFF=$(python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(64); o=struct.unpack_from("<Q",d,0x28)[0]; e,n=struct.unpack_from("<HH",d,0x3A); print(o+e*n)' dl/moonlight.AppImage)
-rm -rf work/moonlight
-unsquashfs -q -n -o "$OFF" -d work/moonlight dl/moonlight.AppImage
-ls -la work/moonlight | head
+# Moonlight engine: moonlight-embedded, built from source for trixie (pure CLI, no GUI).
+bash build/build_me.sh
 
 # All packages are fetched here (normal network) and installed OFFLINE inside the image:
 # the libguestfs appliance's network is unreliable on GitHub runners.
@@ -40,7 +31,7 @@ export LIBGUESTFS_BACKEND=direct
 sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network \
     --copy-in guest:/root \
     --copy-in dl/debs:/root \
-    --copy-in work/moonlight:/opt \
+    --copy-in work/me-root:/root \
     --run-command "LAMINA_HOST='$LAMINA_HOST' LAMINA_LABEL='$LAMINA_LABEL' LAMINA_RES='$LAMINA_RES' LAMINA_FPS='$LAMINA_FPS' LAMINA_BITRATE='$LAMINA_BITRATE' bash /root/guest/provision.sh" \
     2>&1 | tee work/customize.log
 sudo -E virt-copy-out -a work/lamina.qcow2 /var/lib/lamina/provision.log work/

@@ -7,7 +7,8 @@
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 rm -rf dl/debs; mkdir -p dl/debs
-docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/guest/packages.txt:/packages.txt:ro" debian:trixie bash -euxc '
+cat guest/packages.txt work/me-runtime-packages.txt 2>/dev/null | grep -E '^[a-z0-9]' | sort -u > work/all-packages.txt
+docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/work/all-packages.txt:/packages.txt:ro" debian:trixie bash -euxc '
   apt-get update
   want=""
   for p in $(cat /packages.txt); do

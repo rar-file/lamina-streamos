@@ -2,8 +2,9 @@
 # lamina-session: the ONE program the kiosk compositor (cage) runs. It never returns.
 #   splash "Connecting to <PC>..." -> pair once (4-digit PIN on screen) -> stream the PC's
 #   desktop full screen -> on any disconnect: "Reconnecting..." and try again, forever.
-# There is no shell, desktop or menu behind it. If this script ever died, cage would exit
-# and systemd would start the whole kiosk again.
+# Engine: moonlight-embedded, a pure command-line GameStream client. It has no GUI and no
+# dialogs; it only prints. The ONLY things ever on screen are our splash and the video.
+# If this script ever died, cage would exit and systemd would start the whole kiosk again.
 set -u
 # shellcheck source=/dev/null
 . /etc/lamina/stream.conf
@@ -12,12 +13,11 @@ set -u
 [ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
 : "${LAMINA_HOST:=10.0.2.2}" "${LAMINA_PC_LABEL:=}" "${LAMINA_APP:=Desktop}"
 : "${LAMINA_RES:=1920x1080}" "${LAMINA_FPS:=60}" "${LAMINA_BITRATE:=10000}" "${LAMINA_CODEC:=H.264}"
-: "${LAMINA_SCREEN:=}" "${LAMINA_STATS:=0}" "${LAMINA_PIN:=}" "${LAMINA_CONNECT_TIMEOUT:=120}"
+: "${LAMINA_SCREEN:=}" "${LAMINA_PIN:=}" "${LAMINA_CONNECT_TIMEOUT:=120}"
 
 RUN="$XDG_RUNTIME_DIR/lamina"; mkdir -p "$RUN"
-STATE="$HOME/.local/state/lamina"; mkdir -p "$STATE"
 MARK=/dev/virtio-ports/lamina.markers
-MOONLIGHT=/opt/moonlight/AppRun
+MOONLIGHT=/usr/local/bin/moonlight
 SEQ=0; CUR=""; MODE=""
 
 mark() {   # flow/timing marks: journal always, plus the QEMU test port when present
@@ -29,10 +29,7 @@ show() {   # publish text+mode for the splash; a new seq also re-maps it on top
     SEQ=$((SEQ + 1))
     printf '%s\t%s\t%s\n' "$SEQ" "$CUR" "$MODE" > "$RUN/status.tmp" && mv -f "$RUN/status.tmp" "$RUN/status"
 }
-# status TEXT [show|hold|hide]
-#   show = splash on top and it covers any Moonlight window that appears (Moonlight's own UI never shows)
-#   hold = splash stays but stops covering (the stream window is about to appear)
-#   hide = splash gone (the stream is live)
+# status TEXT [show|hide]   show = our splash on top; hide = the stream is live, splash gone
 status() {
     local m="${2:-show}"
     if [ "$1" != "$CUR" ] || [ "$m" != "$MODE" ]; then
@@ -51,8 +48,8 @@ if [ -n "$LAMINA_SCREEN" ] && command -v wlr-randr >/dev/null; then
     fi
 fi
 
-# Moonlight's AppImage is X11 (xcb) only: it runs on cage's Xwayland. Software everything.
-export QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
+# Video goes through SDL straight onto the kiosk (Wayland); software decode + llvmpipe in a VM.
+export SDL_VIDEODRIVER=wayland
 [ -e /dev/snd/controlC0 ] || export SDL_AUDIODRIVER=dummy
 [ -e /dev/dri/renderD128 ] || export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 
@@ -68,53 +65,52 @@ label() {  # what we call the PC on screen
     echo "${n:-your PC}"
 }
 reachable() { curl -s -m 4 -o /dev/null "http://$LAMINA_HOST:47989/serverinfo"; }
-# Moonlight keeps the PC's certificate once paired: the one reliable "paired" signal.
-MLCONF="$HOME/.config/Moonlight Game Streaming Project/Moonlight.conf"
-paired_ok() { grep -q 'srvcert=@ByteArray(-----BEGIN' "$MLCONF" 2>/dev/null; }
+# paired? moonlight-embedded's "list" refuses with "You must pair with the PC first"
+paired() { timeout 30 stdbuf -oL -eL "$MOONLIGHT" list "$LAMINA_HOST" > "$RUN/list.log" 2>&1; }
 
-# run_ml MODE ARGS... : run Moonlight; keep our splash on top of Moonlight's own pages until the
-# stream window itself appears; kill it if it hangs or stops on an error dialog.
+# run_ml MODE ARGS... : run moonlight-embedded, output line-buffered into a log (+ journal copy)
 run_ml() {
     local mode="$1"; shift
-    local log="$RUN/moonlight-$mode.log" t0 now streaming=0 handshake=0
+    local log="$RUN/moonlight-$mode.log" t0 now streaming=0
     : > "$log"
-    "$MOONLIGHT" "$@" >> "$log" 2>&1 &
+    stdbuf -oL -eL "$MOONLIGHT" "$@" >> "$log" 2>&1 &
     local pid=$!
-    ( tail -n +1 -F "$log" 2>/dev/null | logger -t "moonlight-$mode" ) &   # journal copy (debug)
+    ( tail -n +1 -F "$log" 2>/dev/null | logger -t "moonlight-$mode" ) &
     local tailpid=$!
     t0=$(date +%s)
     while kill -0 "$pid" 2>/dev/null; do
-        sleep 1; now=$(date +%s)
+        sleep 0.5; now=$(date +%s)
         if [ "$mode" = stream ]; then
-            if [ $handshake = 0 ] && grep -q -E 'RTSP handshake' "$log"; then
-                handshake=1; mark "stream: handshake"; status "$CUR" hold     # let the stream window show
+            if [ $streaming = 0 ]; then
+                if grep -q 'Received first video packet' "$log"; then
+                    streaming=1; mark "streaming"; status "$CUR" hide     # video is live: splash goes
+                else
+                    raise          # SDL's window opens black at once: keep our splash above it
+                    if [ $((now - t0)) -gt "$LAMINA_CONNECT_TIMEOUT" ]; then
+                        status "Reconnecting..."; mark "stream: timeout"
+                        kill "$pid"; sleep 1; kill -9 "$pid" 2>/dev/null; break
+                    fi
+                fi
+            elif grep -q -E 'terminated|Terminating connection|No video traffic' "$log"; then
+                status "Reconnecting..."                                   # cover first, then stop it
+                mark "stream: ended: $(grep -m1 -E 'terminated|Terminating|No video' "$log" | cut -c1-160)"
+                sleep 1; kill "$pid" 2>/dev/null; sleep 1; kill -9 "$pid" 2>/dev/null; break
             fi
-            if [ $streaming = 0 ] && grep -q -E 'first video packet|Received first|video stream establishment.*done|Starting video stream.*done' "$log"; then
-                streaming=1; mark "streaming"; status "$CUR" hide
-            fi
-            if grep -q -E 'Connection terminated|Starting connection failed|Failed to start|stage .* failed|failed with error' "$log"; then
-                status "Reconnecting..."                                    # cover Moonlight's error page first
-                mark "stream: ended: $(grep -m1 -E 'Connection terminated|failed' "$log" | cut -c1-160)"
-                sleep 1; kill "$pid" 2>/dev/null; sleep 2; kill -9 "$pid" 2>/dev/null
-                break
-            fi
-            if [ $handshake = 0 ] && [ $(( (now - t0) % 3 )) = 0 ]; then raise; fi
-            if [ $streaming = 0 ] && [ $((now - t0)) -gt "$LAMINA_CONNECT_TIMEOUT" ]; then
-                status "Reconnecting..."; mark "stream: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break
-            fi
-        else  # pair: Moonlight's own pairing dialog stays under the splash, which shows the PIN
-            [ $(( (now - t0) % 3 )) = 0 ] && raise
-            if paired_ok; then sleep 3; kill "$pid" 2>/dev/null; break; fi   # done; skip any dialog
-            # the PC refused or failed the pair request: stop now, retry with the SAME PIN
-            if grep -A2 -E 'Executing request: .*/pair\?' "$log" | grep -q -E 'Request failed|error'; then
-                mark "pair: request failed"; kill "$pid" 2>/dev/null; sleep 1; kill -9 "$pid" 2>/dev/null; break
-            fi
-            if [ $((now - t0)) -gt 600 ]; then mark "pair: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break; fi
+        else  # pair: no window at all; it waits until the PIN is entered on the PC
+            if [ $((now - t0)) -gt 600 ]; then mark "pair: timeout"; kill "$pid"; sleep 1; kill -9 "$pid" 2>/dev/null; break; fi
         fi
     done
     wait "$pid" 2>/dev/null; local rc=$?
-    sleep 1; kill "$tailpid" 2>/dev/null; pkill -P "$tailpid" 2>/dev/null
+    sleep 0.5; kill "$tailpid" 2>/dev/null; pkill -P "$tailpid" 2>/dev/null
     return $rc
+}
+
+# ONE PIN per boot (tmpfs), kept until pairing succeeds, so a person can read it out and type it
+# on the PC while we keep retrying with the same PIN. 1000-9999 (the engine treats 0 as "random").
+pin() {
+    if [ -n "$LAMINA_PIN" ]; then echo "$LAMINA_PIN"; return; fi
+    [ -s "$RUN/pin" ] || echo $(( 1000 + $(od -An -N2 -tu2 /dev/urandom) % 9000 )) > "$RUN/pin"
+    cat "$RUN/pin"
 }
 
 while true; do
@@ -124,36 +120,30 @@ while true; do
         continue
     fi
     NAME=$(label)
-    PAIRED="$STATE/paired-$LAMINA_HOST"
-    if [ ! -f "$PAIRED" ]; then
-        # ONE PIN per boot (kept in tmpfs until pairing succeeds), so a person can read it out
-        # and type it on the PC while we keep retrying with the same PIN.
-        PIN="$LAMINA_PIN"
-        if [ -z "$PIN" ]; then
-            [ -s "$RUN/pin" ] || printf '%04d' $(( $(od -An -N2 -tu2 /dev/urandom) % 10000 )) > "$RUN/pin"
-            PIN=$(cat "$RUN/pin")
+    if ! paired; then
+        if ! grep -q -i 'must pair' "$RUN/list.log"; then           # not a pairing problem
+            status "Connecting to $NAME..."
+            mark "list failed: $(tr '\n' ' ' < "$RUN/list.log" | cut -c1-200)"
+            sleep 3; continue
         fi
+        PIN=$(pin)
         status "Pairing with $NAME. PIN $PIN"
         [ "${PIN_MARKED:-}" = "$PIN" ] || { mark "pin $PIN"; PIN_MARKED=$PIN; }
-        run_ml pair pair "$LAMINA_HOST" --pin "$PIN"; rc=$?
-        mark "pair: rc=$rc $(tail -n 4 "$RUN/moonlight-pair.log" | tr '\n' ' ' | cut -c1-300)"
-        if paired_ok; then
-            touch "$PAIRED"; rm -f "$RUN/pin"; mark "paired"
+        run_ml pair pair -pin "$PIN" "$LAMINA_HOST"; rc=$?
+        mark "pair: rc=$rc $(tr '\n' ' ' < "$RUN/moonlight-pair.log" | cut -c1-200)"
+        if grep -q -i -E 'succes+fully paired|already paired' "$RUN/moonlight-pair.log"; then
+            rm -f "$RUN/pin"; mark "paired"
         else
             sleep 5      # same PIN stays on screen; try again
-            continue
         fi
+        continue
     fi
     status "Connecting to $NAME..."
-    STATS=--no-performance-overlay; [ "$LAMINA_STATS" = 1 ] && STATS=--performance-overlay
-    run_ml stream stream "$LAMINA_HOST" "$LAMINA_APP" \
-        --resolution "$LAMINA_RES" --fps "$LAMINA_FPS" --bitrate "$LAMINA_BITRATE" \
-        --display-mode fullscreen --video-codec "$LAMINA_CODEC" --video-decoder software \
-        --capture-system-keys always "$STATS"
-    mark "stream: moonlight exited: $(tail -n 3 "$RUN/moonlight-stream.log" | tr '\n' ' ' | cut -c1-300)"
-    if grep -q -i -E 'not been paired|not paired|unpaired' "$RUN/moonlight-stream.log" && ! grep -q -E 'first video' "$RUN/moonlight-stream.log"; then
-        rm -f "$PAIRED"
-    fi
+    W=${LAMINA_RES%x*}; H=${LAMINA_RES#*x}
+    CODEC=h264; case "$LAMINA_CODEC" in H.265|HEVC|hevc|h265) CODEC=h265;; AV1|av1) CODEC=av1;; esac
+    run_ml stream stream -app "$LAMINA_APP" -width "$W" -height "$H" -fps "$LAMINA_FPS" \
+        -bitrate "$LAMINA_BITRATE" -codec "$CODEC" -platform sdl -nosops "$LAMINA_HOST"
+    mark "stream: exited: $(tail -n 3 "$RUN/moonlight-stream.log" | tr '\n' ' ' | cut -c1-200)"
     status "Reconnecting..."
     sleep 3
 done
