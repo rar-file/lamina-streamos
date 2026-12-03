@@ -19,6 +19,7 @@ docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/work/all-packages.txt:/packages.
   cd /out && { apt-get download $closure || for p in $closure; do apt-get download "$p" || echo "skip $p"; done; }
   chmod a+r /out/*.deb
 '
+cp work/all-packages.txt dl/debs/packages.txt
 (cd dl/debs && apt-ftparchive packages . > Packages)
 ls dl/debs/*.deb | wc -l
 du -sh dl/debs

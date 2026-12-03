@@ -17,7 +17,8 @@ ls -la /etc/netplan /etc/network /etc/systemd/network /etc/default/grub.d 2>&1 |
 echo "== packages"
 echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90lamina-norecommends
 echo 'man-db man-db/auto-update boolean false' | debconf-set-selections || true
-PKGS=$(grep -E '^[a-z0-9]' "$G/packages.txt" | paste -sd' ')
+PKGLIST="$G/packages.txt"; [ -f /root/debs/packages.txt ] && PKGLIST=/root/debs/packages.txt
+PKGS=$(grep -E '^[a-z0-9]' "$PKGLIST" | paste -sd' ')
 if [ -f /root/debs/Packages ]; then
     # OFFLINE: install from the .debs fetched on the runner (no network in the build appliance)
     mkdir -p /root/apt-off
