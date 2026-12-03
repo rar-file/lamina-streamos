@@ -136,6 +136,14 @@ def label_shot():
     shot("label"); meter_shots.append("label")
 
 
+def hotkey_tests():
+    # one sequence with real waits: each screenshot must come after the guest saw its key
+    hotkey_meter(); time.sleep(2.5); meter_on_shot()
+    hotkey_meter(); time.sleep(2.5); shot("meter-off")
+    hotkey("s"); time.sleep(0.4); label_shot()        # the label shows for one second
+    time.sleep(2.2); shot("label-gone")
+
+
 end = t0 + a.seconds
 while time.monotonic() < end and vm.poll() is None:
     time.sleep(0.25)
@@ -157,10 +165,7 @@ while time.monotonic() < end and vm.poll() is None:
                 d = now + (6.0 if name == "streaming" else 2.0)    # let the frame settle
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
-                    pending += [[d + 0.2, hotkey_meter], [d + 2.7, meter_on_shot],
-                                [d + 2.9, hotkey_meter], [d + 5.4, lambda: shot("meter-off")],
-                                [d + 6.0, lambda: hotkey("s")], [d + 6.35, label_shot],
-                                [d + 8.6, lambda: shot("label-gone")]]
+                    pending += [[d + 0.2, hotkey_tests]]
     seen = len(lines)
     pending.sort(key=lambda p: p[0])
     now = time.monotonic() - t0
