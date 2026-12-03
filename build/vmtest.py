@@ -88,14 +88,23 @@ q.write(json.dumps({"execute": "quit"}) + "\n"); q.flush()
 vm.wait(timeout=30)
 open(P("timeline.txt"), "w").write("\n".join(timeline) + "\n")
 
-# Fail if the screen never showed our splash: a (nearly) one-colour frame means nothing drew.
+# Every screen in a CI test must be OUR screen: graphite background with text on it.
+# (No PC is reachable from CI, so a stream never starts here.) Catches a blank screen and any
+# Moonlight window/dialog showing through.
+import glob
 from PIL import Image
-img = Image.open(P("final.png")).convert("RGB")
-colours = img.getcolors(maxcolors=1 << 22) or []
-top = max(colours)[0] / (img.width * img.height) if colours else 1.0
-graphite = sum(c for c, rgb in colours if rgb == (0x2C, 0x2D, 0x30)) / (img.width * img.height)
-print(f"final frame: {len(colours)} colours, dominant {top:.1%}, graphite {graphite:.1%}", flush=True)
-if len(colours) < 3 or top > 0.999:
-    print("FAIL: the final screen is blank (one colour)", flush=True)
+bad = []
+for f in sorted(glob.glob(P("*.png"))):
+    img = Image.open(f).convert("RGB")
+    colours = img.getcolors(maxcolors=1 << 22) or []
+    n = img.width * img.height
+    top_count, top_rgb = max(colours) if colours else (n, (0, 0, 0))
+    ok = top_rgb == (0x2C, 0x2D, 0x30) and len(colours) >= 3 and top_count / n < 0.999
+    print(f"{'ok ' if ok else 'BAD'} {os.path.basename(f)}: dominant #{'%02x%02x%02x' % top_rgb} "
+          f"{top_count / n:.1%}, {len(colours)} colours", flush=True)
+    if not ok:
+        bad.append(os.path.basename(f))
+if bad:
+    print("FAIL: not our screen in: " + ", ".join(bad), flush=True)
     sys.exit(1)
 print("done", flush=True)

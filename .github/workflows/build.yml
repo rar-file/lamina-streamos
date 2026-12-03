@@ -61,7 +61,6 @@ jobs:
         run: python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 100 --res "$LAMINA_RES" --tag shipped
 
       - name: Test boot (fake PC on the runner, reaches the PIN screen)
-        continue-on-error: true
         run: |
           mkdir -p out/test
           python3 build/fakehost.py > out/test/fakehost.log 2>&1 &

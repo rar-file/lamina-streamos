@@ -7,10 +7,12 @@ It is a tiny Wayland client that speaks the wire protocol directly over the
 socket and draws into shared memory (wl_shm): no toolkit, no GPU, only
 python3 + python3-pil. Text is rendered with PIL.
 
-Status comes from $XDG_RUNTIME_DIR/lamina/status, one line "<seq>\t<text>".
-Every new <seq> re-maps the window. The kiosk compositor (cage) shows the newest
-window on top, so the session script can pull the splash over Moonlight's own
-windows. The stream window is created later and covers the splash.
+Status comes from $XDG_RUNTIME_DIR/lamina/status, one line "<seq>	<text>	<mode>".
+  show : the splash is on top. Any Moonlight window that maps (seen on Xwayland as an X11
+         MapNotify) is immediately covered again, so Moonlight's own UI never shows.
+  hold : stay mapped but stop covering (the stream window is about to appear).
+  hide : unmap; the stream is live and fills the screen.
+Every new <seq> re-maps the window (cage shows the newest window on top).
 """
 import array, mmap, os, select, socket, struct, sys, time
 
@@ -135,11 +137,10 @@ def render(w, h, status):
 
 def read_status():
     try:
-        line = open(STATUS, encoding="utf-8").readline().rstrip("\n")
-        seq, _, text = line.partition("\t")
-        return seq, text
+        parts = open(STATUS, encoding="utf-8").readline().rstrip("\n").split("\t") + ["", "", ""]
+        return parts[0], parts[1], (parts[2] or "show")
     except OSError:
-        return "0", "Starting..."
+        return "0", "Starting...", "show"
 
 
 # ---------------------------------------------------------------- main
@@ -196,7 +197,6 @@ def main():
         xs = wl.new("xdg_surface"); wl.send(wm, 2, u32(xs) + u32(surf))
         tl = wl.new("toplevel"); wl.send(xs, 1, u32(tl))
         wl.send(tl, 2, wstr("lamina")); wl.send(tl, 3, wstr("lamina-splash"))
-        wl.send(tl, 11, u32(0))                            # set_fullscreen(any output)
         wl.send(surf, 6)                                   # commit (no buffer) -> configure
         st["serial"] = None
         while st["serial"] is None:
@@ -212,16 +212,51 @@ def main():
         st["win"] = (surf, xs, tl)
         wl.roundtrip(on_event)
 
-    seq, text = read_status()
-    map_window(text)
-    mark(f"splash shown: {text}")
+    def unmap_window():
+        if st["win"]:
+            surf, xs, tl = st["win"]
+            wl.send(tl, 0); wl.send(xs, 0); wl.send(surf, 0)
+            st["win"] = None
+            wl.roundtrip(on_event)
+
+    # Watch Xwayland (where Moonlight's Qt windows live) for windows being mapped.
+    xd = X = None
+    try:
+        from Xlib import display as xdisplay, X
+        xd = xdisplay.Display()
+        xd.screen().root.change_attributes(event_mask=X.SubstructureNotifyMask)
+        xd.flush()
+    except Exception as e:                                # no X: nothing to cover
+        print("lamina-splash: no X11 watch:", e, file=sys.stderr, flush=True)
+        xd = None
+
+    seq, text, mode = read_status()
+    if mode != "hide":
+        map_window(text)
+        mark(f"splash shown: {text}")
+    due = []                                              # pending re-raises (monotonic times)
     while True:
-        wl.dispatch(on_event, timeout=0.5)
-        nseq, ntext = read_status()
+        fds = [wl.sock] + ([xd.fileno()] if xd else [])
+        r, _, _ = select.select(fds, [], [], 0.2)
+        if wl.sock in r:
+            wl.dispatch(on_event, block=True)
+        if xd is not None:
+            while xd.pending_events():
+                ev = xd.next_event()
+                if ev.type == X.MapNotify and mode == "show":
+                    t = time.monotonic()                  # cover it now and again once cage maps it
+                    due += [t + 0.05, t + 0.3, t + 0.8, t + 2.0]
+        nseq, ntext, nmode = read_status()
         if nseq != seq:
-            seq, text = nseq, ntext
-            map_window(text)
-            mark(f"splash shown: {text}")
+            seq, text, mode = nseq, ntext, nmode
+            if mode == "hide":
+                unmap_window(); mark("splash hidden")
+            else:
+                map_window(text); mark(f"splash shown: {text}")
+        if due and time.monotonic() >= due[0]:
+            due = [t for t in due if t > time.monotonic()]
+            if mode == "show":
+                map_window(text)
 
 
 if __name__ == "__main__":

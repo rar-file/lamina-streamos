@@ -2,6 +2,7 @@ cage
 xwayland
 wlr-randr
 python3-pil
+python3-xlib
 curl
 ca-certificates
 libegl1

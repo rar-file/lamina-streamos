@@ -18,19 +18,28 @@ RUN="$XDG_RUNTIME_DIR/lamina"; mkdir -p "$RUN"
 STATE="$HOME/.local/state/lamina"; mkdir -p "$STATE"
 MARK=/dev/virtio-ports/lamina.markers
 MOONLIGHT=/opt/moonlight/AppRun
-SEQ=0; CUR=""
+SEQ=0; CUR=""; MODE=""
 
 mark() {   # flow/timing marks: journal always, plus the QEMU test port when present
     logger -t lamina -- "$*"
     [ -w "$MARK" ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > "$MARK" 2>/dev/null
     return 0
 }
-show() {   # set the one status line (a new seq also pulls the splash back on top)
-    CUR="$1"; SEQ=$((SEQ + 1))
-    printf '%s\t%s\n' "$SEQ" "$CUR" > "$RUN/status.tmp" && mv -f "$RUN/status.tmp" "$RUN/status"
+show() {   # publish text+mode for the splash; a new seq also re-maps it on top
+    SEQ=$((SEQ + 1))
+    printf '%s\t%s\t%s\n' "$SEQ" "$CUR" "$MODE" > "$RUN/status.tmp" && mv -f "$RUN/status.tmp" "$RUN/status"
 }
-status() { [ "$1" != "$CUR" ] && mark "status: $1"; show "$1"; }
-raise() { show "$CUR"; }
+# status TEXT [show|hold|hide]
+#   show = splash on top and it covers any Moonlight window that appears (Moonlight's own UI never shows)
+#   hold = splash stays but stops covering (the stream window is about to appear)
+#   hide = splash gone (the stream is live)
+status() {
+    local m="${2:-show}"
+    if [ "$1" != "$CUR" ] || [ "$m" != "$MODE" ]; then
+        CUR="$1"; MODE="$m"; mark "status: $1 ($m)"; show
+    fi
+}
+raise() { [ "$MODE" = show ] && show; return 0; }
 
 # Screen mode (VirtualBox VMSVGA starts small without guest additions).
 if [ -n "$LAMINA_SCREEN" ] && command -v wlr-randr >/dev/null; then
@@ -77,22 +86,29 @@ run_ml() {
     while kill -0 "$pid" 2>/dev/null; do
         sleep 1; now=$(date +%s)
         if [ "$mode" = stream ]; then
-            if [ $handshake = 0 ] && grep -q -E 'RTSP handshake' "$log"; then handshake=1; mark "stream: handshake"; fi
+            if [ $handshake = 0 ] && grep -q -E 'RTSP handshake' "$log"; then
+                handshake=1; mark "stream: handshake"; status "$CUR" hold     # let the stream window show
+            fi
             if [ $streaming = 0 ] && grep -q -E 'first video packet|Received first|video stream establishment.*done|Starting video stream.*done' "$log"; then
-                streaming=1; mark "streaming"
+                streaming=1; mark "streaming"; status "$CUR" hide
             fi
             if grep -q -E 'Connection terminated|Starting connection failed|Failed to start|stage .* failed|failed with error' "$log"; then
+                status "Reconnecting..."                                    # cover Moonlight's error page first
                 mark "stream: ended: $(grep -m1 -E 'Connection terminated|failed' "$log" | cut -c1-160)"
-                sleep 2; kill "$pid" 2>/dev/null; sleep 2; kill -9 "$pid" 2>/dev/null
+                sleep 1; kill "$pid" 2>/dev/null; sleep 2; kill -9 "$pid" 2>/dev/null
                 break
             fi
             if [ $handshake = 0 ] && [ $(( (now - t0) % 3 )) = 0 ]; then raise; fi
             if [ $streaming = 0 ] && [ $((now - t0)) -gt "$LAMINA_CONNECT_TIMEOUT" ]; then
-                mark "stream: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break
+                status "Reconnecting..."; mark "stream: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break
             fi
         else  # pair: Moonlight's own pairing dialog stays under the splash, which shows the PIN
             [ $(( (now - t0) % 3 )) = 0 ] && raise
             if paired_ok; then sleep 3; kill "$pid" 2>/dev/null; break; fi   # done; skip any dialog
+            # the PC refused or failed the pair request: stop now, retry with the SAME PIN
+            if grep -A2 -E 'Executing request: .*/pair\?' "$log" | grep -q -E 'Request failed|error'; then
+                mark "pair: request failed"; kill "$pid" 2>/dev/null; sleep 1; kill -9 "$pid" 2>/dev/null; break
+            fi
             if [ $((now - t0)) -gt 600 ]; then mark "pair: timeout"; kill "$pid"; sleep 2; kill -9 "$pid" 2>/dev/null; break; fi
         fi
     done
