@@ -51,6 +51,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3
+          # passt fails under sudo on 24.04 runners (AppArmor); without it libguestfs uses QEMU's own user network
+          sudo apt-get remove -y passt || true
 
       - name: Build image (virt-customize)
         run: bash build/build.sh
