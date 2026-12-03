@@ -1,0 +1,23 @@
+#!/bin/bash
+# fetch_debs.sh: download every .deb the kiosk needs, with its full dependency closure, in a
+# clean debian:trixie container on the runner (normal networking), and index them as a local
+# apt repository. The image build installs from that repo OFFLINE, so the libguestfs
+# appliance needs no network at all.
+# Output: dl/debs/*.deb + dl/debs/Packages
+set -euxo pipefail
+cd "$(dirname "$0")/.."
+rm -rf dl/debs; mkdir -p dl/debs
+docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/guest/packages.txt:/packages.txt:ro" debian:trixie bash -euxc '
+  apt-get update
+  want=""
+  for p in $(cat /packages.txt); do
+    if apt-cache show "$p" >/dev/null 2>&1; then want="$want $p"; else echo "WARN: no package $p in trixie"; fi
+  done
+  closure=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+              --no-replaces --no-enhances $want | grep -E "^[a-z0-9]" | sort -u)
+  cd /out && { apt-get download $closure || for p in $closure; do apt-get download "$p" || echo "skip $p"; done; }
+  chmod a+r /out/*.deb
+'
+(cd dl/debs && apt-ftparchive packages . > Packages)
+ls dl/debs/*.deb | wc -l
+du -sh dl/debs

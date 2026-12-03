@@ -14,30 +14,29 @@ cat /etc/debian_version
 dpkg -l | grep -E 'netplan|ifupdown|systemd-networkd|systemd-resolved|network-manager|cloud-init|grub-(pc|efi)|linux-image' || true
 ls -la /etc/netplan /etc/network /etc/systemd/network /etc/default/grub.d 2>&1 || true
 
-echo "== DNS for the build (the image points at systemd-resolved, which is not running here)"
-if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then mv /etc/resolv.conf /etc/resolv.conf.lamina-orig; fi
-# libguestfs' appliance network is 169.254.0.0/16 with its DNS at 169.254.2.3 (QEMU user-net)
-printf 'nameserver 169.254.2.3
-nameserver 10.0.2.3
-nameserver 8.8.8.8
-options timeout:2 attempts:1
-' > /etc/resolv.conf
-ip -4 addr 2>/dev/null || true; ip route 2>/dev/null || true; grep '^hosts' /etc/nsswitch.conf || true
-getent hosts deb.debian.org || echo "WARN: DNS still failing"
-
 echo "== packages"
 echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90lamina-norecommends
 echo 'man-db man-db/auto-update boolean false' | debconf-set-selections || true
-apt-get update
-PKGS="cage xwayland wlr-randr python3-pil curl ca-certificates
- libegl1 libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libgbm1
- libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0
- fontconfig fonts-dejavu-core libfreetype6 libfontconfig1 libasound2t64 libpulse0
- libva2 libva-drm2 libva-x11-2 libvdpau1 libdrm2
- libx11-6 libx11-xcb1 libxcb1 libxcb-cursor0 libxrandr2 libxi6 libxcursor1 libxss1 libxtst6 libsm6 libice6
- libdbus-1-3 libglib2.0-0t64 libgssapi-krb5-2"
-if ! apt-get install -y $PKGS; then
-    for p in $PKGS; do apt-get install -y "$p" || echo "WARN: package $p not installed"; done
+PKGS=$(grep -E '^[a-z0-9]' "$G/packages.txt" | paste -sd' ')
+if [ -f /root/debs/Packages ]; then
+    # OFFLINE: install from the .debs fetched on the runner (no network in the build appliance)
+    mkdir -p /root/apt-off
+    mv /etc/apt/sources.list.d/* /root/apt-off/ 2>/dev/null || true
+    [ -e /etc/apt/sources.list ] && mv /etc/apt/sources.list /root/apt-off/sources.list.top
+    echo 'deb [trusted=yes] file:/root/debs ./' > /etc/apt/sources.list.d/lamina-local.list
+    apt-get update
+    avail=""
+    for p in $PKGS; do apt-cache show "$p" >/dev/null 2>&1 && avail="$avail $p" || echo "WARN: package $p not available"; done
+    apt-get install -y $avail
+    rm -f /etc/apt/sources.list.d/lamina-local.list
+    [ -e /root/apt-off/sources.list.top ] && mv /root/apt-off/sources.list.top /etc/apt/sources.list
+    mv /root/apt-off/* /etc/apt/sources.list.d/ 2>/dev/null || true
+    rm -rf /root/apt-off /root/debs
+else
+    apt-get update
+    if ! apt-get install -y $PKGS; then
+        for p in $PKGS; do apt-get install -y "$p" || echo "WARN: package $p not installed"; done
+    fi
 fi
 command -v cage
 
@@ -118,8 +117,6 @@ fi
 grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
 
 echo "== tidy"
-rm -f /etc/resolv.conf
-if [ -e /etc/resolv.conf.lamina-orig ] || [ -L /etc/resolv.conf.lamina-orig ]; then mv /etc/resolv.conf.lamina-orig /etc/resolv.conf; fi
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
 apt-get clean; rm -rf /var/lib/apt/lists/* /root/guest /var/log/*.log /var/log/apt/* /tmp/* /var/tmp/*
 echo "provision done"

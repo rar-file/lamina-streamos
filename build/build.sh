@@ -31,10 +31,15 @@ rm -rf work/moonlight
 unsquashfs -q -n -o "$OFF" -d work/moonlight dl/moonlight.AppImage
 ls -la work/moonlight | head
 
+# All packages are fetched here (normal network) and installed OFFLINE inside the image:
+# the libguestfs appliance's network is unreliable on GitHub runners.
+bash build/fetch_debs.sh
+
 cp dl/debian.qcow2 work/lamina.qcow2
 export LIBGUESTFS_BACKEND=direct
-sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 \
+sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network \
     --copy-in guest:/root \
+    --copy-in dl/debs:/root \
     --copy-in work/moonlight:/opt \
     --run-command "LAMINA_HOST='$LAMINA_HOST' LAMINA_LABEL='$LAMINA_LABEL' LAMINA_RES='$LAMINA_RES' LAMINA_FPS='$LAMINA_FPS' LAMINA_BITRATE='$LAMINA_BITRATE' bash /root/guest/provision.sh" \
     2>&1 | tee work/customize.log
