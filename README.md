@@ -33,6 +33,11 @@ into a screen buffer -> page flip -> scan-out.
   the GPU allows tearing flips; otherwise mailbox: at most one flip in flight, the newest finished
   frame waits for the next refresh and any older waiting frame is **dropped, never queued**.
 - **No compositor**: the decoder writes straight into the buffer that is flipped onto the screen.
+- **Changed bands only**: a desktop is mostly still from one frame to the next, so each 16-row
+  band of a new frame is compared with the previous one (in RAM) and only bands that changed
+  since that screen buffer was last written are converted and written (`LAMINA_PARTIAL=0` turns
+  it off). Writing a whole 1080p frame into screen memory is the slow part on some machines
+  (the self-test's `selftest bench` line measures it).
 - **FPS**: `LAMINA_FPS` 60 / 90 / 120. Above 60 only helps if the PC renders that fast too: a
   120 Hz monitor on the PC, or a virtual display set to 120 Hz.
 - **Bitrate**: 20 Mbps default at 1080p (`LAMINA_BITRATE`).

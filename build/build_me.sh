@@ -48,10 +48,11 @@ docker run --rm -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v "$PWD/engine:/engine
   cat /work/me-runtime-packages.txt
   /work/me-root/usr/local/bin/moonlight help | head -5 || true
 
-  # the self-test clip (noise makes the encoder spend the whole 20 Mbps, like a busy desktop)
+  # the self-test clip: noise on the lower half makes the encoder spend the whole 20 Mbps (a
+  # busy picture); the upper half is mostly still, like a desktop (exercises changed-bands mode)
   mkdir -p /work/me-root/usr/share/lamina
   ffmpeg -hide_banner -loglevel error -f lavfi \
-    -i "testsrc2=size=1920x1080:rate=60,noise=alls=12:allf=t+u,format=yuv420p" -frames:v 240 \
+    -i "testsrc2=size=1920x1080:rate=60,split[a][b];[b]crop=1920:540:0:540,noise=alls=12:allf=t+u[n];[a][n]overlay=0:540,format=yuv420p" -frames:v 240 \
     -c:v libx264 -profile:v high -preset veryfast -tune zerolatency -bf 0 -refs 1 -g 240 -keyint_min 240 \
     -sc_threshold 0 -x264-params "slices=4:nal-hrd=cbr" -b:v 20M -maxrate 20M -minrate 20M -bufsize 333k \
     -f h264 /work/me-root/usr/share/lamina/selftest-1080p60.h264

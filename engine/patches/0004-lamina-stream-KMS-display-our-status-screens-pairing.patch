@@ -6,16 +6,16 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  16 ++
- src/lamina/lamina.h      |  95 ++++++++
- src/lamina/lm_display.c  | 402 ++++++++++++++++++++++++++++++++
+ src/lamina/lamina.h      |  98 ++++++++
+ src/lamina/lm_display.c  | 406 +++++++++++++++++++++++++++++++++
  src/lamina/lm_kiosk.c    | 480 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_selftest.c | 106 +++++++++
+ src/lamina/lm_selftest.c | 107 +++++++++
  src/lamina/lm_stats.c    | 232 +++++++++++++++++++
- src/lamina/lm_text.c     | 202 ++++++++++++++++
+ src/lamina/lm_text.c     | 206 +++++++++++++++++
  src/lamina/lm_util.c     |  68 ++++++
- src/lamina/lm_video.c    | 185 +++++++++++++++
+ src/lamina/lm_video.c    | 339 +++++++++++++++++++++++++++
  src/main.c               |  11 +
- 10 files changed, 1797 insertions(+)
+ 10 files changed, 1963 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -54,10 +54,10 @@ index 2be10fd..797d49f 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..c2f607a
+index 0000000..8bebb63
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,98 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -96,6 +96,8 @@ index 0000000..c2f607a
 +typedef struct {
 +  uint8_t *px;          /* XRGB8888, little endian (B,G,R,X in memory) */
 +  int w, h, stride;     /* stride in bytes */
++  unsigned gen;         /* +1 every time the buffer is handed to a writer (disp_acquire) */
++  int index;            /* which screen buffer this is */
 +} lm_canvas;
 +
 +typedef struct {
@@ -140,6 +142,7 @@ index 0000000..c2f607a
 +/* ------------------------------------------------------------------ lm_video.c */
 +extern DECODER_RENDERER_CALLBACKS lamina_video_callbacks;
 +void lamina_video_bench(void);                  /* self-test: RAM vs screen-buffer write cost */
++void lamina_video_verify_report(void);          /* self-test with LAMINA_VERIFY=1: changed-bands check */
 +extern volatile int lm_video_live;              /* a stream frame is on screen */
 +extern volatile int lm_video_blocked;           /* drop frames: the kiosk is ending the stream */
 +
@@ -155,10 +158,10 @@ index 0000000..c2f607a
 +extern void (*evdev_hotkey_handler)(int key);   /* Ctrl+Alt+Shift+<key> */
 diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
 new file mode 100644
-index 0000000..ac8bcaf
+index 0000000..50e07a6
 --- /dev/null
 +++ b/src/lamina/lm_display.c
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,406 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -531,7 +534,11 @@ index 0000000..ac8bcaf
 +    i = find_state(B_READY);          /* newer frame wins: take the stale one back */
 +    if (i >= 0) stale = bufs[i].tag.video;
 +  }
-+  if (i >= 0) bufs[i].state = B_WRITING;
++  if (i >= 0) {
++    bufs[i].state = B_WRITING;
++    bufs[i].c.gen++;
++    bufs[i].c.index = i;
++  }
 +  pthread_mutex_unlock(&mu);
 +  if (stale) stats_dropped();
 +  return i >= 0 ? &bufs[i].c : NULL;
@@ -1049,10 +1056,10 @@ index 0000000..1e74f53
 +}
 diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
 new file mode 100644
-index 0000000..eaa05b0
+index 0000000..5b27a2f
 --- /dev/null
 +++ b/src/lamina/lm_selftest.c
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,107 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1150,6 +1157,7 @@ index 0000000..eaa05b0
 +    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
 +  }
 +  stats_stream_end();
++  lamina_video_verify_report();
 +  lamina_video_callbacks.cleanup();
 +  lm_overlay_on = was_on;
 +  lm_video_live = 0;
@@ -1399,10 +1407,10 @@ index 0000000..4515c2c
 +}
 diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
 new file mode 100644
-index 0000000..4e5f458
+index 0000000..0980bf1
 --- /dev/null
 +++ b/src/lamina/lm_text.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,206 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1577,6 +1585,10 @@ index 0000000..4e5f458
 +    if (wsum > maxw) maxw = wsum;
 +  }
 +  int w = maxw + 2 * pad, h = n * lh + 2 * pad - (lh - px);
++  /* the panel never shrinks (the video under it is only redrawn where the picture changed) */
++  static int sticky_w, sticky_h;
++  if (w < sticky_w) w = sticky_w; else sticky_w = w;
++  if (h < sticky_h) h = sticky_h; else sticky_h = h;
 +  fill(c, x0, y0, w, h, C_BG);
 +  for (int i = 0; i < n; i++) {
 +    int pen = x0 + pad, base = y0 + pad + i * lh + px * 8 / 10;   /* the font's ascent is 0.8 em */
@@ -1681,10 +1693,10 @@ index 0000000..a49f183
 +}
 diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
 new file mode 100644
-index 0000000..93380e2
+index 0000000..28c0304
 --- /dev/null
 +++ b/src/lamina/lm_video.c
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,339 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1719,6 +1731,25 @@ index 0000000..93380e2
 +static struct SwsContext *sws;
 +static int sws_w, sws_h, sws_fmt, sws_cs, sws_range, sws_sw, sws_sh;
 +static int dst_x, dst_y, dst_w, dst_h;
++static AVFrame *last_f;        /* newest decoded frame (self-test bench) */
++
++/* Changed bands only. A desktop is mostly still between frames: compare each 16-row band of
++ * the new frame with the previous one (cheap, in RAM) and convert/write only the bands that
++ * changed since that screen buffer was last written. Any other writer (status screen, bench)
++ * bumps the buffer's generation and forces a full write. Same picture, far fewer writes. */
++#define BAND 16
++#define MAXBANDS 512
++#define NSCREEN 4
++static struct SwsContext *sws_band, *sws_last;   /* BAND rows, and the shorter last band */
++static int partial_ok, nbands;
++static uint32_t band_seq[MAXBANDS], frame_seq;
++static AVFrame *prev_f;
++static struct { uint32_t seq; unsigned gen; int overlay; } screen[NSCREEN];
++static uint64_t bands_written, bands_total;
++static int verify_on;
++static uint64_t verify_frames, verify_bad;
++static uint8_t *verify_ram;
++static bool last_full;
 +
 +static int lv_setup(int videoFormat, int width, int height, int redrawRate, void *context, int drFlags) {
 +  (void)context; (void)drFlags;
@@ -1733,11 +1764,125 @@ index 0000000..93380e2
 +  return 0;
 +}
 +
++static void reset_partial(void) {
++  memset(screen, 0, sizeof(screen));
++  memset(band_seq, 0, sizeof(band_seq));
++  frame_seq = 1;
++  prev_f = NULL;
++}
++
 +static void lv_cleanup(void) {
 +  last_f = NULL;
++  prev_f = NULL;
 +  ffmpeg_destroy();
 +  if (sws) sws_freeContext(sws);
-+  sws = NULL;
++  if (sws_band) sws_freeContext(sws_band);
++  if (sws_last) sws_freeContext(sws_last);
++  sws = sws_band = sws_last = NULL;
++  if (bands_total)
++    lm_mark("video: wrote %.0f%% of the picture (changed bands only)", 100.0 * bands_written / bands_total);
++  bands_written = bands_total = 0;
++}
++
++static struct SwsContext *make_ctx(const AVFrame *f, int w, int h, int ow, int oh, int flags) {
++  struct SwsContext *s = sws_getContext(w, h, f->format, ow, oh, AV_PIX_FMT_BGRA, flags, NULL, NULL, NULL);
++  int cs = SWS_CS_ITU601;
++  if (f->colorspace == AVCOL_SPC_BT709) cs = SWS_CS_ITU709;
++  else if (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL) cs = SWS_CS_BT2020;
++  int full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
++  if (s)
++    sws_setColorspaceDetails(s, sws_getCoefficients(cs), full, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
++  return s;
++}
++
++static bool band_differs(const AVFrame *a, const AVFrame *b, int y0, int h) {
++  for (int y = y0; y < y0 + h; y++)
++    if (memcmp(a->data[0] + (size_t)y * a->linesize[0], b->data[0] + (size_t)y * b->linesize[0], (size_t)a->width))
++      return true;
++  for (int p = 1; p <= 2; p++)
++    for (int y = y0 / 2; y < (y0 + h) / 2; y++)
++      if (memcmp(a->data[p] + (size_t)y * a->linesize[p], b->data[p] + (size_t)y * b->linesize[p], (size_t)(a->width + 1) / 2))
++        return true;
++  return false;
++}
++
++static void convert_band(const AVFrame *f, lm_canvas *c, int k) {
++  int y0 = k * BAND, h = f->height - y0 < BAND ? f->height - y0 : BAND;
++  const uint8_t *src[4] = { f->data[0] + (size_t)y0 * f->linesize[0], f->data[1] + (size_t)(y0 / 2) * f->linesize[1],
++                            f->data[2] + (size_t)(y0 / 2) * f->linesize[2], NULL };
++  uint8_t *dst[4] = { c->px + (size_t)y0 * c->stride, NULL, NULL, NULL };
++  int dls[4] = { c->stride, 0, 0, 0 };
++  sws_scale(h == BAND ? sws_band : sws_last, src, f->linesize, 0, h, dst, dls);
++}
++
++/* Write frame f into screen buffer c: everything, or only the bands that changed since c was
++ * last written by us. Returns the number of bands written. */
++static void track_changes(const AVFrame *f) {
++  frame_seq++;
++  if (partial_ok) {
++    bool comparable = prev_f && prev_f != f && prev_f->width == f->width && prev_f->height == f->height &&
++                      prev_f->format == f->format;
++    for (int k = 0; k < nbands; k++) {
++      int y0 = k * BAND, h = f->height - y0 < BAND ? f->height - y0 : BAND;
++      if (!comparable || band_differs(f, prev_f, y0, h)) band_seq[k] = frame_seq;
++    }
++  }
++  prev_f = (AVFrame *)f;
++}
++
++static int write_frame(const AVFrame *f, lm_canvas *c) {
++  int n_written = 0;
++  int i = c->index >= 0 && c->index < NSCREEN ? c->index : 0;
++  bool full = !partial_ok || screen[i].seq == 0 || c->gen != screen[i].gen + 1;
++  int ov_rows = 0;
++  if (screen[i].overlay && !lm_overlay_on)      /* the meter was drawn into this buffer: clean it */
++    ov_rows = text_overlay_px(c->h) * (LM_OVERLAY_LINES * 3 / 2 + 3);
++  if (full) {
++    uint8_t *dst[4] = { c->px + (size_t)dst_y * c->stride + (size_t)dst_x * 4, NULL, NULL, NULL };
++    int dls[4] = { c->stride, 0, 0, 0 };
++    sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
++    n_written = nbands ? nbands : 1;
++  } else {
++    for (int k = 0; k < nbands; k++)
++      if (band_seq[k] > screen[i].seq || k * BAND < ov_rows) {
++        convert_band(f, c, k);
++        n_written++;
++      }
++  }
++  screen[i].seq = frame_seq;
++  screen[i].gen = c->gen;
++  screen[i].overlay = lm_overlay_on;
++  bands_written += (uint64_t)n_written;
++  bands_total += (uint64_t)(nbands ? nbands : 1);
++
++  last_full = full;
++  return n_written;
++}
++
++/* test hook (LAMINA_VERIFY=1): after a changed-bands write the screen must equal a full conversion */
++static void verify_frame(const AVFrame *f, lm_canvas *c) {
++  if (verify_on && partial_ok && !last_full) {     /* test hook: the screen must equal a full conversion */
++    size_t n = (size_t)c->stride * c->h;
++    if (!verify_ram) verify_ram = aligned_alloc(64, (n + 63) & ~(size_t)63);
++    if (verify_ram) {
++      uint8_t *dst[4] = { verify_ram, NULL, NULL, NULL };
++      int dls[4] = { c->stride, 0, 0, 0 };
++      sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
++      int skip = lm_overlay_on ? text_overlay_px(c->h) * (LM_OVERLAY_LINES * 3 / 2 + 3) : 0;
++      for (int y = skip; y < f->height; y++)
++        if (memcmp(verify_ram + (size_t)y * c->stride, c->px + (size_t)y * c->stride, (size_t)f->width * 4)) {
++          verify_bad++;
++          break;
++        }
++      verify_frames++;
++    }
++  }
++}
++
++void lamina_video_verify_report(void) {
++  if (verify_on)
++    lm_mark("video verify: partial frames checked=%llu mismatched=%llu,", (unsigned long long)verify_frames,
++            (unsigned long long)verify_bad);
 +}
 +
 +static void setup_scaler(const AVFrame *f, int sw, int sh) {
@@ -1764,9 +1909,29 @@ index 0000000..93380e2
 +    sws_setColorspaceDetails(sws, sws_getCoefficients(cs), full, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
 +  sws_w = f->width; sws_h = f->height; sws_fmt = f->format;
 +  sws_cs = f->colorspace; sws_range = f->color_range; sws_sw = sw; sws_sh = sh;
-+  lm_mark("video: %dx%d %s -> screen %dx%d at %d,%d size %dx%d (%s)", f->width, f->height,
++
++  /* changed-bands mode: only without scaling, for planar 4:2:0, even heights */
++  if (sws_band) sws_freeContext(sws_band);
++  if (sws_last) sws_freeContext(sws_last);
++  sws_band = sws_last = NULL;
++  reset_partial();
++  partial_ok = 0;
++  nbands = 0;
++  int last = f->height % BAND;
++  if (lm_env_int("LAMINA_PARTIAL", 1) && flags == SWS_POINT && dst_x == 0 && dst_y == 0 && !(f->height & 1) &&
++      (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) && (f->height + BAND - 1) / BAND <= MAXBANDS) {
++    sws_band = make_ctx(f, f->width, BAND, f->width, BAND, SWS_POINT);
++    sws_last = last ? make_ctx(f, f->width, last, f->width, last, SWS_POINT) : NULL;
++    if (sws_band && (!last || sws_last)) {
++      partial_ok = 1;
++      nbands = (f->height + BAND - 1) / BAND;
++    }
++  }
++  verify_on = lm_env_int("LAMINA_VERIFY", 0);
++  lm_mark("video: %dx%d %s -> screen %dx%d at %d,%d size %dx%d (%s, %s)", f->width, f->height,
 +          cs == SWS_CS_ITU709 ? "bt709" : cs == SWS_CS_BT2020 ? "bt2020" : "bt601", sw, sh,
-+          dst_x, dst_y, dst_w, dst_h, flags == SWS_POINT ? "no scaling" : "scaled");
++          dst_x, dst_y, dst_w, dst_h, flags == SWS_POINT ? "no scaling" : "scaled",
++          partial_ok ? "changed bands only" : "whole frames");
 +}
 +
 +static void bars(lm_canvas *c) {
@@ -1781,8 +1946,6 @@ index 0000000..93380e2
 +    }
 +  }
 +}
-+
-+static AVFrame *last_f;
 +
 +/* Self-test diagnostic: where does "render" time go on this machine? Colour conversion into
 + * plain RAM vs. writing into the screen buffer (which can be slow, e.g. emulated GPU memory). */
@@ -1832,23 +1995,26 @@ index 0000000..93380e2
 +    return DR_OK;
 +  last_f = f;
 +
++  int sw = disp_width(), sh = disp_height();
++  if (!sws || f->width != sws_w || f->height != sws_h || f->format != sws_fmt || f->colorspace != sws_cs ||
++      f->color_range != sws_range || sw != sws_sw || sh != sws_sh)
++    setup_scaler(f, sw, sh);
++  track_changes(f);            /* every decoded frame, even one that gets dropped below */
++
 +  lm_canvas *c = disp_acquire();
 +  if (c == NULL) {
 +    stats_dropped();
 +    return DR_OK;
 +  }
-+  if (!sws || f->width != sws_w || f->height != sws_h || f->format != sws_fmt || f->colorspace != sws_cs ||
-+      f->color_range != sws_range || c->w != sws_sw || c->h != sws_sh)
-+    setup_scaler(f, c->w, c->h);
 +  if (sws) {
-+    uint8_t *dst[4] = { c->px + (size_t)dst_y * c->stride + (size_t)dst_x * 4, NULL, NULL, NULL };
-+    int dls[4] = { c->stride, 0, 0, 0 };
-+    sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
++    write_frame(f, c);
 +    bars(c);
 +  }
 +  if (lm_overlay_on)
 +    text_overlay(c);
 +  uint64_t t2 = lm_now_us();
++  if (verify_on && sws)
++    verify_frame(f, c);       /* outside the timed part */
 +
 +  stats_frame((uint64_t)du->frameHostProcessingLatency * 100ull,
 +              du->enqueueTimeUs > du->receiveTimeUs ? du->enqueueTimeUs - du->receiveTimeUs : 0,

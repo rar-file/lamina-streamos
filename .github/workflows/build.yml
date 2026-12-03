@@ -75,10 +75,11 @@ jobs:
         run: |
           mkdir -p out/test
           python3 build/fakehost.py > out/test/fakehost.log 2>&1 &
-          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=11\n' > work/override.conf
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=11\nLAMINA_VERIFY=1\n' > work/override.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --override work/override.conf \
             --tag pin --meter-test --expect "selftest done" --expect "stats selftest" --expect "pin " \
-            --expect "lag meter on" --expect "lag meter off" --expect "audio: ok"
+            --expect "lag meter on" --expect "lag meter off" --expect "audio: ok" \
+            --expect "selftest bench" --expect " mismatched=0,"
 
       - name: "Test boot 3: compositor fallback path (cage), fake PC"
         run: |
