@@ -120,6 +120,11 @@ pin() {
 
 while true; do
     if ! reachable; then
+        if [ -s /run/lamina/tailscale-login ]; then     # real laptop not on the tailnet yet
+            status "Sign in to Tailscale: $(head -c 160 /run/lamina/tailscale-login)"
+            sleep 3
+            continue
+        fi
         status "Connecting to ${LAMINA_PC_LABEL:-your PC}..."
         sleep 3
         continue

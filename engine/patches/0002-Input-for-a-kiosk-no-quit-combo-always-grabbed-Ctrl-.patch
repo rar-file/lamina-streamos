@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lamina build <build@lamina.invalid>
-Date: Thu, 3 Dec 2026 22:28:28 +0000
+Date: Thu, 3 Dec 2026 00:00:00 +0000
 Subject: [PATCH] Input for a kiosk: no quit combo, always grabbed,
  Ctrl+Alt+Shift+L hotkey, absolute pointers
 

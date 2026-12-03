@@ -1,21 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lamina build <build@lamina.invalid>
-Date: Thu, 3 Dec 2026 22:28:28 +0000
+Date: Thu, 3 Dec 2026 00:00:00 +0000
 Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  lag meter, self-test
 
 ---
  CMakeLists.txt           |  16 ++
  src/lamina/lamina.h      |  94 ++++++++
- src/lamina/lm_display.c  | 402 +++++++++++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 469 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_display.c  | 402 ++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 480 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_selftest.c | 105 +++++++++
  src/lamina/lm_stats.c    | 232 +++++++++++++++++++
- src/lamina/lm_text.c     | 202 +++++++++++++++++
+ src/lamina/lm_text.c     | 202 ++++++++++++++++
  src/lamina/lm_util.c     |  68 ++++++
- src/lamina/lm_video.c    | 150 +++++++++++++
+ src/lamina/lm_video.c    | 152 +++++++++++++
  src/main.c               |  11 +
- 10 files changed, 1749 insertions(+)
+ 10 files changed, 1762 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -562,10 +562,10 @@ index 0000000..ac8bcaf
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..30a3127
+index 0000000..1e74f53
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,480 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -998,7 +998,18 @@ index 0000000..30a3127
 +      audio_on = audio_probe();
 +    }
 +    if (!probe_host(hn, sizeof(hn))) {
-+      status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
++      /* a real laptop that is not on the tailnet yet: lamina-tailscale leaves the sign-in link */
++      char ts[200] = "";
++      FILE *tf = fopen("/run/lamina/tailscale-login", "r");
++      if (tf) {
++        if (!fgets(ts, sizeof(ts), tf)) ts[0] = 0;
++        fclose(tf);
++        ts[strcspn(ts, "\r\n")] = 0;
++      }
++      if (*ts)
++        status("Sign in to Tailscale: %s", ts);
++      else
++        status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
 +      sleep(3);
 +      continue;
 +    }
@@ -1668,10 +1679,10 @@ index 0000000..a49f183
 +}
 diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
 new file mode 100644
-index 0000000..96ddefa
+index 0000000..99fc54c
 --- /dev/null
 +++ b/src/lamina/lm_video.c
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,152 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1739,7 +1750,9 @@ index 0000000..96ddefa
 +  dst_x = (sw - dst_w) / 2;
 +  dst_y = (sh - dst_h) / 2;
 +  int flags = (dst_w == f->width && dst_h == f->height) ? SWS_POINT : SWS_FAST_BILINEAR;
-+  sws = sws_getContext(f->width, f->height, f->format, dst_w, dst_h, AV_PIX_FMT_BGR0, flags, NULL, NULL, NULL);
++  /* BGRA has XRGB8888's byte order and, unlike BGR0, FFmpeg's SIMD YUV->RGB fast path (the
++   * generic scaler took ~50 ms per 1080p frame in the CI VM). The alpha byte is ignored. */
++  sws = sws_getContext(f->width, f->height, f->format, dst_w, dst_h, AV_PIX_FMT_BGRA, flags, NULL, NULL, NULL);
 +  int cs = SWS_CS_ITU601;
 +  if (f->colorspace == AVCOL_SPC_BT709) cs = SWS_CS_ITU709;
 +  else if (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL) cs = SWS_CS_BT2020;

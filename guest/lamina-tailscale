@@ -1,0 +1,37 @@
+#!/bin/bash
+# lamina-tailscale (root, real laptops only; never in a VM): keep this laptop on the tailnet, so
+# the PC's Tailscale address is reachable from anywhere. If the laptop is not signed in yet, the
+# sign-in link goes to /run/lamina/tailscale-login and lamina-stream shows it as its one status
+# line ("Sign in to Tailscale: login.tailscale.com/a/..."). Open it on a phone, approve, done;
+# the login is kept on the disk.
+set -u
+OUT=/run/lamina/tailscale-login
+mkdir -p /run/lamina
+NAME_FILE=/var/lib/lamina/node-name
+[ -s "$NAME_FILE" ] || echo "lamina-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$NAME_FILE"
+NAME=$(cat "$NAME_FILE")
+
+state() {
+    tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null
+}
+
+for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
+while true; do
+    s=$(state)
+    if [ "$s" = Running ]; then
+        rm -f "$OUT"
+        sleep 30
+        continue
+    fi
+    logger -t lamina-tailscale "state ${s:-unknown}: signing in as $NAME"
+    # prints the sign-in URL, then waits until someone approves it (or 10 minutes pass)
+    tailscale up --hostname="$NAME" --accept-dns=false --timeout=600s 2>&1 | while read -r line; do
+        url=$(printf '%s' "$line" | grep -o 'https://login\.tailscale\.com/[^ ]*' || true)
+        if [ -n "$url" ]; then
+            printf '%s\n' "${url#https://}" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
+            logger -t lamina-tailscale "sign-in link shown on screen"
+        fi
+    done
+    rm -f "$OUT"
+    sleep 5
+done

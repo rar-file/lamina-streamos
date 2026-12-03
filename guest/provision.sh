@@ -121,12 +121,30 @@ echo "== sound: ALSA straight to the card (no sound server adding latency)"
 systemctl unmask alsa-restore.service alsa-state.service 2>/dev/null || true
 ls /usr/share/alsa/cards 2>/dev/null | head -3 || true
 
+echo "== Tailscale, real laptops only (in a VM the host's own Tailscale reaches the PC)"
+cp -a /root/ts-root/. /
+rm -rf /root/ts-root
+chown root:root /usr/sbin/tailscaled /usr/bin/tailscale
+mkdir -p /etc/systemd/system/tailscaled.service.d
+printf '[Unit]\nConditionVirtualization=no\n' > /etc/systemd/system/tailscaled.service.d/90-lamina.conf
+install -m 0755 "$G/lamina-tailscale" /usr/lib/lamina/
+install -m 0644 "$G/lamina-tailscale.service" /etc/systemd/system/
+systemctl enable tailscaled.service lamina-tailscale.service
+/usr/bin/tailscale version | head -1
+
 echo "== remove what a kiosk must not have"
 apt-get purge -y cloud-init openssh-server unattended-upgrades 2>/dev/null || apt-get purge -y cloud-init || true
 rm -rf /etc/cloud /var/lib/cloud
 systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
 
 echo "== USB sticks on real laptops: UEFI removable path, all storage drivers in the initramfs"
+# virt-customize does not mount the EFI system partition: find the FAT partition and mount it
+ESP=$(blkid -c /dev/null -t TYPE=vfat -o device 2>/dev/null | head -1 || true)
+echo "EFI system partition: ${ESP:-none}"
+ESP_MOUNTED=0
+if [ -n "$ESP" ] && ! mountpoint -q /boot/efi; then
+    mkdir -p /boot/efi && mount "$ESP" /boot/efi && ESP_MOUNTED=1
+fi
 if [ -d /boot/efi/EFI ]; then
     find /boot/efi -maxdepth 3 | sort
     if [ ! -e /boot/efi/EFI/BOOT/BOOTX64.EFI ] && [ -e /boot/efi/EFI/debian/shimx64.efi ]; then
@@ -139,7 +157,11 @@ if [ -d /boot/efi/EFI ]; then
     # shim's fallback (fbx64.efi) would write a boot entry into the laptop's firmware: never
     rm -f /boot/efi/EFI/BOOT/fbx64.efi
     find /boot/efi -maxdepth 3 | sort
+    test -e /boot/efi/EFI/BOOT/BOOTX64.EFI
+else
+    echo "WARN: no EFI system partition found"
 fi
+[ "$ESP_MOUNTED" = 1 ] && umount /boot/efi
 if ! grep -rqs '^MODULES=most' /etc/initramfs-tools/initramfs.conf /etc/initramfs-tools/conf.d/ \
    || grep -rqs '^MODULES=dep' /etc/initramfs-tools/conf.d/; then
     printf 'MODULES=most\n' > /etc/initramfs-tools/conf.d/90-lamina-usb
@@ -157,16 +179,18 @@ GRUB_TERMINAL=console
 GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
 GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty1 consoleblank=0"
 EOF
-set +x   # never log the GRUB password
+set +x   # never log the GRUB password or its hash
 PW=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
 HASH=$(printf '%s\n%s\n' "$PW" "$PW" | grub-mkpasswd-pbkdf2 2>/dev/null | sed -n 's/.* is \(grub\.pbkdf2\..*\)$/\1/p' || true)
 unset PW
-set -x
 if [ -n "$HASH" ] && grep -q '^CLASS="--class gnu-linux --class gnu --class os"' /etc/grub.d/10_linux; then
     sed -i 's/^CLASS="--class gnu-linux --class gnu --class os"/CLASS="--class gnu-linux --class gnu --class os --unrestricted"/' /etc/grub.d/10_linux
     printf '#!/bin/sh\ncat <<EOF\nset superusers="lamina"\npassword_pbkdf2 lamina %s\nEOF\n' "$HASH" > /etc/grub.d/01_lamina_lock
     chmod 0755 /etc/grub.d/01_lamina_lock
+    echo "GRUB menu editing locked"
 fi
+unset HASH
+set -x
 if update-grub; then
     if [ -e /etc/grub.d/01_lamina_lock ] && ! grep -q -- '--unrestricted' /boot/grub/grub.cfg; then
         rm -f /etc/grub.d/01_lamina_lock; update-grub   # never ship a menu that asks for a password
