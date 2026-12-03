@@ -10,7 +10,7 @@ Subject: [PATCH] Input for a kiosk: no quit combo, always grabbed,
  2 files changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/src/input/evdev.c b/src/input/evdev.c
-index e938a8f..4386f3a 100644
+index e938a8f..072e405 100644
 --- a/src/input/evdev.c
 +++ b/src/input/evdev.c
 @@ -63,6 +63,9 @@ struct input_device {
@@ -50,10 +50,10 @@ index e938a8f..4386f3a 100644
            dev->modifiers &= ~modifier;
        }
  
-+      // Lamina hotkeys: Ctrl+Alt+Shift+L toggles the lag meter (never sent to the PC)
-+      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && ev->code == KEY_L) {
++      // Lamina hotkeys (never sent to the PC): Ctrl+Alt+Shift+L lag meter, +S frame pacing mode
++      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && (ev->code == KEY_L || ev->code == KEY_S)) {
 +        if (ev->value == 1 && evdev_hotkey_handler)
-+          evdev_hotkey_handler('L');
++          evdev_hotkey_handler(ev->code == KEY_L ? 'L' : 'S');
 +        return true;
 +      }
 +

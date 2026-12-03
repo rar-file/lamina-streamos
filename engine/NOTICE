@@ -23,6 +23,10 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
   0004  lamina-stream: one process that drives the display directly (KMS, no compositor),
         draws our status screens, pairs, streams and reconnects forever; the hidden lag meter
         (stats from moonlight-common-c's per-frame timestamps, host latency, RTT, and page-flip
-        times); a self-test that plays a recorded stream through the same path.
+        times); a self-test that plays a recorded stream through the same path; changed-bands
+        drawing; frame pacing (Fast / Smooth / Auto jitter buffer, Ctrl+Alt+Shift+S); the
+        optional 5-second stats report to the PC.
+  0005  moonlight-common-c: DSCP marks on the video and audio sockets (AF41 / EF); the input
+        (control) stream was already marked EF upstream.
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.

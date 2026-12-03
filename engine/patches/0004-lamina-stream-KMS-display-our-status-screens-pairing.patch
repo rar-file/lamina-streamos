@@ -6,19 +6,21 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  16 ++
- src/lamina/lamina.h      |  98 ++++++++
- src/lamina/lm_display.c  | 406 +++++++++++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 480 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_selftest.c | 107 +++++++++
- src/lamina/lm_stats.c    | 232 +++++++++++++++++++
- src/lamina/lm_text.c     | 206 +++++++++++++++++
+ src/lamina/lamina.h      | 120 +++++++++
+ src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 508 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 175 ++++++++++++++
+ src/lamina/lm_selftest.c | 120 +++++++++
+ src/lamina/lm_stats.c    | 405 +++++++++++++++++++++++++++++++
+ src/lamina/lm_text.c     | 227 +++++++++++++++++
  src/lamina/lm_util.c     |  68 ++++++
- src/lamina/lm_video.c    | 339 +++++++++++++++++++++++++++
+ src/lamina/lm_video.c    | 370 ++++++++++++++++++++++++++++
  src/main.c               |  11 +
- 10 files changed, 1963 insertions(+)
+ 11 files changed, 2479 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
+ create mode 100644 src/lamina/lm_pacer.c
  create mode 100644 src/lamina/lm_selftest.c
  create mode 100644 src/lamina/lm_stats.c
  create mode 100644 src/lamina/lm_text.c
@@ -26,7 +28,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  create mode 100644 src/lamina/lm_video.c
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2be10fd..797d49f 100644
+index 2be10fd..0ffd283 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -195,6 +195,22 @@ if (SOFTWARE_FOUND)
@@ -44,7 +46,7 @@ index 2be10fd..797d49f 100644
 +  list(APPEND MOONLIGHT_DEFINITIONS HAVE_LAMINA)
 +  list(APPEND MOONLIGHT_OPTIONS LAMINA)
 +  target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
-+                 ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c)
++                 ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c)
 +  target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
 +  target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
 +endif()
@@ -54,10 +56,10 @@ index 2be10fd..797d49f 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..8bebb63
+index 0000000..090006d
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,120 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -103,6 +105,7 @@ index 0000000..8bebb63
 +typedef struct {
 +  bool video;           /* a stream frame (false = a status screen) */
 +  uint64_t t_start;     /* lm_now_us() when the frame entered our pipeline */
++  uint64_t due;         /* when it should reach the screen (lm_now_us() clock); 0 = as soon as possible */
 +} lm_tag;
 +
 +/* opens the first usable KMS device; want = "WxH" or "" for the panel's preferred mode.
@@ -115,6 +118,7 @@ index 0000000..8bebb63
 +lm_canvas *disp_acquire(void);                  /* NULL = no free buffer right now (frame dropped) */
 +void disp_submit(lm_canvas *c, const lm_tag *tag);
 +void disp_cancel(lm_canvas *c);
++void disp_allow_async(bool on);                 /* tearing flips allowed (Fast pacing) */
 +
 +/* ------------------------------------------------------------------ lm_text.c */
 +int  text_init(void);
@@ -122,9 +126,11 @@ index 0000000..8bebb63
 +void text_overlay(lm_canvas *c);                /* lag meter panel, top-left, from stats_overlay_text() */
 +void text_overlay_rgba(uint32_t *px, int w, int h, int screen_h, int *used_w, int *used_h); /* same panel, ARGB (SDL path) */
 +int  text_overlay_px(int screen_h);
++int  text_overlay_bottom(int screen_h);         /* last screen row the meter panel can cover */
++int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row */
 +
 +/* ------------------------------------------------------------------ lm_stats.c */
-+#define LM_OVERLAY_LINES 9
++#define LM_OVERLAY_LINES 12
 +#define LM_OVERLAY_CHARS 32
 +extern volatile int lm_overlay_on;              /* the lag meter is visible */
 +void stats_start(void);                         /* ticker thread: 500 ms windows, a log line every 5 s */
@@ -133,11 +139,29 @@ index 0000000..8bebb63
 +void stats_rtt_allow(int on);                   /* LiGetEstimatedRttInfo() only while connected */
 +void stats_stream_end(void);
 +void stats_frame(uint64_t host_us, uint64_t xfer_us, uint64_t queue_us, uint64_t decode_us, uint64_t render_us);
-+void stats_presented(uint64_t present_us, uint64_t pipeline_us);
++void stats_presented(uint64_t present_us, uint64_t pipeline_us, uint64_t buffer_us);
++void stats_render_parts(uint64_t wait_us, uint64_t convert_us, uint64_t overlay_us);
++void stats_set_info(int w, int h, int fps, int kbps);
++void stats_flush_log(void);                     /* log (and report) the current 5 s window now */
 +void stats_dropped(void);
 +void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
 +uint64_t stats_overlay_version(void);
 +void lm_toggle_overlay(void);
++
++/* ------------------------------------------------------------------ lm_pacer.c */
++/* Frame pacing: Fast = show each frame at once; Smooth = a fixed one-frame jitter buffer, paced
++ * on vblank; Auto = no buffer until frame arrival gets jittery, then 1-2 frames, then back. */
++enum { LM_PACE_FAST, LM_PACE_SMOOTH, LM_PACE_AUTO };
++extern volatile int lm_pace_mode;
++extern volatile uint64_t lm_label_until;        /* the mode label is on screen until then */
++typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late; } lm_pace_snap;
++const char *pacer_mode_name(int mode);
++void pacer_load(void);                          /* mode from the saved choice, else LAMINA_PACING */
++void pacer_set_mode(int mode, bool label);
++void pacer_cycle(void);                         /* Ctrl+Alt+Shift+S */
++void pacer_reset(int fps);                      /* a new stream */
++uint64_t pacer_due(uint64_t pts_us, uint64_t ready_us, int frame_number);
++void pacer_snapshot(lm_pace_snap *s);
 +
 +/* ------------------------------------------------------------------ lm_video.c */
 +extern DECODER_RENDERER_CALLBACKS lamina_video_callbacks;
@@ -158,10 +182,10 @@ index 0000000..8bebb63
 +extern void (*evdev_hotkey_handler)(int key);   /* Ctrl+Alt+Shift+<key> */
 diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
 new file mode 100644
-index 0000000..50e07a6
+index 0000000..093889d
 --- /dev/null
 +++ b/src/lamina/lm_display.c
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,459 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -193,7 +217,7 @@ index 0000000..50e07a6
 +#include <sys/mman.h>
 +#include <unistd.h>
 +
-+#define MAXBUF 4
++#define MAXBUF 6
 +enum { B_FREE, B_WRITING, B_READY, B_PENDING, B_FRONT };
 +
 +struct dbuf {
@@ -202,7 +226,7 @@ index 0000000..50e07a6
 +  uint64_t size;
 +  int state;
 +  lm_tag tag;
-+  uint64_t t_ready, t_flip;
++  uint64_t t_ready, t_due, t_flip;
 +};
 +
 +static int fd = -1;
@@ -211,7 +235,8 @@ index 0000000..50e07a6
 +static struct dbuf bufs[MAXBUF];
 +static int nbuf;
 +static int front = -1, pending = -1;
-+static bool use_async, flips_work = true;
++static bool use_async, async_cap_ok, async_allowed = true, flips_work = true;
++static int wake_pipe[2] = { -1, -1 };
 +static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 +static pthread_t ev_tid;
 +static char desc[200];
@@ -378,9 +403,12 @@ index 0000000..50e07a6
 +  bufs[i].state = B_FRONT;
 +  front = i;
 +  if (pending == i) pending = -1;
-+  if (bufs[i].tag.video)
-+    stats_presented(t_shown > bufs[i].t_ready ? t_shown - bufs[i].t_ready : 0,
-+                    t_shown > bufs[i].tag.t_start ? t_shown - bufs[i].tag.t_start : 0);
++  if (bufs[i].tag.video) {
++    uint64_t from = bufs[i].t_due > bufs[i].t_ready ? bufs[i].t_due : bufs[i].t_ready;
++    stats_presented(t_shown > from ? t_shown - from : 0,
++                    t_shown > bufs[i].tag.t_start ? t_shown - bufs[i].tag.t_start : 0,
++                    bufs[i].t_due > bufs[i].t_ready ? bufs[i].t_due - bufs[i].t_ready : 0);
++  }
 +}
 +
 +static void modeset_locked(int i) {
@@ -417,6 +445,24 @@ index 0000000..50e07a6
 +  modeset_locked(i);
 +}
 +
++/* mu held, no flip in flight: show the newest frame whose time has come; older frames that are
++ * also due are dropped (we are behind: catch up). Frames not yet due wait (jitter buffer). */
++static void pick_and_flip_locked(void) {
++  if (pending >= 0) return;
++  uint64_t now = lm_now_us() + 1000;      /* a vblank is never closer than ~1 ms anyway */
++  int best = -1;
++  for (int i = 0; i < nbuf; i++)
++    if (bufs[i].state == B_READY && bufs[i].t_due <= now && (best < 0 || bufs[i].t_ready > bufs[best].t_ready))
++      best = i;
++  if (best < 0) return;
++  for (int i = 0; i < nbuf; i++)
++    if (i != best && bufs[i].state == B_READY && bufs[i].t_due <= now && bufs[i].t_ready < bufs[best].t_ready) {
++      bufs[i].state = B_FREE;
++      if (bufs[i].tag.video) stats_dropped();
++    }
++  flip_locked(best);
++}
++
 +static void on_flip(int f, unsigned int seq, unsigned int sec, unsigned int usec, void *data) {
 +  (void)f; (void)seq;
 +  struct dbuf *b = data;
@@ -427,8 +473,7 @@ index 0000000..50e07a6
 +  int i = (int)(b - bufs);
 +  if (i >= 0 && i < nbuf && bufs[i].state == B_PENDING) {
 +    became_front_locked(i, t);
-+    int next = find_state(B_READY);
-+    if (next >= 0) flip_locked(next);
++    pick_and_flip_locked();
 +  }
 +  pthread_mutex_unlock(&mu);
 +}
@@ -439,19 +484,35 @@ index 0000000..50e07a6
 +  memset(&ev, 0, sizeof(ev));
 +  ev.version = 2;
 +  ev.page_flip_handler = on_flip;
-+  struct pollfd p = { .fd = fd, .events = POLLIN };
++  struct pollfd p[2] = { { .fd = fd, .events = POLLIN }, { .fd = wake_pipe[0], .events = POLLIN } };
 +  for (;;) {
-+    int r = poll(&p, 1, 250);
-+    if (r > 0 && (p.revents & POLLIN))
-+      drmHandleEvent(fd, &ev);
-+    /* a driver that never sends the flip event must not freeze the screen */
++    /* sleep until a flip completes, a frame arrives, or the next waiting frame is due */
++    int64_t wait_us = 250000;
 +    pthread_mutex_lock(&mu);
++    if (pending < 0) {
++      uint64_t now = lm_now_us();
++      for (int i = 0; i < nbuf; i++)
++        if (bufs[i].state == B_READY) {
++          int64_t w = bufs[i].t_due > now ? (int64_t)(bufs[i].t_due - now) : 0;
++          if (w < wait_us) wait_us = w;
++        }
++    }
++    pthread_mutex_unlock(&mu);
++    struct timespec ts = { .tv_sec = wait_us / 1000000, .tv_nsec = (wait_us % 1000000) * 1000 };
++    int r = ppoll(p, 2, &ts, NULL);
++    if (r > 0 && (p[0].revents & POLLIN))
++      drmHandleEvent(fd, &ev);
++    if (r > 0 && (p[1].revents & POLLIN)) {
++      char b[64];
++      while (read(wake_pipe[0], b, sizeof(b)) > 0) {}
++    }
++    pthread_mutex_lock(&mu);
++    /* a driver that never sends the flip event must not freeze the screen */
 +    if (pending >= 0 && lm_now_us() - bufs[pending].t_flip > 500000) {
 +      lm_mark("display: flip event lost, continuing");
 +      became_front_locked(pending, lm_now_us());
-+      int next = find_state(B_READY);
-+      if (next >= 0) flip_locked(next);
 +    }
++    pick_and_flip_locked();
 +    pthread_mutex_unlock(&mu);
 +  }
 +  return NULL;
@@ -489,7 +550,7 @@ index 0000000..50e07a6
 +  conn_id = c.conn;
 +  mode = c.mode;
 +  int w = mode.hdisplay, h = mode.vdisplay;
-+  int want_n = lm_env_int("LAMINA_BUFFERS", 3);
++  int want_n = lm_env_int("LAMINA_BUFFERS", 5);   /* front + in flight + up to 2 waiting + 1 being drawn */
 +  if (want_n < 2) want_n = 2;
 +  if (want_n > MAXBUF) want_n = MAXBUF;
 +  for (nbuf = 0; nbuf < want_n; nbuf++)
@@ -512,10 +573,12 @@ index 0000000..50e07a6
 +  const char *present = lm_env("LAMINA_PRESENT", "immediate");
 +  uint64_t async_cap = 0;
 +  drmGetCap(fd, DRM_CAP_ASYNC_PAGE_FLIP, &async_cap);
-+  use_async = async_cap && !strcmp(present, "immediate");
++  async_cap_ok = async_cap && !strcmp(present, "immediate");
++  use_async = async_cap_ok && async_allowed;
++  if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK)) wake_pipe[0] = wake_pipe[1] = -1;
 +  snprintf(desc, sizeof(desc), "%s %s %dx%d@%d, %d buffers, present %s%s",
 +           c.drv, conn_name(c.conn_type), w, h, mode_hz(&mode), nbuf,
-+           use_async ? "immediate (async flips)" : "mailbox (newest frame, vblank)",
++           async_cap_ok ? "on vblank or at once (async flips in Fast)" : "on vblank (no async flips here)",
 +           c.simple ? ", firmware framebuffer" : "");
 +  pthread_create(&ev_tid, NULL, ev_main, NULL);
 +  return 0;
@@ -530,8 +593,9 @@ index 0000000..50e07a6
 +  bool stale = false;
 +  pthread_mutex_lock(&mu);
 +  int i = find_state(B_FREE);
-+  if (i < 0) {
-+    i = find_state(B_READY);          /* newer frame wins: take the stale one back */
++  if (i < 0) {                        /* none free: take back the oldest waiting frame */
++    for (int j = 0; j < nbuf; j++)
++      if (bufs[j].state == B_READY && (i < 0 || bufs[j].t_ready < bufs[i].t_ready)) i = j;
 +    if (i >= 0) stale = bufs[i].tag.video;
 +  }
 +  if (i >= 0) {
@@ -548,18 +612,31 @@ index 0000000..50e07a6
 +  struct dbuf *b = (struct dbuf *)cv;     /* lm_canvas is the first member */
 +  int i = (int)(b - bufs);
 +  int dropped = 0;
++  uint64_t now = lm_now_us();
 +  pthread_mutex_lock(&mu);
-+  for (int j = 0; j < nbuf; j++)
-+    if (j != i && bufs[j].state == B_READY) {
-+      bufs[j].state = B_FREE;
-+      dropped += bufs[j].tag.video;
-+    }
++  if (!tag->due) {
++    /* "as soon as possible": anything older still waiting is stale (mailbox) */
++    for (int j = 0; j < nbuf; j++)
++      if (j != i && bufs[j].state == B_READY) {
++        bufs[j].state = B_FREE;
++        dropped += bufs[j].tag.video;
++      }
++  }
 +  b->tag = *tag;
-+  b->t_ready = lm_now_us();
++  b->t_ready = now;
++  b->t_due = tag->due ? tag->due : now;
 +  b->state = B_READY;
-+  if (pending < 0) flip_locked(i);
++  pick_and_flip_locked();
 +  pthread_mutex_unlock(&mu);
++  if (tag->due && wake_pipe[1] >= 0 && write(wake_pipe[1], "w", 1) < 0) { /* the flip thread re-plans its timer */ }
 +  while (dropped-- > 0) stats_dropped();
++}
++
++void disp_allow_async(bool on) {
++  pthread_mutex_lock(&mu);
++  async_allowed = on;
++  use_async = async_cap_ok && on;
++  pthread_mutex_unlock(&mu);
 +}
 +
 +void disp_cancel(lm_canvas *cv) {
@@ -570,10 +647,10 @@ index 0000000..50e07a6
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..1e74f53
+index 0000000..3fe710e
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,508 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -666,7 +743,7 @@ index 0000000..1e74f53
 +static void *ui_main(void *arg) {
 +  (void)arg;
 +  uint64_t drawn_seq = UINT64_MAX, drawn_ver = 0;
-+  int drawn_ov = -1;
++  int drawn_ov = -1, drawn_label = -1;
 +  for (;;) {
 +    char text[256];
 +    pthread_mutex_lock(&ui_mu);
@@ -686,11 +763,14 @@ index 0000000..1e74f53
 +    if (lm_video_live) { drawn_seq = UINT64_MAX; continue; }    /* the stream owns the screen */
 +    int ov = lm_overlay_on;
 +    uint64_t ver = stats_overlay_version();
-+    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver)) continue;
++    int label = lm_now_us() < lm_label_until ? lm_pace_mode : -1;      /* "Fast"/"Smooth"/"Auto" */
++    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label) continue;
 +    lm_canvas *c = disp_acquire();
 +    if (!c) continue;                                         /* try again next round */
 +    text_status_screen(c, text);
 +    if (ov) text_overlay(c);
++    if (label >= 0) text_label(c, pacer_mode_name(label));
++    drawn_label = label;
 +    lm_tag tag = { .video = false, .t_start = 0 };
 +    disp_submit(c, &tag);
 +    if (seq != drawn_seq) lm_mark("splash shown: %s", text);
@@ -721,7 +801,25 @@ index 0000000..1e74f53
 +  if (key == 'L') {
 +    lm_toggle_overlay();
 +    lamina_ui_kick();
++  } else if (key == 'S') {
++    pacer_cycle();          /* Fast -> Smooth -> Auto, label for a second */
++    lamina_ui_kick();
 +  }
++}
++
++/* Tells the root network helper (lamina-netd) whether a stream is on, so Wi-Fi does not roam or
++ * scan during it. */
++static char session_path[512];
++
++static void session_state(const char *st) {
++  char tmp[520];
++  snprintf(tmp, sizeof(tmp), "%s.tmp", session_path);
++  FILE *f = fopen(tmp, "w");
++  if (!f) return;
++  fputs(st, f);
++  fputc('\n', f);
++  fclose(f);
++  rename(tmp, session_path);
 +}
 +
 +static void *input_main(void *arg) {
@@ -878,6 +976,8 @@ index 0000000..1e74f53
 +    return;
 +  }
 +  audio_on = audio_probe();
++  stats_set_info(cfg->stream.width, cfg->stream.height, cfg->stream.fps, cfg->stream.bitrate);
++  session_state("streaming");
 +  terminated = 0;
 +  lm_video_blocked = 0;
 +  lm_video_live = 0;
@@ -917,6 +1017,7 @@ index 0000000..1e74f53
 +  stats_rtt_allow(0);
 +  LiStopConnection();
 +  stats_stream_end();
++  session_state("idle");
 +  lm_mark("stream: ended (%s %d)", terminated ? "code" : "timeout", terminated ? term_code : 0);
 +  sleep(3);
 +}
@@ -940,6 +1041,9 @@ index 0000000..1e74f53
 +  snprintf(rundir, sizeof(rundir), "%s/lamina", rt);
 +  mkdir(rundir, 0700);
 +  snprintf(pin_path, sizeof(pin_path), "%s/pin", rundir);
++  snprintf(session_path, sizeof(session_path), "%s/session", rundir);
++  session_state("idle");
++  pacer_load();
 +
 +  vt_graphics(true);
 +  if (disp_open(lm_env("LAMINA_SCREEN", "")) < 0) {
@@ -993,6 +1097,7 @@ index 0000000..1e74f53
 +  pthread_create(&in, NULL, input_main, mappings);
 +
 +  int st = lm_env_int("LAMINA_SELFTEST", 0);
++  stats_set_info(1920, 1080, 60, 20000);
 +  if (st > 0) lamina_selftest(lm_env("LAMINA_SELFTEST_FILE", "/usr/share/lamina/selftest-1080p60.h264"), st, 60);
 +
 +  char pin_marked[8] = "";
@@ -1054,12 +1159,193 @@ index 0000000..1e74f53
 +  }
 +  return 0;
 +}
+diff --git a/src/lamina/lm_pacer.c b/src/lamina/lm_pacer.c
+new file mode 100644
+index 0000000..05a65cc
+--- /dev/null
++++ b/src/lamina/lm_pacer.c
+@@ -0,0 +1,175 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * Frame pacing: an adaptive jitter buffer.
++ *
++ * Every frame carries the PC's capture time (pts, from the RTP timestamp). For each frame we
++ * know when it was ready here (decoded + drawn). delay = ready - pts is a constant (clock
++ * offset + the fastest trip) plus jitter. Over the last 2 s the smallest delay is "on time";
++ * a frame's jitter is how much later than that it arrived. A frame due at
++ *     pts + smallest delay + buffer
++ * is shown then (on the next vblank), so frames that arrive unevenly are shown evenly.
++ *
++ *   Fast   : no buffer, every frame shown the moment it is ready (tearing flips if allowed).
++ *   Smooth : a fixed one-frame buffer, vblank-paced.
++ *   Auto   : no buffer while arrival is steady; when the 95th-percentile jitter over the last
++ *            ~2 s exceeds half a frame (= inter-arrival p95 > 1.5 frame times) it buffers one
++ *            frame, above 1.5 frames of jitter two; after 3 s of calm it eases back to zero.
++ * "late" counts frames that came more than half a frame after their slot (a visible hitch).
++ */
++
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++volatile int lm_pace_mode = LM_PACE_AUTO;
++volatile uint64_t lm_label_until;
++
++#define WIN_US 2000000ull
++#define NS 512
++
++static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++static struct { uint64_t t; int64_t d; } ring[NS];
++static int head, count;
++static uint64_t period_us = 16667;
++static int64_t offset;
++static double buf_us, p95_us, max_us;
++static uint64_t calm_since;
++static unsigned late_total;
++static uint64_t last_pts;
++static bool have_pts;
++static int since_stats;
++
++static const char *names[3] = { "Fast", "Smooth", "Auto" };
++static const char *STATE = "/var/lib/lamina/state/pacing";
++
++const char *pacer_mode_name(int mode) { return mode >= 0 && mode < 3 ? names[mode] : "?"; }
++
++static int parse_mode(const char *s) {
++  for (int i = 0; i < 3; i++)
++    if (!strncasecmp(s, names[i], strlen(names[i]))) return i;
++  return -1;
++}
++
++void pacer_load(void) {
++  int m = -1;
++  FILE *f = fopen(STATE, "r");
++  if (f) {
++    char b[32] = "";
++    if (fgets(b, sizeof(b), f)) m = parse_mode(b);
++    fclose(f);
++  }
++  if (m < 0) m = parse_mode(lm_env("LAMINA_PACING", "auto"));
++  pacer_set_mode(m < 0 ? LM_PACE_AUTO : m, false);
++}
++
++void pacer_set_mode(int mode, bool label) {
++  pthread_mutex_lock(&mu);
++  lm_pace_mode = mode;
++  buf_us = mode == LM_PACE_SMOOTH ? (double)period_us : 0;
++  calm_since = 0;
++  pthread_mutex_unlock(&mu);
++  disp_allow_async(mode == LM_PACE_FAST);
++  if (label) lm_label_until = lm_now_us() + 1000000ull;
++}
++
++void pacer_cycle(void) {
++  int next = lm_pace_mode == LM_PACE_FAST ? LM_PACE_SMOOTH : lm_pace_mode == LM_PACE_SMOOTH ? LM_PACE_AUTO : LM_PACE_FAST;
++  pacer_set_mode(next, true);
++  lm_mark("pacing: %s", names[next]);
++  FILE *f = fopen(STATE, "w");           /* the choice is remembered across reboots of this install */
++  if (f) { fprintf(f, "%s\n", names[next]); fclose(f); }
++}
++
++void pacer_reset(int fps) {
++  pthread_mutex_lock(&mu);
++  period_us = 1000000ull / (uint64_t)(fps > 0 ? fps : 60);
++  head = count = 0;
++  have_pts = false;
++  buf_us = lm_pace_mode == LM_PACE_SMOOTH ? (double)period_us : 0;
++  p95_us = max_us = 0;
++  calm_since = 0;
++  since_stats = 0;
++  pthread_mutex_unlock(&mu);
++}
++
++static int cmp_dbl(const void *a, const void *b) {
++  double x = *(const double *)a, y = *(const double *)b;
++  return x < y ? -1 : x > y;
++}
++
++static void window_stats(void) {     /* mu held: p95 and max jitter over the window */
++  static double j[NS];
++  int n = 0;
++  for (int k = 0; k < count; k++) {
++    int i = (head - 1 - k + NS) % NS;
++    j[n++] = (double)(ring[i].d - offset);
++  }
++  if (!n) { p95_us = max_us = 0; return; }
++  qsort(j, (size_t)n, sizeof(double), cmp_dbl);
++  p95_us = j[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1];
++  max_us = j[n - 1];
++}
++
++uint64_t pacer_due(uint64_t pts_us, uint64_t ready_us, int frame_number) {
++  pthread_mutex_lock(&mu);
++  if (!pts_us) pts_us = (uint64_t)(frame_number > 0 ? frame_number : 0) * period_us;   /* no PC timestamps */
++  if (have_pts && (pts_us < last_pts || pts_us > last_pts + 5000000ull)) {             /* PC clock jumped */
++    head = count = 0;
++  }
++  last_pts = pts_us;
++  have_pts = true;
++
++  int64_t d = (int64_t)ready_us - (int64_t)pts_us;
++  ring[head].t = ready_us;
++  ring[head].d = d;
++  head = (head + 1) % NS;
++  if (count < NS) count++;
++  while (count > 1 && ring[(head - count + NS) % NS].t + WIN_US < ready_us) count--;   /* forget > 2 s */
++  offset = d;
++  for (int k = 0; k < count; k++) {
++    int i = (head - 1 - k + NS) % NS;
++    if (ring[i].d < offset) offset = ring[i].d;
++  }
++  if (++since_stats >= 8) { since_stats = 0; window_stats(); }
++
++  double P = (double)period_us, target = 0;
++  int mode = lm_pace_mode;
++  if (mode == LM_PACE_SMOOTH) target = P;
++  else if (mode == LM_PACE_AUTO) target = p95_us > 1.5 * P ? 2 * P : p95_us > 0.5 * P ? P : 0;
++  if (mode != LM_PACE_AUTO || target > buf_us) {
++    buf_us = target;                  /* grow at once */
++    calm_since = 0;
++  } else if (target < buf_us) {       /* shrink only after 3 s of calm, and gently */
++    if (!calm_since) calm_since = ready_us;
++    else if (ready_us - calm_since > 3000000ull) {
++      buf_us -= 0.05 * P;
++      if (buf_us < target) buf_us = target;
++    }
++  } else {
++    calm_since = 0;
++  }
++
++  uint64_t slot = (uint64_t)((int64_t)pts_us + offset);
++  uint64_t due = slot + (uint64_t)buf_us;
++  if (ready_us > due + period_us / 2) late_total++;
++  pthread_mutex_unlock(&mu);
++  if (mode == LM_PACE_FAST || due <= ready_us) return 0;
++  return due;
++}
++
++void pacer_snapshot(lm_pace_snap *s) {
++  pthread_mutex_lock(&mu);
++  s->mode = lm_pace_mode;
++  s->buffer_ms = buf_us / 1000.0;
++  s->jitter_p95_ms = p95_us / 1000.0;
++  s->jitter_max_ms = max_us / 1000.0;
++  s->late = late_total;
++  pthread_mutex_unlock(&mu);
++}
 diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
 new file mode 100644
-index 0000000..5b27a2f
+index 0000000..c15e114
 --- /dev/null
 +++ b/src/lamina/lm_selftest.c
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,120 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1130,12 +1416,15 @@ index 0000000..5b27a2f
 +  int was_on = lm_overlay_on;
 +  lm_overlay_on = 1;
 +  stats_set_fps(fps);
++  /* a third of the time in each pacing mode (Fast, Smooth, Auto), one stats line per mode */
++  int user_mode = lm_pace_mode, seg = 0;
++  pacer_set_mode(LM_PACE_FAST, false);
 +  stats_stream_begin("selftest");
 +  lm_video_live = 1;           /* our video owns the screen now (and no "streaming" mark) */
 +
 +  struct timespec next;
 +  clock_gettime(CLOCK_MONOTONIC, &next);
-+  uint64_t end = lm_now_us() + (uint64_t)seconds * 1000000ull;
++  uint64_t begin = lm_now_us(), end = begin + (uint64_t)seconds * 1000000ull;
 +  int i = 0, frame = 0, need_idr = 0;
 +  while (lm_now_us() < end) {
 +    LENTRY e;
@@ -1149,6 +1438,14 @@ index 0000000..5b27a2f
 +    du.bufferList = &e;
 +    du.fullLength = e.length;
 +    du.receiveTimeUs = du.enqueueTimeUs = LiGetMicroseconds();
++    du.presentationTimeUs = (uint64_t)frame * 1000000ull / (uint64_t)fps;   /* the "PC" captures evenly */
++    int want = (int)((lm_now_us() - begin) * 3 / ((uint64_t)seconds * 1000000ull));
++    if (want > seg && want < 3) {
++      stats_flush_log();
++      seg = want;
++      pacer_set_mode(seg == 1 ? LM_PACE_SMOOTH : LM_PACE_AUTO, true);
++      lm_mark("selftest pacing: %s", pacer_mode_name(lm_pace_mode));
++    }
 +    if (lamina_video_callbacks.submitDecodeUnit(&du) == DR_NEED_IDR) need_idr++;
 +    if (frame == 30) lamina_video_bench();
 +    i = (i + 1) % n;           /* the clip starts with an IDR frame, so looping is clean */
@@ -1156,7 +1453,9 @@ index 0000000..5b27a2f
 +    while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
 +    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
 +  }
++  stats_flush_log();
 +  stats_stream_end();
++  pacer_set_mode(user_mode, false);
 +  lamina_video_verify_report();
 +  lamina_video_callbacks.cleanup();
 +  lm_overlay_on = was_on;
@@ -1169,10 +1468,10 @@ index 0000000..5b27a2f
 +}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
 new file mode 100644
-index 0000000..4515c2c
+index 0000000..f5a217e
 --- /dev/null
 +++ b/src/lamina/lm_stats.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,405 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1182,30 +1481,39 @@ index 0000000..4515c2c
 + *   xfer     first packet .. last packet of the frame arrived   (moonlight-common-c timestamps)
 + *   queue    frame complete .. handed to our decoder
 + *   decode   FFmpeg decode
-+ *   render   colour conversion into the screen buffer (+ the meter itself when shown)
-+ *   present  buffer ready .. it is on screen (page-flip event time)
-+ * plus the network round trip (ENet RTT estimate) every half second.
++ *   render   drawing into a screen buffer (wait for a free buffer + colour conversion + meter)
++ *   buffer   time a frame was held on purpose by the jitter buffer (Smooth/Auto pacing)
++ *   present  buffer ready (or due) .. it is on screen (page-flip event time)
++ * plus the network round trip (ENet RTT estimate) every half second, and from the pacer:
++ * mode, frame-arrival jitter (p95/max over ~2 s) and late frames.
 + *
 + * Estimated click-to-photon:
-+ *   rtt (input to the PC + video back) + host + xfer + queue + decode + render + present
-+ *   + half a stream frame (the PC captures at the stream rate, so on average an input waits
-+ *     half a frame to be captured).  Not included: the PC's own game/app frame time and the
-+ *     panel's pixel response. Documented in the README.
++ *   rtt (input to the PC + video back) + host + xfer + queue + decode + render + buffer
++ *   + present + half a stream frame (the PC captures at the stream rate, so on average an
++ *   input waits half a frame to be captured).  Not included: the PC's own app frame time and
++ *   the panel's pixel response. Documented in the README.
++ *
++ * Every 5 s one line goes to the journal/test port and, if enabled, the same numbers are POSTed
++ * as JSON to the PC (Tailscale addresses only by default): no names, no addresses, just numbers.
 + */
 +
 +#define _GNU_SOURCE
 +#include "lamina.h"
 +
++#include <curl/curl.h>
 +#include <pthread.h>
 +#include <stdio.h>
++#include <stdlib.h>
 +#include <string.h>
++#include <sys/random.h>
 +#include <unistd.h>
 +
 +volatile int lm_overlay_on;
 +
 +struct acc {
-+  double host, xfer, queue, decode, render, present, pipeline;   /* sums, microseconds */
-+  unsigned n_host, n_frame, n_present, dropped;
++  double host, xfer, queue, decode, render, present, pipeline, buffer;   /* sums, microseconds */
++  double wait, convert, overlay;
++  unsigned n_host, n_frame, n_present, n_parts, dropped;
 +  uint64_t start;
 +};
 +
@@ -1217,10 +1525,77 @@ index 0000000..4515c2c
 +static uint64_t version;
 +static int active;                 /* 0 idle, 1 stream, 2 selftest */
 +static int stream_fps = 60;
++static int info_w, info_h, info_kbps;
 +static int rtt_allowed;
++static unsigned late_win_base, late_log_base;
++static char session[12] = "0";
 +static pthread_t tid;
 +static bool started;
 +
++/* ------------------------------------------------------------------ report to the PC */
++static bool report_on;
++static char report_url[300];
++static pthread_mutex_t rep_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t rep_cv = PTHREAD_COND_INITIALIZER;
++static char rep_body[2048];
++static int rep_pending;
++
++static size_t sink(void *d, size_t s, size_t n, void *u) { (void)d; (void)u; return s * n; }
++
++static void *sender(void *arg) {
++  (void)arg;
++  int sent = 0, failed = 0;
++  for (;;) {
++    char body[sizeof(rep_body)];
++    pthread_mutex_lock(&rep_mu);
++    while (!rep_pending) pthread_cond_wait(&rep_cv, &rep_mu);
++    memcpy(body, rep_body, sizeof(body));
++    rep_pending = 0;
++    pthread_mutex_unlock(&rep_mu);
++    CURL *c = curl_easy_init();
++    if (!c) continue;
++    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
++    curl_easy_setopt(c, CURLOPT_URL, report_url);
++    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
++    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
++    curl_easy_setopt(c, CURLOPT_TIMEOUT, 2L);
++    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 2L);
++    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
++    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sink);
++    CURLcode r = curl_easy_perform(c);
++    long code = 0;
++    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
++    curl_slist_free_all(h);
++    curl_easy_cleanup(c);
++    if (r == CURLE_OK && code / 100 == 2) {
++      if (!sent++) lm_mark("stats report: sent to the PC (HTTP %ld)", code);
++    } else if (!failed++) {
++      lm_mark("stats report: not delivered (%s, HTTP %ld); will keep trying quietly", curl_easy_strerror(r), code);
++    }
++  }
++  return NULL;
++}
++
++static bool is_tailscale_ip(const char *h) {          /* 100.64.0.0/10 */
++  unsigned a, b, c, d;
++  return sscanf(h, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a == 100 && b >= 64 && b <= 127;
++}
++
++static void report_setup(void) {
++  const char *mode = lm_env("LAMINA_STATS_REPORT", "auto");
++  const char *host = lm_env("LAMINA_HOST", "");
++  int port = lm_env_int("LAMINA_STATS_PORT", 47901);
++  report_on = !strcmp(mode, "on") || (!strcmp(mode, "auto") && is_tailscale_ip(host));
++  if (!*host || port <= 0 || port > 65535) report_on = false;
++  snprintf(report_url, sizeof(report_url), "http://%s:%d/lamina-stats", host, port);
++  if (report_on) {
++    pthread_t t;
++    pthread_create(&t, NULL, sender, NULL);
++    lm_mark("stats report: every 5 s to port %d", port);
++  }
++}
++
++/* ------------------------------------------------------------------ accounting */
 +static void acc_reset(struct acc *a) {
 +  memset(a, 0, sizeof(*a));
 +  a->start = lm_now_us();
@@ -1241,10 +1616,27 @@ index 0000000..4515c2c
 +  pthread_mutex_unlock(&mu);
 +}
 +
-+void stats_presented(uint64_t present_us, uint64_t pipeline_us) {
++void stats_render_parts(uint64_t wait_us, uint64_t convert_us, uint64_t overlay_us) {
 +  pthread_mutex_lock(&mu);
-+  win.present += present_us; win.pipeline += pipeline_us; win.n_present++;
-+  logw.present += present_us; logw.pipeline += pipeline_us; logw.n_present++;
++  struct acc *as[2] = { &win, &logw };
++  for (int i = 0; i < 2; i++) {
++    as[i]->wait += wait_us;
++    as[i]->convert += convert_us;
++    as[i]->overlay += overlay_us;
++    as[i]->n_parts++;
++  }
++  pthread_mutex_unlock(&mu);
++}
++
++void stats_presented(uint64_t present_us, uint64_t pipeline_us, uint64_t buffer_us) {
++  pthread_mutex_lock(&mu);
++  struct acc *as[2] = { &win, &logw };
++  for (int i = 0; i < 2; i++) {
++    as[i]->present += present_us;
++    as[i]->pipeline += pipeline_us;
++    as[i]->buffer += buffer_us;
++    as[i]->n_present++;
++  }
 +  pthread_mutex_unlock(&mu);
 +}
 +
@@ -1262,15 +1654,26 @@ index 0000000..4515c2c
 +  pthread_mutex_unlock(&rtt_mu);
 +}
 +
++void stats_set_fps(int fps) { stream_fps = fps > 0 ? fps : 60; }
++
++void stats_set_info(int w, int h, int fps, int kbps) {
++  info_w = w; info_h = h; info_kbps = kbps;
++  stats_set_fps(fps);
++}
++
 +void stats_stream_begin(const char *what) {
++  uint32_t r = 0;
++  if (getrandom(&r, sizeof(r), 0) != sizeof(r)) r = (uint32_t)lm_now_us();
++  lm_pace_snap ps;
++  pacer_snapshot(&ps);
 +  pthread_mutex_lock(&mu);
 +  active = (what && !strcmp(what, "selftest")) ? 2 : 1;
 +  acc_reset(&win);
 +  acc_reset(&logw);
++  late_win_base = late_log_base = ps.late;
++  snprintf(session, sizeof(session), "%08x", r);
 +  pthread_mutex_unlock(&mu);
 +}
-+
-+void stats_set_fps(int fps) { stream_fps = fps > 0 ? fps : 60; }
 +
 +void stats_stream_end(void) {
 +  pthread_mutex_lock(&mu);
@@ -1278,7 +1681,11 @@ index 0000000..4515c2c
 +  pthread_mutex_unlock(&mu);
 +}
 +
-+struct avg { double fps, host, xfer, queue, decode, render, present, pipeline; unsigned dropped, frames; bool any; };
++struct avg {
++  double fps, host, xfer, queue, decode, render, present, pipeline, buffer, wait, convert, overlay;
++  unsigned dropped, frames;
++  bool any;
++};
 +
 +static struct avg average(const struct acc *a, uint64_t now) {
 +  struct avg r;
@@ -1295,22 +1702,29 @@ index 0000000..4515c2c
 +    r.render = a->render / a->n_frame / 1000.0;
 +    r.any = true;
 +  }
++  if (a->n_parts) {
++    r.wait = a->wait / a->n_parts / 1000.0;
++    r.convert = a->convert / a->n_parts / 1000.0;
++    r.overlay = a->overlay / a->n_parts / 1000.0;
++  }
 +  if (a->n_present) {
 +    r.present = a->present / a->n_present / 1000.0;
 +    r.pipeline = a->pipeline / a->n_present / 1000.0;
++    r.buffer = a->buffer / a->n_present / 1000.0;
 +  }
 +  return r;
 +}
 +
 +static double estimate(const struct avg *s, double rtt) {
-+  return rtt + s->host + s->xfer + s->queue + s->decode + s->render + s->present + 500.0 / stream_fps;
++  return rtt + s->host + s->xfer + s->queue + s->decode + s->render + s->buffer + s->present + 500.0 / stream_fps;
 +}
 +
-+static void build_lines(const struct avg *s, int act, double rtt, bool have_rtt) {
++static void build_lines(const struct avg *s, int act, double rtt, bool have_rtt, const lm_pace_snap *ps, unsigned late_win) {
 +  char l[LM_OVERLAY_LINES][LM_OVERLAY_CHARS];
 +  int n = 0;
-+  const char *mode = act == 1 ? "stream" : act == 2 ? "self-test" : "idle";
-+  snprintf(l[n++], LM_OVERLAY_CHARS, "lag meter  %s", mode);
++  const char *what = act == 1 ? "stream" : act == 2 ? "self-test" : "idle";
++  snprintf(l[n++], LM_OVERLAY_CHARS, "lag meter  %s", what);
++  snprintf(l[n++], LM_OVERLAY_CHARS, "mode    %s  buf %.1f ms", pacer_mode_name(ps->mode), ps->buffer_ms);
 +  if (act && s->any) {
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "fps     %5.1f  drop %u", s->fps, s->dropped);
 +    if (have_rtt) snprintf(l[n++], LM_OVERLAY_CHARS, "rtt     %5.1f ms", rtt);
@@ -1318,14 +1732,16 @@ index 0000000..4515c2c
 +    if (s->host > 0) snprintf(l[n++], LM_OVERLAY_CHARS, "host    %5.1f ms", s->host);
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "host       -- ms");
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "network %5.1f ms", s->xfer + s->queue);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "jitter  p95 %.1f max %.1f", ps->jitter_p95_ms, ps->jitter_max_ms);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "late    %u  total %u", late_win, ps->late);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "decode  %5.1f ms", s->decode);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "render  %5.1f ms", s->render);
-+    snprintf(l[n++], LM_OVERLAY_CHARS, "present %5.1f ms", s->present);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "present %5.1f ms", s->present + s->buffer);
 +    if (act == 1) snprintf(l[n++], LM_OVERLAY_CHARS, "total   %5.1f ms est.", estimate(s, have_rtt ? rtt : 0));
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "client  %5.1f ms", s->pipeline);
 +  } else {
-+    const char *names[] = { "fps", "rtt", "host", "network", "decode", "render", "present", "total" };
-+    for (int i = 0; i < 8; i++)
++    const char *names[] = { "fps", "rtt", "host", "network", "jitter", "late", "decode", "render", "present", "total" };
++    for (int i = 0; i < 10; i++)
 +      snprintf(l[n++], LM_OVERLAY_CHARS, "%-7s    --", names[i]);
 +  }
 +  pthread_mutex_lock(&mu);
@@ -1335,37 +1751,88 @@ index 0000000..4515c2c
 +  pthread_mutex_unlock(&mu);
 +}
 +
++/* mu NOT held. One line to the journal/test port, the same numbers to the PC if enabled. */
++static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var, bool have_rtt,
++                       const lm_pace_snap *ps, unsigned late) {
++  const char *kind = act == 2 ? "selftest" : "stream";
++  double total = estimate(s, have_rtt ? rtt : 0);
++  lm_mark("stats %s mode=%s buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
++          "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
++          "present=%.1f client=%.1f total_est=%.1f overlay=%d",
++          kind, pacer_mode_name(ps->mode), s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
++          ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
++          s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on);
++  if (!report_on) return;
++  char sess[12];
++  pthread_mutex_lock(&mu);
++  memcpy(sess, session, sizeof(sess));
++  pthread_mutex_unlock(&mu);
++  char rtt_s[16];
++  if (have_rtt) snprintf(rtt_s, sizeof(rtt_s), "%u", rtt);
++  else snprintf(rtt_s, sizeof(rtt_s), "null");
++  char body[sizeof(rep_body)];
++  snprintf(body, sizeof(body),
++           "{\"v\":1,\"kind\":\"%s\",\"session\":\"%s\",\"virt\":\"%s\",\"mode\":\"%s\",\"res\":\"%dx%d\","
++           "\"fps_cfg\":%d,\"kbps\":%d,\"fps\":%.1f,\"frames\":%u,\"drop\":%u,\"late\":%u,\"late_total\":%u,"
++           "\"buffer_ms\":%.2f,\"jitter_p95_ms\":%.2f,\"jitter_max_ms\":%.2f,\"rtt_ms\":%s,\"rttvar_ms\":%u,"
++           "\"host_ms\":%.2f,\"xfer_ms\":%.2f,\"queue_ms\":%.2f,\"decode_ms\":%.2f,\"render_ms\":%.2f,"
++           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d}",
++           kind, sess, lm_env("LAMINA_VIRT", "unknown"), pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
++           info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
++           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on);
++  pthread_mutex_lock(&rep_mu);
++  snprintf(rep_body, sizeof(rep_body), "%s", body);
++  rep_pending = 1;
++  pthread_cond_signal(&rep_cv);
++  pthread_mutex_unlock(&rep_mu);
++}
++
++static void read_rtt(int act, uint32_t *rtt, uint32_t *var, bool *have) {
++  *rtt = *var = 0;
++  *have = false;
++  pthread_mutex_lock(&rtt_mu);
++  if (rtt_allowed && act == 1) *have = LiGetEstimatedRttInfo(rtt, var);
++  pthread_mutex_unlock(&rtt_mu);
++}
++
++void stats_flush_log(void) {
++  lm_pace_snap ps;
++  pacer_snapshot(&ps);
++  pthread_mutex_lock(&mu);
++  int act = active;
++  struct avg l5 = average(&logw, lm_now_us());
++  unsigned late = ps.late - late_log_base;
++  late_log_base = ps.late;
++  acc_reset(&logw);
++  pthread_mutex_unlock(&mu);
++  if (!act || !l5.any) return;
++  uint32_t rtt, var;
++  bool have;
++  read_rtt(act, &rtt, &var, &have);
++  log_window(&l5, act, rtt, var, have, &ps, late);
++}
++
 +static void *ticker(void *arg) {
 +  (void)arg;
 +  for (;;) {
 +    usleep(500000);
 +    uint64_t now = lm_now_us();
++    lm_pace_snap ps;
++    pacer_snapshot(&ps);
 +    pthread_mutex_lock(&mu);
 +    struct avg w = average(&win, now);
 +    int act = active;
 +    acc_reset(&win);
++    unsigned late_win = ps.late - late_win_base;
++    late_win_base = ps.late;
 +    bool log_due = act && now - logw.start >= 5000000;
-+    struct avg l5;
-+    memset(&l5, 0, sizeof(l5));
-+    if (log_due) {
-+      l5 = average(&logw, now);
-+      acc_reset(&logw);
-+    }
 +    pthread_mutex_unlock(&mu);
 +
-+    uint32_t rtt = 0, var = 0;
-+    bool have_rtt = false;
-+    pthread_mutex_lock(&rtt_mu);
-+    if (rtt_allowed && act == 1) have_rtt = LiGetEstimatedRttInfo(&rtt, &var);
-+    pthread_mutex_unlock(&rtt_mu);
-+
-+    if (lm_overlay_on) build_lines(&w, act, rtt, have_rtt);
-+    if (log_due)
-+      lm_mark("stats %s fps=%.1f frames=%u drop=%u rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f "
-+              "decode=%.1f render=%.1f present=%.1f client=%.1f total_est=%.1f overlay=%d",
-+              act == 2 ? "selftest" : "stream", l5.fps, l5.frames, l5.dropped, have_rtt ? "" : "~", rtt, var,
-+              l5.host, l5.xfer, l5.queue, l5.decode, l5.render, l5.present, l5.pipeline,
-+              estimate(&l5, have_rtt ? rtt : 0), lm_overlay_on);
++    uint32_t rtt, var;
++    bool have_rtt;
++    read_rtt(act, &rtt, &var, &have_rtt);
++    if (lm_overlay_on) build_lines(&w, act, rtt, have_rtt, &ps, late_win);
++    if (log_due) stats_flush_log();
 +  }
 +  return NULL;
 +}
@@ -1375,7 +1842,10 @@ index 0000000..4515c2c
 +  started = true;
 +  struct avg z;
 +  memset(&z, 0, sizeof(z));
-+  build_lines(&z, 0, 0, false);
++  lm_pace_snap ps;
++  pacer_snapshot(&ps);
++  build_lines(&z, 0, 0, false, &ps, 0);
++  report_setup();
 +  pthread_create(&tid, NULL, ticker, NULL);
 +}
 +
@@ -1398,19 +1868,21 @@ index 0000000..4515c2c
 +  lm_mark("lag meter %s", lm_overlay_on ? "on" : "off");
 +  if (lm_overlay_on) {
 +    /* fresh text at once, not after the next tick */
++    lm_pace_snap ps;
++    pacer_snapshot(&ps);
 +    pthread_mutex_lock(&mu);
 +    struct avg w = average(&win, lm_now_us());
 +    int act = active;
 +    pthread_mutex_unlock(&mu);
-+    build_lines(&w, act, 0, false);
++    build_lines(&w, act, 0, false, &ps, 0);
 +  }
 +}
 diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
 new file mode 100644
-index 0000000..0980bf1
+index 0000000..654a30e
 --- /dev/null
 +++ b/src/lamina/lm_text.c
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,227 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1539,6 +2011,27 @@ index 0000000..0980bf1
 +  double sw = width_of(f_text, text_px, s);
 +  draw(c, f_text, text_px, (int)((w - sw) / 2), wy + (int)(word_px * 1.6), s, C_GREY, C_BG);
 +  pthread_mutex_unlock(&mu);
++}
++
++/* "Fast" / "Smooth" / "Auto" for a second after Ctrl+Alt+Shift+S: the status line's font and
++ * colours on a graphite plate, top centre. Returns the last row it covers. */
++int text_label(lm_canvas *c, const char *word) {
++  if (!ready) return 0;
++  int text_px = (int)(c->h * 0.035) / 10 * 10;
++  if (text_px < 20) text_px = 20;
++  int pad = text_px / 2;
++  pthread_mutex_lock(&mu);
++  int tw = (int)width_of(f_text, text_px, word);
++  int w = tw + 2 * pad, h = text_px + 2 * pad;
++  int x = (c->w - w) / 2, y = (int)(c->h * 0.06);
++  fill(c, x, y, w, h, C_BG);
++  draw(c, f_text, text_px, x + pad, y + pad, word, C_FG, C_BG);
++  pthread_mutex_unlock(&mu);
++  return y + h;
++}
++
++int text_overlay_bottom(int screen_h) {
++  return text_overlay_px(screen_h) * (LM_OVERLAY_LINES * 3 / 2 + 3);
 +}
 +
 +int text_overlay_px(int screen_h) {
@@ -1693,10 +2186,10 @@ index 0000000..a49f183
 +}
 diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
 new file mode 100644
-index 0000000..28c0304
+index 0000000..e7b706f
 --- /dev/null
 +++ b/src/lamina/lm_video.c
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,370 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1744,7 +2237,7 @@ index 0000000..28c0304
 +static int partial_ok, nbands;
 +static uint32_t band_seq[MAXBANDS], frame_seq;
 +static AVFrame *prev_f;
-+static struct { uint32_t seq; unsigned gen; int overlay; } screen[NSCREEN];
++static struct { uint32_t seq; unsigned gen; int ov_key, ov_bottom; } screen[NSCREEN];
 +static uint64_t bands_written, bands_total;
 +static int verify_on;
 +static uint64_t verify_frames, verify_bad;
@@ -1761,6 +2254,7 @@ index 0000000..28c0304
 +  }
 +  ensure_buf_size(&buf, &buf_size, INITIAL_DECODER_BUFFER_SIZE + AV_INPUT_BUFFER_PADDING_SIZE);
 +  lm_mark("video: %dx%d@%d, format 0x%x, %d slice threads, low delay", width, height, redrawRate, videoFormat, threads);
++  pacer_reset(redrawRate);
 +  return 0;
 +}
 +
@@ -1830,13 +2324,39 @@ index 0000000..28c0304
 +  prev_f = (AVFrame *)f;
 +}
 +
++/* what is drawn on top of the video right now (the meter, the mode label): a different set than
++ * last time in a buffer means the rows it covered there must be redrawn from the video */
++static int ov_key_now;
++
++static int overlay_key(void) {
++  int k = 0;
++  if (lm_overlay_on) k |= 1;
++  if (lm_now_us() < lm_label_until) k |= 2 | (lm_pace_mode << 2);
++  return k;
++}
++
++static void draw_overlays(lm_canvas *c) {
++  int bottom = 0;
++  if (ov_key_now & 1) {
++    text_overlay(c);
++    bottom = text_overlay_bottom(c->h);
++  }
++  if (ov_key_now & 2) {
++    int b = text_label(c, pacer_mode_name(lm_pace_mode));
++    if (b > bottom) bottom = b;
++  }
++  int i = c->index >= 0 && c->index < NSCREEN ? c->index : 0;
++  screen[i].ov_key = ov_key_now;
++  screen[i].ov_bottom = bottom;
++}
++
 +static int write_frame(const AVFrame *f, lm_canvas *c) {
 +  int n_written = 0;
 +  int i = c->index >= 0 && c->index < NSCREEN ? c->index : 0;
 +  bool full = !partial_ok || screen[i].seq == 0 || c->gen != screen[i].gen + 1;
 +  int ov_rows = 0;
-+  if (screen[i].overlay && !lm_overlay_on)      /* the meter was drawn into this buffer: clean it */
-+    ov_rows = text_overlay_px(c->h) * (LM_OVERLAY_LINES * 3 / 2 + 3);
++  if (screen[i].ov_bottom && screen[i].ov_key != ov_key_now)   /* meter/label drawn here before: clean */
++    ov_rows = screen[i].ov_bottom;
 +  if (full) {
 +    uint8_t *dst[4] = { c->px + (size_t)dst_y * c->stride + (size_t)dst_x * 4, NULL, NULL, NULL };
 +    int dls[4] = { c->stride, 0, 0, 0 };
@@ -1851,7 +2371,6 @@ index 0000000..28c0304
 +  }
 +  screen[i].seq = frame_seq;
 +  screen[i].gen = c->gen;
-+  screen[i].overlay = lm_overlay_on;
 +  bands_written += (uint64_t)n_written;
 +  bands_total += (uint64_t)(nbands ? nbands : 1);
 +
@@ -1868,7 +2387,7 @@ index 0000000..28c0304
 +      uint8_t *dst[4] = { verify_ram, NULL, NULL, NULL };
 +      int dls[4] = { c->stride, 0, 0, 0 };
 +      sws_scale(sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, dst, dls);
-+      int skip = lm_overlay_on ? text_overlay_px(c->h) * (LM_OVERLAY_LINES * 3 / 2 + 3) : 0;
++      int skip = screen[c->index >= 0 && c->index < NSCREEN ? c->index : 0].ov_bottom;
 +      for (int y = skip; y < f->height; y++)
 +        if (memcmp(verify_ram + (size_t)y * c->stride, c->px + (size_t)y * c->stride, (size_t)f->width * 4)) {
 +          verify_bad++;
@@ -2000,19 +2519,23 @@ index 0000000..28c0304
 +      f->color_range != sws_range || sw != sws_sw || sh != sws_sh)
 +    setup_scaler(f, sw, sh);
 +  track_changes(f);            /* every decoded frame, even one that gets dropped below */
++  uint64_t t_pre = lm_now_us();
 +
 +  lm_canvas *c = disp_acquire();
++  uint64_t t_got = lm_now_us();
 +  if (c == NULL) {
 +    stats_dropped();
 +    return DR_OK;
 +  }
++  ov_key_now = overlay_key();
 +  if (sws) {
 +    write_frame(f, c);
 +    bars(c);
 +  }
-+  if (lm_overlay_on)
-+    text_overlay(c);
++  uint64_t t_conv = lm_now_us();
++  draw_overlays(c);
 +  uint64_t t2 = lm_now_us();
++  stats_render_parts(t_got - t_pre, (t_pre - t1) + (t_conv - t_got), t2 - t_conv);
 +  if (verify_on && sws)
 +    verify_frame(f, c);       /* outside the timed part */
 +
@@ -2020,7 +2543,8 @@ index 0000000..28c0304
 +              du->enqueueTimeUs > du->receiveTimeUs ? du->enqueueTimeUs - du->receiveTimeUs : 0,
 +              li_now > du->enqueueTimeUs ? li_now - du->enqueueTimeUs : 0,
 +              t1 - t0, t2 - t1);
-+  lm_tag tag = { .video = true, .t_start = t0 };
++  lm_tag tag = { .video = true, .t_start = t0,
++                 .due = pacer_due(du->presentationTimeUs, t2, du->frameNumber) };   /* jitter buffer */
 +  disp_submit(c, &tag);
 +  if (!lm_video_live) {
 +    lm_video_live = 1;

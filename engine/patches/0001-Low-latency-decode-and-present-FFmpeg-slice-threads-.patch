@@ -12,7 +12,7 @@ Subject: [PATCH] Low-latency decode and present (FFmpeg slice threads only, no
  4 files changed, 128 insertions(+), 20 deletions(-)
 
 diff --git a/src/sdl.c b/src/sdl.c
-index 25567de..ace6cb1 100644
+index 25567de..4a9834a 100644
 --- a/src/sdl.c
 +++ b/src/sdl.c
 @@ -24,6 +24,20 @@
@@ -127,7 +127,7 @@ index 25567de..ace6cb1 100644
 +              SDL_RenderPresent(renderer);
 +#ifdef HAVE_LAMINA
 +              uint64_t t_shown = lm_now_us();
-+              stats_presented(t_shown - t_drawn, t_shown - got.t0);
++              stats_presented(t_shown - t_drawn, t_shown - got.t0, 0);
 +#endif
 +            }
            } else
