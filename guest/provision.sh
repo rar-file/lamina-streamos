@@ -75,6 +75,21 @@ install -m 0644 "$G/90-lamina.rules" /etc/udev/rules.d/90-lamina.rules
 echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
+echo "== blank cursor theme (no mouse arrow on the status screens; the stream draws the PC's own cursor)"
+python3 - <<'PYCUR'
+import os, struct
+d = "/usr/share/icons/lamina-blank/cursors"
+os.makedirs(d, exist_ok=True)
+w = h = 24; size = 24
+chunk = struct.pack("<9I", 36, 0xFFFD0002, size, 1, w, h, 0, 0, 0) + bytes(w * h * 4)
+head = struct.pack("<4s3I", b"Xcur", 16, 0x10000, 1) + struct.pack("<3I", 0xFFFD0002, size, 28)
+open(f"{d}/default", "wb").write(head + chunk)
+for n in ("left_ptr", "arrow", "top_left_arrow", "text", "xterm", "pointer", "hand1", "hand2", "watch", "wait", "progress", "crosshair"):
+    if not os.path.lexists(f"{d}/{n}"):
+        os.symlink("default", f"{d}/{n}")
+open("/usr/share/icons/lamina-blank/index.theme", "w").write("[Icon Theme]\nName=lamina-blank\n")
+PYCUR
+
 echo "== boot straight into the kiosk, no other way in"
 systemctl enable lamina-kiosk.service lamina-override.service
 systemctl set-default graphical.target

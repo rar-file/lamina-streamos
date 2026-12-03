@@ -87,4 +87,15 @@ shot("final")
 q.write(json.dumps({"execute": "quit"}) + "\n"); q.flush()
 vm.wait(timeout=30)
 open(P("timeline.txt"), "w").write("\n".join(timeline) + "\n")
+
+# Fail if the screen never showed our splash: a (nearly) one-colour frame means nothing drew.
+from PIL import Image
+img = Image.open(P("final.png")).convert("RGB")
+colours = img.getcolors(maxcolors=1 << 22) or []
+top = max(colours)[0] / (img.width * img.height) if colours else 1.0
+graphite = sum(c for c, rgb in colours if rgb == (0x2C, 0x2D, 0x30)) / (img.width * img.height)
+print(f"final frame: {len(colours)} colours, dominant {top:.1%}, graphite {graphite:.1%}", flush=True)
+if len(colours) < 3 or top > 0.999:
+    print("FAIL: the final screen is blank (one colour)", flush=True)
+    sys.exit(1)
 print("done", flush=True)

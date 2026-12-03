@@ -26,6 +26,8 @@ UtmpIdentifier=tty1
 UtmpMode=user
 # software rendering everywhere (QEMU std-VGA / VirtualBox VMSVGA have no usable GPU)
 Environment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland
+# invisible pointer everywhere (theme with a transparent arrow, built by provision.sh)
+Environment=XCURSOR_THEME=lamina-blank XCURSOR_SIZE=24
 # cage: -d = no client-side decorations. No -s, so VT switching (Ctrl+Alt+Fn) stays OFF.
 ExecStart=/usr/bin/cage -d -- /usr/lib/lamina/lamina-session
 Restart=always
