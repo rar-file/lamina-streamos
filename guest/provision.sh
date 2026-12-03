@@ -42,9 +42,20 @@ command -v cage
 
 echo "== Moonlight libraries check"
 test -x /opt/moonlight/AppRun
-for f in /opt/moonlight/usr/bin/moonlight /opt/moonlight/usr/plugins/platforms/libqxcb.so; do
-    LD_LIBRARY_PATH=/opt/moonlight/usr/lib ldd "$f" | grep 'not found' | sed "s|^|MISSING ($f): |" || true
+cat /opt/moonlight/AppRun
+# must-have: the app, the X11 platform plugin, TLS (pairing), EGL integration. Build FAILS if any lib is missing.
+missing=0
+for f in /opt/moonlight/usr/bin/moonlight /opt/moonlight/usr/plugins/platforms/libqxcb.so \
+         /opt/moonlight/usr/plugins/tls/libqopensslbackend.so \
+         /opt/moonlight/usr/plugins/xcbglintegrations/libqxcb-egl-integration.so; do
+    m=$(LD_LIBRARY_PATH=/opt/moonlight/usr/lib ldd "$f" 2>&1 | grep 'not found' || true)
+    if [ -n "$m" ]; then echo "MISSING ($f): $m"; missing=1; fi
 done
+# nice-to-have plugins: warn only
+for f in $(find /opt/moonlight/usr/plugins /opt/moonlight/usr/qml -name '*.so'); do
+    LD_LIBRARY_PATH=/opt/moonlight/usr/lib ldd "$f" 2>&1 | grep 'not found' | sed "s|^|WARN missing ($f): |" || true
+done
+[ "$missing" = 0 ] || { echo "FATAL: Moonlight runtime libraries missing"; exit 1; }
 timeout 20 /opt/moonlight/AppRun --help 2>&1 | head -40 || true
 
 echo "== kiosk user + files"

@@ -6,6 +6,7 @@ curl
 ca-certificates
 libegl1
 libgl1
+libopengl0
 libgles2
 libegl-mesa0
 libgl1-mesa-dri

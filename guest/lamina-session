@@ -102,17 +102,21 @@ while true; do
     NAME=$(label)
     PAIRED="$STATE/paired-$LAMINA_HOST"
     if [ ! -f "$PAIRED" ]; then
+        # ONE PIN per boot (kept in tmpfs until pairing succeeds), so a person can read it out
+        # and type it on the PC while we keep retrying with the same PIN.
         PIN="$LAMINA_PIN"
-        [ -n "$PIN" ] || PIN=$(printf '%04d' $(( $(od -An -N2 -tu2 /dev/urandom) % 10000 )))
+        if [ -z "$PIN" ]; then
+            [ -s "$RUN/pin" ] || printf '%04d' $(( $(od -An -N2 -tu2 /dev/urandom) % 10000 )) > "$RUN/pin"
+            PIN=$(cat "$RUN/pin")
+        fi
         status "Pairing with $NAME. PIN $PIN"
-        mark "pin $PIN"
+        [ "${PIN_MARKED:-}" = "$PIN" ] || { mark "pin $PIN"; PIN_MARKED=$PIN; }
         run_ml pair pair "$LAMINA_HOST" --pin "$PIN"; rc=$?
         mark "pair: rc=$rc $(tail -n 4 "$RUN/moonlight-pair.log" | tr '\n' ' ' | cut -c1-300)"
         if [ $rc = 0 ] && ! grep -q -i -E 'fail|error|wrong|incorrect' "$RUN/moonlight-pair.log"; then
-            touch "$PAIRED"; mark "paired"
+            touch "$PAIRED"; rm -f "$RUN/pin"; mark "paired"
         else
-            status "Pairing with $NAME failed. Retrying..."
-            sleep 5
+            sleep 5      # same PIN stays on screen; try again
             continue
         fi
     fi
