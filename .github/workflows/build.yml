@@ -1,0 +1,96 @@
+name: build-streamos
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Address of the PC running Sunshine (e.g. its Tailscale IP)"
+        required: true
+        default: "100.73.177.8"
+      pc_label:
+        description: "Name shown on screen (empty = ask the PC)"
+        required: false
+        default: "your PC"
+      resolution:
+        description: "Screen + stream resolution"
+        required: true
+        default: "1920x1080"
+      fps:
+        description: "Stream frame rate"
+        required: true
+        default: "60"
+      bitrate:
+        description: "Stream bitrate, kbit/s"
+        required: true
+        default: "10000"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LAMINA_HOST: ${{ inputs.host }}
+      LAMINA_LABEL: ${{ inputs.pc_label }}
+      LAMINA_RES: ${{ inputs.resolution }}
+      LAMINA_FPS: ${{ inputs.fps }}
+      LAMINA_BITRATE: ${{ inputs.bitrate }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3
+
+      - name: Build image (virt-customize)
+        run: bash build/build.sh
+
+      - name: Test boot (as shipped; the PC is unreachable from GitHub)
+        continue-on-error: true
+        run: python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 100 --res "$LAMINA_RES" --tag shipped
+
+      - name: Test boot (fake PC on the runner, reaches the PIN screen)
+        continue-on-error: true
+        run: |
+          mkdir -p out/test
+          python3 build/fakehost.py > out/test/fakehost.log 2>&1 &
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\n' > work/override.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --override work/override.conf --tag pin
+
+      - name: Package disk (compressed qcow2)
+        if: always()
+        run: |
+          mkdir -p out/image
+          qemu-img convert -p -c -O qcow2 work/lamina.qcow2 out/image/lamina_streamos_v0.qcow2
+          cd out/image && sha256sum lamina_streamos_v0.qcow2 | tee lamina_streamos_v0.qcow2.sha256
+          ls -la
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test
+          path: |
+            out/test/*.png
+            out/test/*.log
+            out/test/*.txt
+            work/provision.log
+            work/customize.log
+          if-no-files-found: warn
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: out/image/
+          compression-level: 0

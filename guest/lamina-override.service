@@ -1,0 +1,14 @@
+# Test hook only: a QEMU test run can pass settings via fw_cfg (opt/lamina/stream.conf).
+# On real hardware or VirtualBox there is no such entry and this does nothing.
+[Unit]
+Description=StreamOS test overrides (QEMU fw_cfg)
+Before=lamina-kiosk.service
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'modprobe qemu_fw_cfg 2>/dev/null; f=/sys/firmware/qemu_fw_cfg/by_name/opt/lamina/stream.conf/raw; mkdir -p /run/lamina; if [ -r "$f" ]; then cp "$f" /run/lamina/override.conf; chmod 644 /run/lamina/override.conf; fi; true'
+
+[Install]
+WantedBy=multi-user.target

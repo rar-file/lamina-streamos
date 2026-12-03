@@ -1,0 +1,7 @@
+# /etc/pam.d/lamina-kiosk: the session for the kiosk's automatic login on tty1.
+# The account is locked (no password, nologin shell); systemd opens the session directly,
+# so pam_systemd registers it with logind (seat0 + XDG_RUNTIME_DIR for cage).
+account  required  pam_unix.so
+session  required  pam_unix.so
+session  required  pam_loginuid.so
+session  required  pam_systemd.so

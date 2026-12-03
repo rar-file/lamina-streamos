@@ -1,0 +1,27 @@
+# /etc/lamina/stream.conf: the ONE place that says which PC this laptop streams.
+# Written at image build time from the workflow inputs.
+
+# PC running Sunshine (e.g. its Tailscale address).
+LAMINA_HOST=@HOST@
+
+# Name shown on screen ("Connecting to <name>..."). Empty = ask the PC for its name.
+LAMINA_PC_LABEL="@LABEL@"
+
+# What to stream, and how.
+LAMINA_APP=Desktop
+LAMINA_RES=@RES@
+LAMINA_FPS=@FPS@
+LAMINA_BITRATE=@BITRATE@
+LAMINA_CODEC=H.264
+
+# Screen mode to force at start (VirtualBox VMSVGA starts small). Empty = leave it.
+LAMINA_SCREEN=@RES@
+
+# 1 = Moonlight's stats overlay (fps etc.) on top of the stream.
+LAMINA_STATS=0
+
+# Empty = a fresh random 4-digit PIN for each pairing attempt (shown on screen).
+LAMINA_PIN=
+
+# Seconds to wait for the first video frame before giving up and retrying.
+LAMINA_CONNECT_TIMEOUT=120

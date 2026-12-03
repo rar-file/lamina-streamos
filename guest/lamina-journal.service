@@ -1,0 +1,7 @@
+# Test hook only: when a QEMU test run attaches the "lamina.journal" virtio port, stream the
+# journal to it so CI can see what happened. Started by udev; never present on VirtualBox.
+[Unit]
+Description=StreamOS test journal export (QEMU virtio port)
+
+[Service]
+ExecStart=/bin/sh -c 'exec journalctl -b -f -o short-monotonic --no-pager > /dev/virtio-ports/lamina.journal'

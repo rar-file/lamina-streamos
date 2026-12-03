@@ -1,0 +1,35 @@
+# StreamOS kiosk: an automatic login on tty1 straight into cage, which runs ONE program
+# (lamina-session). There is no getty, no shell and no desktop. If anything exits, systemd
+# starts it again.
+[Unit]
+Description=StreamOS kiosk (cage on tty1)
+Documentation=file:///usr/lib/lamina/README
+After=systemd-user-sessions.service systemd-logind.service getty-pre.target
+Wants=systemd-logind.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+ConditionPathExists=/dev/tty1
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=lamina
+PAMName=lamina-kiosk
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+# software rendering everywhere (QEMU std-VGA / VirtualBox VMSVGA have no usable GPU)
+Environment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland
+# cage: -d = no client-side decorations. No -s, so VT switching (Ctrl+Alt+Fn) stays OFF.
+ExecStart=/usr/bin/cage -d -- /usr/lib/lamina/lamina-session
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

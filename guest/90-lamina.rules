@@ -1,0 +1,3 @@
+# QEMU test ports (absent on real hardware / VirtualBox)
+SUBSYSTEM=="virtio-ports", ATTR{name}=="lamina.markers", GROUP="lamina", MODE="0660"
+SUBSYSTEM=="virtio-ports", ATTR{name}=="lamina.journal", TAG+="systemd", ENV{SYSTEMD_WANTS}+="lamina-journal.service"
