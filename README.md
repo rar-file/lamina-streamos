@@ -1,4 +1,4 @@
-# Lamina StreamOS v0.2
+# Lamina StreamOS v0.3
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
@@ -16,30 +16,42 @@ or the PC's desktop. The UI design is NOT approved yet, so these screens are del
   lamina-stream keeps crashing) does it fall back to the v0 path: `cage` + `lamina-session` +
   `lamina-splash.py`, with the same patched engine (no vsync queue there either).
 - Sound: plain ALSA straight to the first sound card (no sound server adding latency).
-- Real laptops only: Tailscale (`guest/lamina-tailscale`). If the laptop is not on the tailnet
-  yet, the status line becomes `Sign in to Tailscale: login.tailscale.com/a/...`; open that on a
-  phone and approve. Never runs in a VM (there the host's own Tailscale reaches the PC).
+- Network: NetworkManager (wired DHCP by itself; `nmcli` is there for a future Wi-Fi screen).
+- Real laptops only (never in a VM): Tailscale (`guest/lamina-tailscale`; if the laptop is not
+  on the tailnet yet the status line becomes `Sign in to Tailscale: login.tailscale.com/a/...`),
+  and `guest/lamina-netd` (Wi-Fi without latency spikes, see below).
 
 ## Latency path (and what we cut)
 
 PC: capture + encode (Sunshine) -> network -> laptop: reassemble -> decode -> colour convert
-into a screen buffer -> page flip -> scan-out.
+into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
 
 - **Decode**: FFmpeg with `AV_CODEC_FLAG_LOW_DELAY`, **slice threads only** (frame threading
   would add threads-1 frames), the PC sends 4 slices per frame. Frames are decoded on the
   receive thread the moment they complete (no decode queue). Upstream also re-opened and leaked a
   second decoder; fixed.
-- **Present**: no vsync queue. `immediate` = async page flip as soon as a frame is ready where
-  the GPU allows tearing flips; otherwise mailbox: at most one flip in flight, the newest finished
-  frame waits for the next refresh and any older waiting frame is **dropped, never queued**.
 - **No compositor**: the decoder writes straight into the buffer that is flipped onto the screen.
 - **Changed bands only**: a desktop is mostly still from one frame to the next, so each 16-row
   band of a new frame is compared with the previous one (in RAM) and only bands that changed
   since that screen buffer was last written are converted and written (`LAMINA_PARTIAL=0` turns
-  it off). Writing a whole 1080p frame into screen memory is the slow part on some machines
-  (the self-test's `selftest bench` line measures it).
+  it off).
+- **Present / frame pacing** (`LAMINA_PACING`, Ctrl+Alt+Shift+S cycles, a plain label shows
+  the new mode for a second, the choice is remembered on that install):
+  - **Fast**: every frame goes on screen the moment it is ready (async "tearing" flips where the
+    GPU has them, otherwise the next vblank); an older frame still waiting is dropped, never
+    queued.
+  - **Smooth**: a fixed one-frame jitter buffer, flips on vblank. Frames that arrive unevenly
+    are shown evenly, for one more frame of delay.
+  - **Auto** (default): no buffer while frames arrive evenly. When frame arrival gets jittery
+    (95th percentile over ~2 s more than half a frame late, i.e. inter-arrival p95 > 1.5 frame
+    times) it buffers one frame, above 1.5 frames of jitter two; after 3 s of calm it eases back
+    to zero.
+  How: every frame carries the PC's capture time (RTP timestamp). `ready - capture` is a fixed
+  offset plus jitter; the smallest value over 2 s is "on time", and a frame is shown at
+  `capture + on-time offset + buffer`.
 - **FPS**: `LAMINA_FPS` 60 / 90 / 120. Above 60 only helps if the PC renders that fast too: a
-  120 Hz monitor on the PC, or a virtual display set to 120 Hz.
+  120 Hz monitor on the PC, or a virtual display set to 120 Hz. (Sunshine's `minimum_fps_target`
+  keeps frames coming at the stream rate on a still desktop, which also keeps pacing steady.)
 - **Bitrate**: 20 Mbps default at 1080p (`LAMINA_BITRATE`).
 
 ## Lag meter (hidden; Ctrl+Alt+Shift+L)
@@ -49,29 +61,58 @@ press never reaches the PC). Half-second averages:
 
 | line | meaning | source |
 |---|---|---|
-| fps | frames that reached the screen per second; drop = frames overtaken by a newer one | page flips |
+| mode, buf | pacing mode and the current jitter buffer | pacer |
+| fps, drop | frames on screen per second; drop = frames overtaken by a newer one | page flips |
 | rtt | network round trip | ENet estimate (moonlight-common-c) |
 | host | capture + encode on the PC | Sunshine, sent with every frame |
 | network | first packet .. frame handed to the decoder (transfer + reassembly) | per-frame timestamps |
+| jitter | frame arrival jitter, p95 and max over ~2 s (ms later than the on-time frames) | capture vs. ready times |
+| late | frames more than half a frame after their slot (visible hitches): last 0.5 s, and total | pacer |
 | decode | FFmpeg decode | measured |
-| render | colour conversion into the screen buffer (+ the meter) | measured |
-| present | buffer ready .. on screen | page-flip event time |
-| total | **estimated click-to-photon** = rtt + host + network + decode + render + present + half a stream frame | |
+| render | drawing into a screen buffer: waiting for a free one, colour conversion, the meter | measured |
+| present | ready (or due) .. on screen, plus the time held by the jitter buffer | page-flip event time |
+| total | **estimated click-to-photon** = rtt + host + network + decode + render + buffer + present + half a stream frame | |
 
 "Half a stream frame" is the average wait for the PC's next capture. Not included: the PC's own
-app/game frame time and the panel's pixel response. Every 5 s one line goes to the journal (and
-to the test port in CI): `stats stream fps=... rtt=... host=... decode=... total_est=...`.
+app/game frame time and the panel's pixel response.
+
+Every 5 s one line goes to the journal (and to the test port in CI):
+`stats stream mode=... buffer=... fps=... late=... jitter_p95=... rtt=... decode=... render=... (wait=... convert=... meter=...) total_est=...`.
+
+**Stats report**: the same numbers are POSTed as JSON every 5 s while streaming to
+`http://<PC>:47901/lamina-stats` (`LAMINA_STATS_PORT`), by default only when the PC is a
+Tailscale address (`LAMINA_STATS_REPORT=auto`; `on`/`off`). Only numbers plus the pacing mode,
+a random per-stream id and the machine type (`oracle` = VirtualBox, `none` = real laptop).
 
 **Self-test**: `LAMINA_SELFTEST=<seconds>` plays a recorded 1080p60 H.264 stream (4 slices,
-no B-frames, 20 Mbps, like the PC sends) through the real decode/convert/present path at boot,
-with the meter on, then carries on as normal. Gives honest client-side numbers without a PC.
+no B-frames, 20 Mbps, like the PC sends; the lower half busy, the upper half mostly still)
+through the real decode/convert/present path at boot, a third of the time in each pacing mode,
+with the meter on, then carries on as normal. Client-side numbers without a PC.
+
+## Wi-Fi and QoS (real laptops)
+
+- NetworkManager `wifi.powersave = 2` (off): a napping radio adds 50-200 ms spikes.
+- No background scans during streaming: wpa_supplicant's background scan stalls the radio for
+  100+ ms every 30-300 s. `lamina-netd` locks the Wi-Fi profile to the current access point once
+  Wi-Fi is up and no stream is running (NetworkManager then disables background scans), with one
+  short reconnect before any stream; the lock is lifted at the next boot or if that access point
+  is gone for 20 s. (Not testable in CI: there is no Wi-Fi in the test VM.)
+- DSCP: moonlight-common-c already marks the input/control stream EF; v0.3 also marks the video
+  and audio sockets (AF41/EF). Inside Tailscale those marks stay on the inner packets (WireGuard
+  does not copy them out), so `lamina-netd` marks Tailscale's own outer UDP (port 41641) EF with
+  nftables, so the laptop's Wi-Fi uplink sends input and acks in the voice queue.
+  Host side: Sunshine has no DSCP setting; it tags video/audio only when the client asks
+  (`x-nv-vqos`/`x-nv-aqos` in the stream setup), which moonlight-common-c does for LAN addresses
+  only, and over Tailscale the marks would not survive the tunnel anyway. Marking the PC's
+  downstream would need a Windows QoS policy on Tailscale's UDP port (admin).
 
 ## Settings (`/etc/lamina/stream.conf`, written from the workflow inputs)
 
 `LAMINA_HOST` (default `100.73.177.8`), `LAMINA_PC_LABEL` (`your PC`), `LAMINA_RES` (VM stream
 size; real laptops use the panel's own via `LAMINA_RES_ON_HARDWARE=auto`), `LAMINA_FPS`,
-`LAMINA_BITRATE`, `LAMINA_PRESENT` (immediate/mailbox), `LAMINA_LAGMETER`, `LAMINA_SELFTEST`,
-`LAMINA_AUDIO`, `LAMINA_DISPLAY` (direct/cage). See `guest/stream.conf.in`.
+`LAMINA_BITRATE`, `LAMINA_PACING` (auto/fast/smooth), `LAMINA_PRESENT` (immediate/mailbox),
+`LAMINA_LAGMETER`, `LAMINA_STATS_REPORT`/`LAMINA_STATS_PORT`, `LAMINA_SELFTEST`, `LAMINA_AUDIO`,
+`LAMINA_DISPLAY` (direct/cage). See `guest/stream.conf.in`.
 
 **Pairing identity**: the client key + certificate are made on the first boot of each install in
 `/var/lib/lamina/client` and kept across boots, so Sunshine remembers this laptop/VM. A fresh
@@ -82,33 +123,37 @@ contains a key (the build fails if one is there).
 
 Inputs: host, PC label, resolution, fps, bitrate. Steps: engine in a `debian:trixie` container ->
 offline apt repo -> Debian 13 generic cloud image (4 GiB) + virt-customize (no network) ->
-five test boots under KVM -> `lamina_streamos_v0_2.img.xz` (artifact `usb`).
+five test boots under KVM -> `lamina_streamos_v0_3.img.xz` (artifact `usb`).
 
-Test boots (each one fails the run if any screenshot is not our screen, or the lag meter shows
-when it should not):
+Test boots (each one fails the run if any screenshot is not our screen, or if the lag meter or
+the pacing label shows when it should not):
 1. as shipped, BIOS: display + sound card come up, `Connecting to your PC...`;
-2. fake PC: 11 s self-test video with the meter (stats recorded), PIN screen, then
-   Ctrl+Alt+Shift+L sent over QMP: the meter must appear, and disappear on the second press;
+2. fake PC: 15 s self-test video in Fast, Smooth and Auto (a stats line each, the changed-bands
+   output verified against a full conversion), the stats report received by the fake PC, the
+   PIN screen, then over QMP: Ctrl+Alt+Shift+L (meter appears, and goes on the second press)
+   and Ctrl+Alt+Shift+S (the pacing label appears, and is gone two seconds later);
 3. compositor fallback path (`LAMINA_DISPLAY=cage`) still reaches the PIN screen;
 4. the USB image booted as a USB stick under UEFI;
 5. (information only) the same with Secure Boot on.
 
-Timing numbers from CI are information only; no test fails on them. In particular the
-self-test's `render` is ~40 ms per frame in CI: GitHub's runners are themselves VMs, so our test
-VM is nested, and its emulated VGA memory is dirty-tracked by QEMU, which makes every write into
-screen memory slow (`selftest bench` shows conversion into RAM vs. into the screen buffer). This
-is CI-only: in VirtualBox on a normal PC the owner measured render 0.7-3 ms (decode 1.4 ms,
-present 1.0 ms, estimated total 22-27 ms over Tailscale with rtt 13 ms).
+Timing numbers from CI are information only; no test fails on them. In CI the self-test's
+`render` comes out at ~40 ms per frame, while the same code takes 0.5 ms to convert a frame
+straight into a screen buffer when timed on its own (`selftest bench`) and the owner measured
+render 0.7-3 ms in VirtualBox (decode 1.4 ms, present 1.0 ms, estimated total 22-27 ms over
+Tailscale with rtt 13 ms). So it is a property of the CI VM (GitHub runners are VMs themselves,
+our test VM is nested); the `wait/convert/meter` split in the stats line shows where it goes.
 
-The engine's ldd gate (every library present) runs inside the image build.
+The engine's ldd gate (every library present) and a parse check of our scripts run inside the
+image build.
 
 ## The images
 
-- **USB stick** (`lamina_streamos_v0_2.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
+- **USB stick** (`lamina_streamos_v0_3.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
   partition + EFI system partition with the removable-media loader; shim + signed GRUB + signed
   kernel). It never writes boot entries into the laptop's firmware. Flash with Rufus or
   balenaEtcher (they take the `.img.xz` as is), boot from the stick.
-  Network: Ethernet, USB-Ethernet or phone USB tethering (DHCP). Wi-Fi is not set up yet (needs a
-  screen to type the network into, which needs an approved UI).
+  Network: Ethernet, USB-Ethernet or phone USB tethering (DHCP). Wi-Fi drivers + firmware and
+  NetworkManager are in, but there is no screen to choose a network yet (that needs an approved
+  UI design first).
 - **VirtualBox** (`.ova`): made from the same disk with `VBoxManage` (host side): 2 vCPU, 2 GB,
   VMSVGA 128 MB, Intel HD Audio, USB tablet, NAT, BIOS.

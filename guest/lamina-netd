@@ -1,0 +1,60 @@
+#!/bin/bash
+# lamina-netd (root, real laptops only; never in a VM): keep Wi-Fi from causing latency spikes.
+#
+# - Power saving off (also set in NetworkManager: wifi.powersave = 2).
+# - No background scanning or roaming while this laptop streams: wpa_supplicant's background
+#   scan (every 30-300 s) stalls the radio for 100+ ms. NetworkManager turns it off when a
+#   connection is locked to one access point (BSSID), so once Wi-Fi is up and NO stream is
+#   running, we lock the profile to the current access point and reconnect once (a second or
+#   two, before any stream starts). The lock is lifted at the next boot, or if that access point
+#   disappears for 20 s, so the laptop never gets stuck.
+# - Tailscale's own UDP (the tunnel that carries the stream) leaves this laptop marked DSCP EF
+#   (nft table lamina_qos), so the Wi-Fi uplink sends input and acks in the voice queue. Marks
+#   on the inner packets do not survive the tunnel, so the outer packets have to carry them.
+#
+# lamina-stream says what it is doing in /run/user/<uid>/lamina/session ("idle"/"streaming").
+set -u
+LOCKS=/var/lib/lamina/netd-locks
+log() { logger -t lamina-netd -- "$*"; }
+
+nft -f /etc/lamina/qos.nft 2>/dev/null && log "DSCP EF on Tailscale's outer packets" || log "nft rules not loaded"
+
+# a new boot: lift the locks we set last time (choose the best access point again)
+touch "$LOCKS"
+while read -r uuid; do
+    [ -n "$uuid" ] && nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "" 2>/dev/null && log "unlocked $uuid"
+done < "$LOCKS"
+: > "$LOCKS"
+
+session() { cat /run/user/*/lamina/session 2>/dev/null | head -1; }
+
+down_since=0
+while true; do
+    sleep 2
+    dev=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | awk -F: '$2=="wifi" && $3=="connected" {print $1; exit}')
+    if [ -z "$dev" ]; then
+        # locked to an access point that is gone? after 20 s let NetworkManager roam again
+        if [ -s "$LOCKS" ]; then
+            [ "$down_since" = 0 ] && down_since=$(date +%s)
+            if [ $(( $(date +%s) - down_since )) -gt 20 ]; then
+                while read -r uuid; do nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "" 2>/dev/null; done < "$LOCKS"
+                : > "$LOCKS"
+                log "access point gone: lock lifted"
+            fi
+        fi
+        continue
+    fi
+    down_since=0
+    iw dev "$dev" set power_save off 2>/dev/null || true
+    uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null)
+    [ -n "$uuid" ] || continue
+    grep -qx "$uuid" "$LOCKS" && continue
+    [ "$(session)" = streaming ] && continue          # never interrupt a running stream
+    bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
+    [ -n "$bssid" ] || continue
+    if nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "$bssid"; then
+        echo "$uuid" >> "$LOCKS"
+        log "locking to access point $bssid (no background scans), reconnecting once"
+        nmcli connection up uuid "$uuid" >/dev/null 2>&1 || log "reconnect failed; NetworkManager will retry"
+    fi
+done

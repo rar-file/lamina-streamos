@@ -29,7 +29,8 @@ if [ "${virt:-none}" = none ] && [ -n "${LAMINA_RES_ON_HARDWARE:-}" ]; then
     LAMINA_RES=$LAMINA_RES_ON_HARDWARE
     LAMINA_SCREEN=
 fi
-export LAMINA_RES LAMINA_SCREEN
+LAMINA_VIRT=${virt:-none}          # "oracle" = VirtualBox, "none" = a real laptop (for the stats report)
+export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
 
 # Sound is plain ALSA (no sound server in the way): make sure the usual controls are up.
 for c in Master PCM Front Speaker Headphone; do

@@ -1,0 +1,15 @@
+# Real laptops only: Wi-Fi without latency spikes (no power saving, no background scans while
+# streaming, DSCP on Tailscale's outer packets). Never runs in a VM.
+[Unit]
+Description=StreamOS: Wi-Fi without latency spikes (real hardware only)
+ConditionVirtualization=no
+After=NetworkManager.service tailscaled.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/lib/lamina/lamina-netd
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -79,6 +79,10 @@ install -m 0644 "$G/90-lamina.rules" /etc/udev/rules.d/90-lamina.rules
 echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
+echo "== our scripts must at least parse"
+for f in "$G"/lamina-start "$G"/lamina-session "$G"/lamina-tailscale "$G"/lamina-netd; do bash -n "$f"; done
+python3 -m py_compile "$G/lamina-splash.py"
+
 echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
 install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
 [ -z "$(ls -A /var/lib/lamina/client)" ] || { echo "FATAL: a client identity is baked into the image"; exit 1; }
@@ -108,14 +112,37 @@ mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\n' > /etc/systemd/logind.conf.d/90-lamina.conf
 printf 'kernel.sysrq = 0\nkernel.printk = 3 3 3 3\n' > /etc/sysctl.d/90-lamina.conf
 
-echo "== network: DHCP on any wired NIC (VirtualBox NAT / QEMU user-net / Ethernet / USB tethering)"
-mkdir -p /etc/systemd/network
-# ClientIdentifier=mac: every laptop asks DHCP with its own NIC, even though all copies of the
-# image share one machine-id.
-printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n\n[DHCPv4]\nClientIdentifier=mac\n' > /etc/systemd/network/90-lamina-dhcp.network
-[ -x /usr/lib/systemd/systemd-networkd ] || [ -x /lib/systemd/systemd-networkd ] || apt-get install -y systemd-networkd || true
-systemctl enable systemd-networkd.service
-systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
+echo "== network: NetworkManager (wired DHCP now; nmcli ready for a Wi-Fi screen later)"
+# Wired NICs (VirtualBox NAT, QEMU user-net, Ethernet, USB tethering) come up by themselves with
+# DHCP; the DHCP client id is the NIC's MAC, so copies of this image never share a lease.
+mkdir -p /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/90-lamina.conf <<'NMCONF'
+[main]
+plugins=keyfile
+
+[keyfile]
+unmanaged-devices=none
+
+[connection]
+# Wi-Fi power saving off: a napping radio adds 50-200 ms spikes
+wifi.powersave=2
+ipv4.dhcp-client-id=mac
+
+[device]
+wifi.scan-rand-mac-address=no
+NMCONF
+rm -f /etc/systemd/network/90-lamina-dhcp.network
+systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service 2>/dev/null || true
+systemctl enable NetworkManager.service
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+command -v nmcli
+
+echo "== Wi-Fi without spikes + DSCP on the tunnel (real laptops only; lamina-netd)"
+install -m 0755 "$G/lamina-netd" /usr/lib/lamina/
+install -m 0644 "$G/qos.nft" /etc/lamina/qos.nft
+install -m 0644 "$G/lamina-netd.service" /etc/systemd/system/
+systemctl enable lamina-netd.service
+install -d -o lamina -g lamina -m 0755 /var/lib/lamina/state   # remembered pacing mode
 
 echo "== sound: ALSA straight to the card (no sound server adding latency)"
 systemctl unmask alsa-restore.service alsa-state.service 2>/dev/null || true

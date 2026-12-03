@@ -37,7 +37,7 @@ jobs:
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
-      IMG: lamina_streamos_v0_2
+      IMG: lamina_streamos_v0_3
     steps:
       - uses: actions/checkout@v4
 
@@ -71,15 +71,22 @@ jobs:
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 75 --res "$LAMINA_RES" --tag shipped \
             --expect "display: " --expect "audio: ok" --expect "splash shown: Connecting to your PC..."
 
-      - name: "Test boot 2: fake PC, self-test video + lag meter hotkey, PIN screen"
+      - name: "Test boot 2: fake PC, self-test in all pacing modes, meter + pacing hotkeys, stats report, PIN screen"
         run: |
           mkdir -p out/test
-          python3 build/fakehost.py > out/test/fakehost.log 2>&1 &
-          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=11\nLAMINA_VERIFY=1\n' > work/override.conf
-          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --override work/override.conf \
-            --tag pin --meter-test --expect "selftest done" --expect "stats selftest" --expect "pin " \
-            --expect "lag meter on" --expect "lag meter off" --expect "audio: ok" \
-            --expect "selftest bench" --expect " mismatched=0,"
+          python3 build/fakehost.py out/test/stats-posts.jsonl > out/test/fakehost.log 2>&1 &
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=15\nLAMINA_VERIFY=1\nLAMINA_STATS_REPORT=on\nLAMINA_STATS_PORT=47901\n' > work/override.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 135 --res "$LAMINA_RES" --override work/override.conf \
+            --tag pin --meter-test --expect "selftest done" --expect "stats selftest mode=Fast" \
+            --expect "stats selftest mode=Smooth" --expect "stats selftest mode=Auto" --expect "pin " \
+            --expect "lag meter on" --expect "lag meter off" --expect "pacing: " --expect "audio: ok" \
+            --expect "selftest bench" --expect " mismatched=0," --expect "stats report: sent"
+          python3 - <<'PYCHK'
+          import json
+          rows = [json.loads(l) for l in open("out/test/stats-posts.jsonl")]
+          print(len(rows), "stats reports received by the fake PC; modes:", sorted({r["mode"] for r in rows}))
+          assert rows and all(isinstance(r["decode_ms"], (int, float)) for r in rows), "bad stats report"
+          PYCHK
 
       - name: "Test boot 3: compositor fallback path (cage), fake PC"
         run: |

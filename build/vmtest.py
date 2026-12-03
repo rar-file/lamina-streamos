@@ -11,7 +11,8 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
   --usb             the disk is a USB stick (usb-storage on xHCI) instead of virtio
   --expect TEXT     fail unless a guest marker containing TEXT appears (repeatable)
   --meter-test      after the PIN screen: Ctrl+Alt+Shift+L -> the lag meter must appear;
-                    again -> it must be gone
+                    again -> it must be gone; then Ctrl+Alt+Shift+S -> the pacing label must
+                    show top centre, and be gone two seconds later
 
 Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
 be empty unless the meter was switched on (it is off by default). Screens taken while the
@@ -29,6 +30,7 @@ ap.add_argument("--uefi", action="store_true"); ap.add_argument("--secureboot", 
 ap.add_argument("--usb", action="store_true")
 ap.add_argument("--expect", action="append", default=[])
 ap.add_argument("--meter-test", action="store_true")
+ap.add_argument("--min-ink-label", type=int, default=150)
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -108,10 +110,14 @@ def shot(name, video=False):
     print(f"[{time.monotonic()-t0:6.1f}s] screenshot {path} {r.get('error', '')}", flush=True)
 
 
-def hotkey_meter():
+def hotkey(key):
     r = qcmd({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k}
-              for k in ("ctrl", "alt", "shift", "l")], "hold-time": 150}})
-    print(f"[{time.monotonic()-t0:6.1f}s] sent Ctrl+Alt+Shift+L {r.get('error', '')}", flush=True)
+              for k in ("ctrl", "alt", "shift", key)], "hold-time": 150}})
+    print(f"[{time.monotonic()-t0:6.1f}s] sent Ctrl+Alt+Shift+{key.upper()} {r.get('error', '')}", flush=True)
+
+
+def hotkey_meter():
+    hotkey("l")
 
 
 timeline, seen, last_periodic = [], 0, 0.0
@@ -124,6 +130,10 @@ pending = []       # [due, what]: what = ("shot", name) | ("key",) ; postponed w
 
 def meter_on_shot():
     shot("meter-on"); meter_shots.append("meter-on")
+
+
+def label_shot():
+    shot("label"); meter_shots.append("label")
 
 
 end = t0 + a.seconds
@@ -148,7 +158,9 @@ while time.monotonic() < end and vm.poll() is None:
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
                     pending += [[d + 0.2, hotkey_meter], [d + 2.7, meter_on_shot],
-                                [d + 2.9, hotkey_meter], [d + 5.4, lambda: shot("meter-off")]]
+                                [d + 2.9, hotkey_meter], [d + 5.4, lambda: shot("meter-off")],
+                                [d + 6.0, lambda: hotkey("s")], [d + 6.35, label_shot],
+                                [d + 8.6, lambda: shot("label-gone")]]
     seen = len(lines)
     pending.sort(key=lambda p: p[0])
     now = time.monotonic() - t0
@@ -194,23 +206,29 @@ for f in sorted(glob.glob(P("*.png"))):
     corner = img.crop((0, 0, int(img.width * 0.3), int(img.height * 0.35)))
     ink = sum(c for c, rgb in (corner.getcolors(maxcolors=1 << 22) or []) if rgb != BG)
     meter_ok = ink > 300 if base.endswith("meter-on.png") else ink == 0
-    print(f"{'ok ' if ours and meter_ok else 'BAD'} {base}: dominant #{'%02x%02x%02x' % top_rgb} "
-          f"{top_count / n:.1%}, {len(colours)} colours, meter corner ink {ink}", flush=True)
+    # the pacing label lives top centre: there only for a second after Ctrl+Alt+Shift+S
+    top = img.crop((int(img.width * 0.35), int(img.height * 0.03), int(img.width * 0.65), int(img.height * 0.16)))
+    lab = sum(c for c, rgb in (top.getcolors(maxcolors=1 << 22) or []) if rgb != BG)
+    label_ok = lab > a.min_ink_label if base.endswith("-label.png") else lab == 0
+    print(f"{'ok ' if ours and meter_ok and label_ok else 'BAD'} {base}: dominant #{'%02x%02x%02x' % top_rgb} "
+          f"{top_count / n:.1%}, {len(colours)} colours, meter corner ink {ink}, label ink {lab}", flush=True)
     if not ours:
         bad.append(base + " (not our screen)")
     elif not meter_ok:
         bad.append(base + (" (lag meter missing)" if base.endswith("meter-on.png") else " (lag meter showing)"))
+    elif not label_ok:
+        bad.append(base + (" (pacing label missing)" if base.endswith("-label.png") else " (pacing label showing)"))
 
 text = open(P("markers.log"), encoding="utf-8", errors="replace").read() if os.path.exists(P("markers.log")) else ""
 for e in a.expect:
     if e not in text:
         bad.append(f"marker never seen: {e!r}")
-if a.meter_test and "meter-on" not in meter_shots:
-    bad.append("lag meter test never ran (no PIN screen)")
+if a.meter_test and ("meter-on" not in meter_shots or "label" not in meter_shots):
+    bad.append("lag meter / pacing label test never ran (no PIN screen)")
 if dead:
     bad.append("QEMU exited early")
 
-summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video:", "lag meter", "config:"))]
+summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing"))]
 open(P("summary.txt"), "w").write("\n".join(summary) + "\n")
 print("---- summary\n" + "\n".join(summary), flush=True)
 if bad:

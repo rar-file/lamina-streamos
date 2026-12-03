@@ -1,0 +1,12 @@
+# /etc/lamina/qos.nft (loaded by lamina-netd on real laptops): Tailscale's own UDP packets
+# (port 41641, the tunnel that carries the stream) leave marked DSCP EF, so the Wi-Fi uplink
+# queues them as voice. The marks moonlight sets on its own sockets stay inside the tunnel.
+table inet lamina_qos
+delete table inet lamina_qos
+table inet lamina_qos {
+    chain out {
+        type filter hook output priority mangle; policy accept;
+        udp sport 41641 ip dscp set ef
+        udp sport 41641 ip6 dscp set ef
+    }
+}

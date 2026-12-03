@@ -31,3 +31,12 @@ cloud-guest-utils
 firmware-realtek
 firmware-amd-graphics
 firmware-intel-graphics
+network-manager
+wpasupplicant
+iw
+wireless-regdb
+nftables
+firmware-iwlwifi
+firmware-atheros
+firmware-mediatek
+firmware-brcm80211
