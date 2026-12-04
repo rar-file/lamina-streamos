@@ -14,7 +14,7 @@ for i in $(seq 400); do
   journalctl -b -o cat 2>/dev/null | grep -q "selftest done" && break
   sleep 0.5
 done
-sleep 2
+sleep 6      # vmtest takes its postponed "connecting" picture 3 s after the self-test: let it
 for f in /var/lib/lamina/state/audio-*; do
   [ -f "$f" ] && mark "remembered ${f##*/} = $(cat "$f")"
 done
