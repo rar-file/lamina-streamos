@@ -25,11 +25,12 @@ P = lambda n: os.path.abspath(os.path.join(a.out, n))
 
 TROUBLE = {   # what each phase puts on the PC -> VM direction (the stream)
     "base": None, "rest": None,
-    "delay": "netem delay 80ms 20ms distribution normal",          # (a) +80 ms, +-20 ms jitter
+    "delay": "netem delay 80ms 20ms distribution normal",          # (a) +80 ms, +-20 ms jitter (netem reorders!)
+    "longer": "netem delay 80ms",                                    # (a2) +80 ms, no jitter: a longer route
     "loss": "netem loss 2%",                                         # (b) 2 % packet loss
     "rate": "tbf rate 6mbit burst 32kb latency 400ms",               # (c) 6 Mbit/s, deep queue (bufferbloat)
 }
-DESC = {"base": "no trouble", "rest": "trouble removed", "delay": "+80 ms delay, +-20 ms jitter",
+DESC = {"base": "no trouble", "rest": "trouble removed", "delay": "+80 ms delay, +-20 ms jitter", "longer": "+80 ms delay, no jitter",
         "loss": "2 % packet loss", "rate": "6 Mbit/s with a 400 ms queue"}
 
 
