@@ -144,7 +144,19 @@ jobs:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: |
           pkill -f build/fakehost.py || true
-          rm -rf work/t071 work/t072 work/testfeed && mkdir -p work/testfeed out/test
+          rm -rf work/t071 work/t072 work/testfeed work/chk && mkdir -p work/testfeed out/test work/chk/0.7.0
+          # the boot-time file check (lamina-layer --check) on this build's own layer: good as built,
+          # then a changed file, an added file and an edited file list must each be refused
+          tar -xJf work/layer/layer-0.7.0.tar.xz -C work/chk/0.7.0 && cp work/layer/manifest.json* work/chk/0.7.0/
+          export LAMINA_UPDATE_KEY=guest/base/lamina-update.pub.pem
+          bash guest/base/lamina-layer --check work/chk/0.7.0 | tee /dev/stderr | grep -qx "ok (signed)"
+          echo x >> work/chk/0.7.0/etc/defaults.conf
+          ! bash guest/base/lamina-layer --check work/chk/0.7.0
+          tar -xJf work/layer/layer-0.7.0.tar.xz -C work/chk/0.7.0 etc/defaults.conf && touch work/chk/0.7.0/libexec/layer-boot
+          ! bash guest/base/lamina-layer --check work/chk/0.7.0
+          rm work/chk/0.7.0/libexec/layer-boot && sed -i '1s/^./0/' work/chk/0.7.0/SHA256SUMS
+          ! bash guest/base/lamina-layer --check work/chk/0.7.0
+          unset LAMINA_UPDATE_KEY
           printf 'ci-test-link-key-not-a-real-key\n' > work/testfeed/link.key
           # v0.7.1: the same layer, a new version number (and a fresh Lamina Link key on the feed)
           cp -a work/layer-tree work/t071
@@ -161,6 +173,7 @@ jobs:
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=10\nLAMINA_UPDATE_TEST_REBOOT=1\nLAMINA_UPDATE_HEALTH_SECONDS=45\n' > work/override-update.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 360 --res "$LAMINA_RES" --override work/override-update.conf \
             --tag update --update-test \
+            --expect "layer: v0.7.0 files checked (signed" --expect "(read-only at /opt/lamina)" \
             --expect "update: running v0.7.0 (signed)" --expect "update: manifest signature bad, ignored" \
             --expect "update: Lamina Link key refreshed" --expect "update: v0.7.1 ready" \
             --expect "layer: trying v0.7.1" --expect "update note shown: Updated to v0.7.1" \

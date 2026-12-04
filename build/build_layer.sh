@@ -32,6 +32,12 @@ pack() {   # TREE VERSION CHANNEL OUTDIR
     [[ "$ver" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "bad version $ver"; exit 1; }
     mkdir -p "$out"
     printf '%s\n' "$ver" > "$tree/VERSION"
+    # every file and its SHA-256 (re-checked at every boot by lamina-layer); the manifest signs it
+    rm -f "$tree/SHA256SUMS" "$tree/manifest.json" "$tree/manifest.json.sig"
+    (cd "$tree" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|^\([0-9a-f]\{64\}\) [ *]\./|\1  |') > "$out/SHA256SUMS.tmp"
+    mv "$out/SHA256SUMS.tmp" "$tree/SHA256SUMS"
+    export FILES_SHA256
+    FILES_SHA256=$(sha256sum < "$tree/SHA256SUMS" | cut -d' ' -f1)
     local f="layer-$ver.tar.xz"
     tar -C "$tree" --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-01 00:00Z' -cf - . | xz -T0 -6 > "$out/$f"
     local size sha
@@ -40,8 +46,10 @@ pack() {   # TREE VERSION CHANNEL OUTDIR
     python3 - "$out/manifest.json" "$ch" "$ver" "$f" "$size" "$sha" "$BASE_VERSION" "${LINK_KEY_SHA256:-}" <<'PY'
 import json, sys, time
 o, ch, ver, f, size, sha, base, lks = sys.argv[1:]
+import os
 m = {"format": 1, "channel": ch, "version": ver, "file": f, "size": int(size), "sha256": sha,
-     "min_base": base, "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+     "files_sha256": os.environ["FILES_SHA256"], "min_base": base,
+     "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 if lks:
     m["link_key_sha256"] = lks
 open(o, "w").write(json.dumps(m, indent=1) + "\n")

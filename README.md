@@ -236,8 +236,10 @@ The disk is split in two:
   (`/usr/share/lamina-base/update.pub.pem`). It only changes with a new image.
 - **The Lamina layer**: everything we update. lamina-stream and its libraries, our scripts, the
   updater, the settings defaults (`/opt/lamina/etc/defaults.conf`), fonts and Lamina Link
-  (tailscaled). Each version is one folder, `/var/lib/lamina/layers/<version>`, and `/opt/lamina`
-  points at the one in use. The base's paths (`/usr/lib/lamina`, `/usr/share/lamina`,
+  (tailscaled). Each version is one folder, `/var/lib/lamina/layers/<version>`, with
+  `SHA256SUMS` (every file and its hash) and the signed `manifest.json`, which carries the hash of
+  `SHA256SUMS`. The version in use is bind-mounted **read-only** at `/opt/lamina`, so nothing
+  that runs can change verified files. The base's paths (`/usr/lib/lamina`, `/usr/share/lamina`,
   `/usr/local/bin/lamina-stream`, `/usr/sbin/tailscaled`) point into `/opt/lamina`. A layer is
   about 25 MB to download (xz).
 
@@ -252,8 +254,16 @@ How an update happens:
    and it must not have failed before. The layer file must match the signed size and SHA-256.
    The layer is then unpacked next to the current one, and the state file says "try it at the
    next start". Nothing changes while the laptop is in use.
-3. At the next start, `lamina-layer` (before anything of ours runs) points `/opt/lamina` at the
-   new version. `lamina-guard` keeps it only if three things happen within 120 s:
+3. At every start, `lamina-layer` (before anything of ours runs) re-checks the chosen version:
+   - the manifest signature;
+   - the file list against the signed hash;
+   - every file's SHA-256;
+   - no extra files.
+
+   That takes a fraction of a second for ~75 MB. A version that fails is never used, and the
+   previous good one starts instead. The chosen version is then mounted read-only at
+   `/opt/lamina`. On the first start of a new version, `lamina-guard` keeps it only if three
+   things happen within 120 s:
    - lamina-stream draws our first screen;
    - the new layer's updater is alive, so an update can never break updating;
    - the kiosk then runs 15 s without a crash.

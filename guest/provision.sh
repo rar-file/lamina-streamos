@@ -61,7 +61,11 @@ chown -R root:root /var/lib/lamina/layers
 chmod -R go-w /var/lib/lamina/layers
 printf 'GOOD=%s\nTRY=\nTRIES=0\n' "$LV" > /var/lib/lamina/update/state
 echo "$(date -u +%FT%TZ) image built with v$LV" > /var/lib/lamina/update/history
-ln -sfn "/var/lib/lamina/layers/$LV" /opt/lamina
+# /opt/lamina: a read-only bind mount of the version in use (lamina-layer mounts it at every
+# boot; mounted here too while the image is put together, unmounted at the end)
+mkdir -p /opt/lamina
+mount --bind "/var/lib/lamina/layers/$LV" /opt/lamina
+mount -o remount,bind,ro /opt/lamina
 rm -rf /root/layer
 
 echo "== the fixed base: boot guard, our update key, and the paths that point into the layer"
@@ -70,6 +74,7 @@ install -m 0755 "$G/base/lamina-layer" "$G/base/lamina-guard" /usr/lib/lamina-ba
 install -m 0644 "$G/base/lamina-update.pub.pem" /usr/share/lamina-base/update.pub.pem
 install -m 0644 "$G/base/BASE_VERSION" /usr/share/lamina-base/BASE_VERSION
 openssl pkey -pubin -in /usr/share/lamina-base/update.pub.pem -noout
+/usr/lib/lamina-base/lamina-layer --check "/var/lib/lamina/layers/$LV"
 if [ -s "/var/lib/lamina/layers/$LV/manifest.json.sig" ]; then
     openssl pkeyutl -verify -pubin -inkey /usr/share/lamina-base/update.pub.pem -rawin \
         -in "/var/lib/lamina/layers/$LV/manifest.json" -sigfile "/var/lib/lamina/layers/$LV/manifest.json.sig"
@@ -295,6 +300,7 @@ fi
 grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
 
 echo "== tidy"
+umount /opt/lamina
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
 apt-get clean; rm -rf /var/lib/apt/lists/* /root/guest /var/log/*.log /var/log/apt/* /tmp/* /var/tmp/*
 df -h / 2>&1 || true

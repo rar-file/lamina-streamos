@@ -1,11 +1,18 @@
 #!/bin/bash
 # lamina-layer (root, early in every boot; part of the fixed base, never updated):
-# picks which version of the Lamina layer this boot runs, before anything of ours starts.
+# picks which version of the Lamina layer this boot runs, checks its files, and mounts it
+# READ-ONLY at /opt/lamina before anything of ours starts.
 #
 # The Lamina layer is everything we update: lamina-stream and its libraries, our scripts, the
 # settings defaults, fonts and Lamina Link (tailscaled). Each version is one folder,
-# /var/lib/lamina/layers/<version>; /opt/lamina points at the one in use (the base's paths such as
-# /usr/lib/lamina and /usr/local/bin/lamina-stream point into /opt/lamina).
+# /var/lib/lamina/layers/<version>, with:
+#   SHA256SUMS                  every file of the layer and its SHA-256
+#   manifest.json (+ .sig)      what lamina-update downloaded; signed with Lamina's update key, and
+#                               it carries the SHA-256 of SHA256SUMS ("files_sha256")
+# At every boot the chosen version is re-checked: signature, file list, every file's SHA-256, and
+# nothing extra. A version that fails is not used (rollback to the previous good one).
+# /opt/lamina is a read-only bind mount of the chosen folder, so nothing at runtime can change
+# verified files; the base's paths (/usr/lib/lamina, /usr/local/bin/lamina-stream, ...) point into it.
 #
 # /var/lib/lamina/update/state (one KEY=value per line):
 #   GOOD=0.7.0   the version that last started properly
@@ -13,11 +20,46 @@
 #   TRIES=0      boots it has had so far; lamina-guard sets 9 when it saw it fail
 # A new version gets at most 2 boots to bring up our first screen (lamina-guard checks); after that
 # it goes on the "bad" list (/var/lib/lamina/update/bad, never tried again) and GOOD runs again.
+#
+#   lamina-layer --check DIR    only check one layer folder (lamina-update uses this; exit 0 = good)
 set -u
 U=/var/lib/lamina/update
 L=/var/lib/lamina/layers
-mkdir -p "$U" /run/lamina
+KEY=${LAMINA_UPDATE_KEY:-/usr/share/lamina-base/update.pub.pem}
+why=""
 
+check_layer() {   # DIR: the folder's files are exactly what its (signed) manifest says
+    local d=$1 v want listed present
+    v=$(basename "$d")
+    [ "$(cat "$d/VERSION" 2>/dev/null)" = "$v" ] || { why="its VERSION file does not say v$v"; return 1; }
+    [ -s "$d/SHA256SUMS" ] || { why="it has no SHA256SUMS"; return 1; }
+    if [ -s "$d/manifest.json.sig" ]; then
+        openssl pkeyutl -verify -pubin -inkey "$KEY" -rawin -in "$d/manifest.json" -sigfile "$d/manifest.json.sig" >/dev/null 2>&1 ||
+            { why="its manifest signature is not Lamina's"; return 1; }
+        grep -q "\"version\": *\"$v\"" "$d/manifest.json" || { why="its manifest is for another version"; return 1; }
+        want=$(grep -o '"files_sha256": *"[0-9a-f]\{64\}"' "$d/manifest.json" | grep -o '[0-9a-f]\{64\}')
+        [ -n "$want" ] && [ "$(sha256sum < "$d/SHA256SUMS" | cut -d' ' -f1)" = "$want" ] ||
+            { why="its file list does not match the signed manifest"; return 1; }
+        signed=signed
+    else
+        signed=unsigned       # only an image built without the update key; lamina-update never takes one
+    fi
+    # exactly the listed files: nothing missing, nothing added
+    listed=$(sed -n 's/^[0-9a-f]\{64\}  //p' "$d/SHA256SUMS" | LC_ALL=C sort)
+    present=$(cd "$d" && find . -type f ! -path ./manifest.json ! -path ./manifest.json.sig ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
+    [ "$listed" = "$present" ] || { why="files were added or removed"; return 1; }
+    (cd "$d" && sha256sum --quiet --strict -c SHA256SUMS >/dev/null 2>&1) || { why="a file was changed"; return 1; }
+    [ -x "$d/libexec/lamina-start" ] && [ -r "$d/etc/defaults.conf" ] || { why="it is incomplete"; return 1; }
+    return 0
+}
+
+if [ "${1:-}" = --check ]; then
+    signed=""
+    if check_layer "${2:?DIR}"; then echo "ok ($signed)"; exit 0; fi
+    echo "bad: $why"; exit 1
+fi
+
+mkdir -p "$U" /run/lamina
 mark() {   # the journal; and the QEMU test port, which udev may not have made yet this early
     logger -t lamina-layer -- "$*"   # (then lamina-guard passes the line on later)
     local line
@@ -30,11 +72,23 @@ mark() {   # the journal; and the QEMU test port, which udev may not have made y
     return 0
 }
 get() { sed -n "s/^$1=\([0-9A-Za-z._-]*\)\$/\1/p" "$U/state" 2>/dev/null | tail -1; }
-valid() {   # a complete layer folder for version $1
-    [ -n "$1" ] && [ -d "$L/$1" ] && [ "$(cat "$L/$1/VERSION" 2>/dev/null)" = "$1" ] &&
-        [ -x "$L/$1/libexec/lamina-start" ] && [ -r "$L/$1/etc/defaults.conf" ]
-}
 is_bad() { grep -qxF -- "$1" "$U/bad" 2>/dev/null; }
+checked=""
+valid() {   # version $1 is there and its files check out (each version is checked once per boot)
+    [ -n "$1" ] && [ -d "$L/$1" ] || { why="it is not on disk"; return 1; }
+    case " $checked " in *" $1 "*) return 0 ;; esac
+    local t0 ms
+    t0=$(date +%s%N)
+    signed=""
+    check_layer "$L/$1" || return 1
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    mark "layer: v$1 files checked ($signed, $(wc -l < "$L/$1/SHA256SUMS") files, $ms ms)"
+    checked="$checked $1"
+}
+fail() {   # version $1 can't be used: never try it again
+    is_bad "$1" || echo "$1" >> "$U/bad"
+    echo "$(date -u +%FT%TZ) v$1 not used: $2" >> "$U/history"
+}
 
 exec 9>"$U/lock"
 flock -w 30 9 || mark "layer: state lock busy, going on anyway"
@@ -42,39 +96,50 @@ flock -w 30 9 || mark "layer: state lock busy, going on anyway"
 GOOD=$(get GOOD); TRY=$(get TRY); TRIES=$(get TRIES); TRIES=${TRIES:-0}
 pick=$GOOD
 if [ -n "$TRY" ]; then
-    if [ "$TRIES" -lt 2 ] && valid "$TRY" && ! is_bad "$TRY"; then
+    if [ "$TRIES" -lt 2 ] && ! is_bad "$TRY" && valid "$TRY"; then
         TRIES=$((TRIES + 1)); pick=$TRY
         mark "layer: trying v$TRY (start $TRIES of 2; v$GOOD kept to go back to)"
     else
-        why="did not start"; [ "$TRIES" -ge 9 ] && why="did not bring up its first screen"
-        valid "$TRY" || why="is incomplete"
-        is_bad "$TRY" || echo "$TRY" >> "$U/bad"
+        if [ "$TRIES" -ge 9 ]; then why="did not bring up its first screen"
+        elif [ "$TRIES" -ge 2 ]; then why="did not start"
+        else why="failed its file check ($why)"; fi
+        fail "$TRY" "$why"
         mark "layer: v$TRY $why; back on v$GOOD"
-        echo "$(date -u +%FT%TZ) rolled back from v$TRY to v$GOOD ($why)" >> "$U/history"
         TRY=; TRIES=0
     fi
 fi
-if ! valid "$pick"; then
-    # the good version is missing or damaged: the newest complete one that never failed, else any
+if [ "$pick" = "$GOOD" ] && ! valid "$GOOD"; then
+    # the good version is missing or damaged: the newest one that checks out and never failed
+    mark "layer: v${GOOD:-?} can't be used ($why)"
+    [ -n "$GOOD" ] && [ -d "$L/$GOOD" ] && fail "$GOOD" "$why"
     pick=""
     for v in $(ls -1 "$L" 2>/dev/null | grep -E '^[0-9][0-9A-Za-z._-]*$' | sort -rV); do
-        if valid "$v" && ! is_bad "$v"; then pick=$v; break; fi
+        if ! is_bad "$v" && valid "$v"; then pick=$v; break; fi
     done
     if [ -z "$pick" ]; then
+        # nothing checks out: start the newest folder that is at least complete, rather than nothing
         for v in $(ls -1 "$L" 2>/dev/null | grep -E '^[0-9][0-9A-Za-z._-]*$' | sort -rV); do
-            if valid "$v"; then pick=$v; break; fi
+            if [ -x "$L/$v/libexec/lamina-start" ]; then pick=$v; break; fi
         done
+        mark "layer: WARNING no layer passes its check; starting v${pick:-none} anyway"
     fi
-    [ -n "$pick" ] || { mark "layer: FATAL no usable Lamina layer in $L"; exit 1; }
-    mark "layer: v${GOOD:-?} missing or damaged, using v$pick"
-    [ "$pick" = "$TRY" ] || GOOD=$pick
+    [ -n "$pick" ] || { mark "layer: FATAL no Lamina layer in $L"; exit 1; }
+    mark "layer: using v$pick instead"
+    GOOD=$pick
 fi
 
 printf 'GOOD=%s\nTRY=%s\nTRIES=%s\n' "$GOOD" "$TRY" "$TRIES" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
 mv -f "$U/state.tmp" "$U/state"
-ln -sfn "$L/$pick" /opt/lamina.new && mv -Tf /opt/lamina.new /opt/lamina
+
+# mount the chosen version read-only at /opt/lamina
+[ -L /opt/lamina ] && rm -f /opt/lamina
+mkdir -p /opt/lamina
+mountpoint -q /opt/lamina && umount -l /opt/lamina
+if ! mount --bind "$L/$pick" /opt/lamina || ! mount -o remount,bind,ro /opt/lamina; then
+    mark "layer: FATAL could not mount v$pick at /opt/lamina"; exit 1
+fi
 ldconfig
-mark "layer: v$pick"
+mark "layer: v$pick (read-only at /opt/lamina)"
 # a layer may need a little setup of its own at boot (only volatile things, under /run)
 if [ -x /opt/lamina/libexec/layer-boot ]; then
     /opt/lamina/libexec/layer-boot || mark "layer: layer-boot failed (rc=$?)"

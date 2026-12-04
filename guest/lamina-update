@@ -146,6 +146,12 @@ PY
     if [ "$ver" = "$good" ]; then flock -u 9; rm -rf --one-file-system "$new"; return 0; fi
     rm -rf --one-file-system "${L:?}/$ver"
     mv -T "$new" "$L/$ver"
+    # the same check the base runs at every boot: signed file list, every file's SHA-256, nothing extra
+    local chk
+    if ! chk=$(/usr/lib/lamina-base/lamina-layer --check "$L/$ver"); then
+        flock -u 9; rm -rf --one-file-system "${L:?}/$ver"
+        mark "update: v$ver failed its file check (${chk#bad: }); dropped"; return 1
+    fi
     printf 'GOOD=%s\nTRY=%s\nTRIES=0\n' "$good" "$ver" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
     mv -f "$U/state.tmp" "$U/state"; sync
     flock -u 9

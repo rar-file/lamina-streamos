@@ -308,8 +308,9 @@ func wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 	return r
 }
 
-// askPattern shows the window and returns "allowed", "denied", "locked" or "timeout".
-func askPattern(node string, try func(string) (bool, int), timeout time.Duration) string {
+// askPatternHere shows the window in this process (this must be the user's own session) and
+// returns "allowed", "denied", "locked" or "timeout". See askPattern (service_windows.go).
+func askPatternHere(node string, try func(string) (bool, int), timeout time.Duration) string {
 	done := make(chan string, 1)
 	go func() {
 		runtime.LockOSThread()
