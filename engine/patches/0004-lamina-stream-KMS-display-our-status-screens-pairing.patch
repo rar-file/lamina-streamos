@@ -10,7 +10,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_display.c  | 470 ++++++++++++++++++++
  src/lamina/lm_kiosk.c    | 913 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 ++++++++++
- src/lamina/lm_pair.c     | 229 ++++++++++
+ src/lamina/lm_pair.c     | 238 ++++++++++
  src/lamina/lm_selftest.c | 120 +++++
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++
  src/lamina/lm_text.c     | 415 ++++++++++++++++++
@@ -18,7 +18,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_video.c    | 425 ++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4175 insertions(+)
+ 13 files changed, 4184 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -1850,10 +1850,10 @@ index 0000000..5a93266
 +}
 diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
 new file mode 100644
-index 0000000..24ebed8
+index 0000000..7ea8aa3
 --- /dev/null
 +++ b/src/lamina/lm_pair.c
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,238 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -2051,12 +2051,21 @@ index 0000000..24ebed8
 +    view_set(0, 0, NULL);
 +    return -1;
 +  }
-+  const char *res = strstr(b.b, "\"result\":\"");
++  /* {"result":"allowed","seconds":600}: any JSON spacing */
 +  char what[16] = "";
-+  if (res) sscanf(res + 10, "%15[a-z]", what);
++  const char *res = strstr(b.b, "\"result\"");
++  if (res) {
++    res += 8;
++    while (*res == ' ' || *res == '\t' || *res == ':') res++;
++    if (*res == '"') sscanf(res + 1, "%15[a-z]", what);
++  }
 +  int secs = 0;
-+  const char *sp = strstr(b.b, "\"seconds\":");
-+  if (sp) secs = atoi(sp + 10);
++  const char *sp = strstr(b.b, "\"seconds\"");
++  if (sp) {
++    sp += 9;
++    while (*sp == ' ' || *sp == '\t' || *sp == ':') sp++;
++    secs = atoi(sp);
++  }
 +  lm_mark("pair: Lamina Host says %s", *what ? what : "nothing");
 +  if (!strcmp(what, "allowed")) {
 +    view_set(1, bits, "Pairing...");
