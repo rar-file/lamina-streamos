@@ -1,0 +1,86 @@
+name: lamina-cam
+
+# Lamina Cam, the PC side, proven on GitHub's Windows Server 2025 runner (it shares Windows 11
+# 24H2's base, which has MFCreateVirtualCamera): builds the media source (a fork of VCamSample,
+# MIT) and lamina-cam.exe, registers the source, starts lamina-cam, plays "a Lamina" sending JPEG
+# camera frames over our calls channel, and opens "Lamina Cam" like a call app would (camread.exe).
+# Numbers only. Started by a push to "host-installer" that touches host/lamina-cam.
+on:
+  push:
+    branches: [host-installer]
+    paths: ['host/lamina-cam/**', '.github/workflows/lamina-cam.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  cam:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Probe (info): Windows version and its camera services"
+        continue-on-error: true
+        run: |
+          (Get-CimInstance Win32_OperatingSystem) | Select-Object Caption, Version, BuildNumber
+          Get-Service FrameServer, FrameServerMonitor -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType
+          Get-WindowsFeature *Media* -ErrorAction SilentlyContinue | Select-Object Name, InstallState
+          Test-Path "$env:windir\System32\mfsensorgroup.dll"
+
+      - name: "Media Foundation (a Windows Server feature; Windows 11 has it built in)"
+        continue-on-error: true
+        run: |
+          $f = Get-WindowsFeature Server-Media-Foundation -ErrorAction SilentlyContinue
+          if ($f -and -not $f.Installed) { Install-WindowsFeature Server-Media-Foundation | Select-Object Success, RestartNeeded, ExitCode }
+          Get-Service FrameServer, FrameServerMonitor -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build the media source, lamina-cam.exe and camread.exe
+        run: |
+          cd host/lamina-cam
+          nuget restore source/packages.config -PackagesDirectory packages
+          msbuild source/VCamSampleSource.vcxproj /p:Configuration=Release /p:Platform=x64 /p:TargetName=LaminaCamSource "/p:OutDir=$PWD\out\" /m /v:minimal
+          cl /nologo /O2 /EHsc /std:c++17 /W3 feeder/lamina-cam.cpp /Fe:out/lamina-cam.exe /Fo:out/
+          cl /nologo /O2 /EHsc /std:c++17 /W3 test/camread.cpp /Fe:out/camread.exe /Fo:out/
+          Get-ChildItem out -Include *.dll, *.exe -Recurse | Select-Object Name, Length
+
+      - name: Register the media source where Windows' Frame Server can read it (what the installer does)
+        run: |
+          $d = "$env:ProgramFiles\Lamina Cam Test"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item host/lamina-cam/out/LaminaCamSource.dll $d
+          $p = Start-Process regsvr32.exe -ArgumentList '/s', "`"$d\LaminaCamSource.dll`"" -Wait -PassThru
+          "regsvr32 exit code: $($p.ExitCode)"
+          Get-ChildItem 'HKLM:\SOFTWARE\Classes\CLSID\{273CF838-EA69-41B6-8ECF-73D08467AEB1}' -Recurse -ErrorAction SilentlyContinue | Select-Object Name
+
+      - name: "Lamina Cam end to end: lamina-cam.exe + a fake Lamina sending frames + a call app opening the camera"
+        run: |
+          python -m pip install --quiet pillow
+          $feeder = Start-Process host/lamina-cam/out/lamina-cam.exe -ArgumentList '--log', "$PWD\cam.log" -PassThru -NoNewWindow
+          Start-Sleep 4
+          $send = Start-Process python -ArgumentList 'host/lamina-cam/test/camsend.py', '45' -PassThru -NoNewWindow -RedirectStandardOutput send.log
+          Start-Sleep 4
+          & host/lamina-cam/out/camread.exe 150 | Tee-Object camread.txt
+          $rc = $LASTEXITCODE
+          $send.WaitForExit(60000) | Out-Null
+          Stop-Process -Id $feeder.Id -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          '--- lamina-cam'; Get-Content cam.log
+          '--- fake Lamina'; Get-Content send.log
+          if ($rc -ne 0) { throw "camread exit code $rc" }
+
+      - name: Clean up
+        if: always()
+        run: |
+          $d = "$env:ProgramFiles\Lamina Cam Test"
+          if (Test-Path "$d\LaminaCamSource.dll") { Start-Process regsvr32.exe -ArgumentList '/s', '/u', "`"$d\LaminaCamSource.dll`"" -Wait }
+          Get-Process lamina-cam -ErrorAction SilentlyContinue | Stop-Process -Force

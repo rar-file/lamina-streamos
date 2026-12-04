@@ -14,6 +14,7 @@ name: lamina-host-installer
 on:
   push:
     branches: [host-installer]
+    paths: ['host/installer/**', 'host/sunshine-patches/**', '.github/workflows/host-installer.yml']
 
 permissions:
   contents: read
