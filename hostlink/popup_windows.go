@@ -288,6 +288,9 @@ func wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 				i = int(wp - 0x61)
 			}
 			pop.cells[i] = !pop.cells[i]
+			if pop.warn {
+				pop.status, pop.warn = "", false
+			}
 			pInvalidateRect.Call(uintptr(hwnd), 0, 0)
 		}
 		return 0
