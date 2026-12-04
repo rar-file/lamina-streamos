@@ -380,7 +380,7 @@ index 7221e20..cece10a 100644
  #endif
  
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
-index fc2cc2a..566e586 100644
+index 56f0506..b24c423 100644
 --- a/src/lamina/lamina.h
 +++ b/src/lamina/lamina.h
 @@ -122,6 +122,9 @@ void stats_decode_error(void);
@@ -394,10 +394,10 @@ index fc2cc2a..566e586 100644
  void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
  uint64_t stats_overlay_version(void);
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index bab6c7c..e8853df 100644
+index 04207a5..d700f92 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -832,6 +832,9 @@ static void on_started(void) { lm_mark("stream: connection started"); }
+@@ -860,6 +860,9 @@ static void on_started(void) { lm_mark("stream: connection started"); }
  
  static int start_connection(PSERVER_DATA server, PCONFIGURATION cfg) {
    terminated = 0;
