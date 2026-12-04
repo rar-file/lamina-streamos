@@ -5,24 +5,26 @@ Subject: [PATCH] moonlight-common-c: DSCP marks on video/audio sockets; video
  loss, FEC and received-bytes counters; quick RTSP reconnect
 
 ---
- .../moonlight-common-c/src/ControlStream.c    | 19 ++++++
+ .../moonlight-common-c/src/ControlStream.c    | 21 +++++++
  .../moonlight-common-c/src/Limelight.h        | 19 ++++++
  .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++
  .../moonlight-common-c/src/RtpVideoQueue.c    | 20 ++++++
  .../moonlight-common-c/src/RtspConnection.c   | 61 ++++++++++++++-----
  .../src/VideoDepacketizer.c                   |  4 ++
  .../moonlight-common-c/src/VideoStream.c      |  6 ++
- 7 files changed, 125 insertions(+), 15 deletions(-)
+ 7 files changed, 127 insertions(+), 15 deletions(-)
 
 diff --git a/third_party/moonlight-common-c/src/ControlStream.c b/third_party/moonlight-common-c/src/ControlStream.c
-index b7e3685..956d3a3 100644
+index b7e3685..1b20d5a 100644
 --- a/third_party/moonlight-common-c/src/ControlStream.c
 +++ b/third_party/moonlight-common-c/src/ControlStream.c
-@@ -407,6 +407,25 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame)
+@@ -407,6 +407,27 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame)
      }
  }
  
 +// Lamina: live bitrate (see Limelight.h)
++static bool sendMessageAndForget(short ptype, short paylen, const void* payload, uint8_t channelId, uint32_t flags, bool moreData);
++
 +bool LiLaminaLiveBitrate(void) {
 +    return (SunshineFeatureFlags & LI_LAMINA_FF_LIVE_BITRATE) != 0;
 +}
