@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"time"
 	"unsafe"
@@ -36,9 +37,12 @@ func lockScreen(cmd string) func(string) error {
 			if uint32(cs) == 0xFFFFFFFF {
 				return errors.New("nobody is signed in at this PC")
 			}
-			if err := lockInSession(uint32(cs)); err == nil {
+			err := lockInSession(uint32(cs))
+			if err == nil {
+				log.Printf("lock: locked session %d (its own lock screen; Sunshine keeps running)", cs)
 				return nil
 			}
+			log.Printf("lock: could not lock session %d from inside (%v): disconnecting it instead", cs, err)
 			if r, _, err := pWTSDisconnectSession.Call(0, cs, 0); r == 0 {
 				return err
 			}
