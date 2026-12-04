@@ -1,29 +1,31 @@
-From 92552727b7a641d0ca4d09eed07074b4381aa85c Mon Sep 17 00:00:00 2001
+From d9207ad34408a999d82cfec8f3f1e89b6153beec Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Fri, 4 Dec 2026 13:20:06 +0000
 Subject: [PATCH] lamina-stream: the PC switcher. Ctrl+Alt+Shift+N steps to the
  next PC online on Lamina Link (lamina-link's list in /run/lamina/link-hosts),
  with its name as the thin 2-second label (lamina-host-cloud* = Cloud PC); the
  choice is remembered; at a start the remembered PC if online, else the first
- online; each PC pairs on its own. LAMINA_HOST only as a last resort (Lamina
- Link off, or no PC on it for 30 s), never while a PC is on Lamina Link. This
- Lamina's identity is written to disk at once (fsync) and made again if a
- power cut left it unreadable; its fingerprint is marked at start
+ online; each PC pairs on its own and is remembered as paired (a PC that
+ suddenly says not paired is asked again before a PIN; an HTTPS timeout, a
+ hung Sunshine, never leads to a PIN). LAMINA_HOST only as a last resort
+ (Lamina Link off, or no PC on it for 30 s), never while a PC is on Lamina
+ Link. This Lamina's identity is made at start, fsynced, made again if
+ unreadable, and its fingerprint marked at every start
 
 ---
- libgamestream/client.c |  17 +++
- libgamestream/http.c   |  10 ++
+ libgamestream/client.c |  23 ++++
+ libgamestream/http.c   |  12 ++
  libgamestream/mkcert.c |  16 +++
  src/input/evdev.c      |   4 +-
- src/lamina/lamina.h    |   7 +-
- src/lamina/lm_kiosk.c  | 233 +++++++++++++++++++++++++++++++++++++----
+ src/lamina/lamina.h    |   8 +-
+ src/lamina/lm_kiosk.c  | 286 ++++++++++++++++++++++++++++++++++++++---
  src/lamina/lm_pacer.c  |  15 ++-
- src/lamina/lm_pair.c   |  12 ++-
+ src/lamina/lm_pair.c   |  42 +++++-
  src/lamina/lm_video.c  |   4 +-
- 9 files changed, 290 insertions(+), 28 deletions(-)
+ 9 files changed, 382 insertions(+), 28 deletions(-)
 
 diff --git a/libgamestream/client.c b/libgamestream/client.c
-index 06e701a..2f28a4c 100644
+index 06e701a..737139c 100644
 --- a/libgamestream/client.c
 +++ b/libgamestream/client.c
 @@ -117,6 +117,23 @@ static int load_cert(const char* keyDirectory) {
@@ -50,11 +52,39 @@ index 06e701a..2f28a4c 100644
    if (fd == NULL) {
      printf("Generating certificate...");
      CERT_KEY_PAIR cert = mkcert_generate();
+@@ -272,6 +289,8 @@ static int load_serverinfo(PSERVER_DATA server, bool https) {
+   return ret;
+ }
+ 
++extern int http_last_curl;
++int gs_https_fail_curl;
+ static int load_server_status(PSERVER_DATA server) {
+   int ret;
+   int i;
+@@ -288,8 +307,12 @@ static int load_server_status(PSERVER_DATA server) {
+   // make another request over HTTP if the HTTPS request fails. We can't just use HTTP
+   // for everything because it doesn't accurately tell us if we're paired.
+   ret = GS_INVALID;
++  gs_https_fail_curl = 0;
+   for (i = 0; i < 2 && ret != GS_OK; i++) {
+     ret = load_serverinfo(server, i == 0);
++    // Lamina: why HTTPS failed. A refused TLS handshake means "not paired"; a timeout means the
++    // PC's secure port is not answering (a hung Sunshine), which must not look like "not paired"
++    if (i == 0 && ret != GS_OK) gs_https_fail_curl = http_last_curl ? http_last_curl : -1;
+   }
+ 
+   if (ret == GS_OK && !server->unsupported) {
 diff --git a/libgamestream/http.c b/libgamestream/http.c
-index 276e76e..1895288 100644
+index 276e76e..974baaf 100644
 --- a/libgamestream/http.c
 +++ b/libgamestream/http.c
-@@ -52,6 +52,14 @@ void http_set_timeout(long seconds) {
+@@ -47,11 +47,20 @@ static size_t _write_curl(void *contents, size_t size, size_t nmemb, void *userp
+ // Lamina: the kiosk calls gs_init() again and again for days, so reuse-safe init, a connect
+ // timeout, and a settable total timeout (pairing waits minutes, everything else seconds).
+ static long request_timeout = 0;
++int http_last_curl;   // Lamina: the last request's curl code (0 = fine), e.g. a timeout vs a refusal
+ 
+ void http_set_timeout(long seconds) {
    request_timeout = seconds;
  }
  
@@ -69,7 +99,7 @@ index 276e76e..1895288 100644
  int http_init(const char* keyDirectory, int logLevel) {
    if (curl)
      curl_easy_cleanup(curl);
-@@ -78,6 +86,8 @@ int http_init(const char* keyDirectory, int logLevel) {
+@@ -78,6 +87,8 @@ int http_init(const char* keyDirectory, int logLevel) {
    curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
@@ -78,6 +108,14 @@ index 276e76e..1895288 100644
  
    return GS_OK;
  }
+@@ -102,6 +113,7 @@ int http_request(char* url, PHTTP_DATA data) {
+     data->size = 0;
+   }
+   CURLcode res = curl_easy_perform(curl);
++  http_last_curl = (int)res;
+ 
+   if(res != CURLE_OK) {
+     gs_error = curl_easy_strerror(res);
 diff --git a/libgamestream/mkcert.c b/libgamestream/mkcert.c
 index b0d2819..a575acf 100644
 --- a/libgamestream/mkcert.c
@@ -132,10 +170,10 @@ index d1ecebb..274e511 100644
        }
  
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
-index 23b6678..fc2cc2a 100644
+index 23b6678..56f0506 100644
 --- a/src/lamina/lamina.h
 +++ b/src/lamina/lamina.h
-@@ -132,7 +132,12 @@ void lm_toggle_overlay(void);
+@@ -132,7 +132,13 @@ void lm_toggle_overlay(void);
   * on vblank; Auto = no buffer until frame arrival gets jittery, then 1-2 frames, then back. */
  enum { LM_PACE_FAST, LM_PACE_SMOOTH, LM_PACE_AUTO };
  extern volatile int lm_pace_mode;
@@ -146,19 +184,48 @@ index 23b6678..fc2cc2a 100644
 +extern volatile unsigned lm_label_seq;           /* +1 for every new label */
 +extern volatile int lm_switch_pc;                /* Ctrl+Alt+Shift+N: go to the next PC */
 +void lm_identity_mark(const char *keydir);       /* marks this Lamina's identity (lm_pair.c) */
++void lm_identity_ensure(const char *keydir);     /* makes it if missing or unreadable, then marks it */
  typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late, gaps; } lm_pace_snap;
  const char *pacer_mode_name(int mode);
  void pacer_load(void);                          /* mode from the saved choice, else LAMINA_PACING */
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index 5df3adb..bab6c7c 100644
+index 5df3adb..04207a5 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -48,6 +48,124 @@
+@@ -48,6 +48,152 @@
  #include <unistd.h>
  
  void http_set_timeout(long seconds);   /* libgamestream/http.c (Lamina patch) */
 +void http_abort_requests(int on);      /* libgamestream/http.c: end every request now */
 +volatile int lm_switch_pc;
++
++extern int gs_https_fail_curl;         /* libgamestream/client.c: why the HTTPS serverinfo failed */
++
++/* the PCs this Lamina has paired with (by the name each PC gives itself), so a PC that suddenly
++ * says "not paired" is asked again before a PIN is shown (each PC keeps its own pairing) */
++#define PAIRED_PCS "/var/lib/lamina/state/paired-pcs"
++static bool pc_paired_known(const char *key) {
++  FILE *f = fopen(PAIRED_PCS, "r");
++  if (!f) return false;
++  char line[160];
++  bool found = false;
++  while (!found && fgets(line, sizeof(line), f)) {
++    line[strcspn(line, "\r\n")] = 0;
++    found = !strcmp(line, key);
++  }
++  fclose(f);
++  return found;
++}
++
++static void pc_paired_add(const char *key) {
++  if (!*key || pc_paired_known(key)) return;
++  FILE *f = fopen(PAIRED_PCS, "a");
++  if (!f) return;
++  fprintf(f, "%s\n", key);
++  fflush(f);
++  fsync(fileno(f));
++  fclose(f);
++}
 +
 +/* a wait that ends early for Ctrl+Alt+Shift+N (the next PC) */
 +static void nap_ms(int ms) {
@@ -278,7 +345,7 @@ index 5df3adb..bab6c7c 100644
  
  static const char *host, *label_cfg, *audio_dev;
  static int connect_timeout;
-@@ -167,7 +285,7 @@ static void *ui_main(void *arg) {
+@@ -167,7 +313,7 @@ static void *ui_main(void *arg) {
      uint64_t ver = stats_overlay_version(), wver = wifi_version(), pver = pair_view_version();
      lm_pair_view pview;
      int pv = !wv && pair_view(&pview);
@@ -287,7 +354,7 @@ index 5df3adb..bab6c7c 100644
      int note = lm_now_us() < update_note_until;                          /* "Updated to v..." */
      if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label &&
          wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver) &&
-@@ -185,14 +303,14 @@ static void *ui_main(void *arg) {
+@@ -185,14 +331,14 @@ static void *ui_main(void *arg) {
        text_status_screen(c, text, note ? update_note : NULL);
      }
      if (ov) text_overlay(c);
@@ -304,7 +371,7 @@ index 5df3adb..bab6c7c 100644
      drawn_label = label;
      if (wv && strcmp(wview.title, drawn_wtitle)) {
        lm_mark("wifi drawn: %s", wview.title);
-@@ -241,6 +359,21 @@ static void hotkey(int key) {
+@@ -241,6 +387,21 @@ static void hotkey(int key) {
      lamina_ui_kick();
    } else if (key == 'W') {
      wifi_toggle("hotkey");  /* the Wi-Fi screen; a running stream ends while it is up */
@@ -326,7 +393,7 @@ index 5df3adb..bab6c7c 100644
    }
  }
  
-@@ -734,7 +867,7 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
+@@ -734,7 +895,7 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
  
  static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name, const char *at, const char *keydir) {
    int app = find_app(server, cfg->app);
@@ -335,7 +402,7 @@ index 5df3adb..bab6c7c 100644
    int mask = 0;
    for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
    abr_load(abr_max ? abr_max : cfg->stream.bitrate);   /* this network's learned rate */
-@@ -744,7 +877,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -744,7 +905,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
    if (r < 0) {
      lm_mark("stream: launch failed (%d) %s", r, gs_error ? gs_error : "");
      status("Reconnecting...");
@@ -344,7 +411,7 @@ index 5df3adb..bab6c7c 100644
      return;
    }
    audio_on = audio_probe();
-@@ -759,7 +892,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -759,7 +920,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
      stats_stream_end();
      lm_mark("stream: could not start (%d)", r);
      status("Reconnecting...");
@@ -353,7 +420,7 @@ index 5df3adb..bab6c7c 100644
      return;
    }
    stats_rtt_allow(1);
-@@ -776,6 +909,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -776,6 +937,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
        lm_mark("stream: ending for the Wi-Fi screen");
        break;
      }
@@ -364,7 +431,7 @@ index 5df3adb..bab6c7c 100644
      if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
        lm_mark("stream: timeout (no video)");
        break;
-@@ -908,8 +1045,14 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -908,8 +1073,16 @@ int lamina_kiosk_main(int argc, char *argv[]) {
    int audio_tries = 0;
    /* Where the PC is: its Lamina Link address first (lamina-link leaves it in /run/lamina/link-host),
     * then LAMINA_HOST (e.g. the PC's own Tailscale address, reachable from a VM through its host). */
@@ -376,11 +443,13 @@ index 5df3adb..bab6c7c 100644
 +   * Link (the PC the user chose with Ctrl+Alt+Shift+N must win, however else a PC is reachable) */
 +  uint64_t host_after_us = (uint64_t)lm_env_int("LAMINA_HOST_AFTER", 30) * 1000000ull;
 +  uint64_t no_link_pc_since = lm_now_us();
-+  bool said_fallback = false, ident_marked = false;
++  bool said_fallback = false;
++  lm_identity_ensure(keydir);
++  int known_retry = 0, https_hung = 0;
    for (;;) {
      char hn[128];
      if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
-@@ -918,45 +1061,95 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -918,35 +1091,81 @@ int lamina_kiosk_main(int argc, char *argv[]) {
        audio_tries++;
        audio_on = audio_probe();
      }
@@ -473,23 +542,46 @@ index 5df3adb..bab6c7c 100644
        continue;
      }
      SERVER_DATA server;
-     memset(&server, 0, sizeof(server));
-     http_set_timeout(20);
-     int r = gs_init(&server, cur_host, 47989, keydir, 0, true);
-+    if (r == GS_OK && !ident_marked) {                  /* which identity the PCs know us by */
-+      lm_identity_mark(keydir);
-+      ident_marked = true;
-+    }
+@@ -956,7 +1175,32 @@ int lamina_kiosk_main(int argc, char *argv[]) {
      if (r != GS_OK) {
        status("Connecting to %s...", name);
        lm_mark("connect: %d %s", r, gs_error ? gs_error : "");
 -      sleep(3);
 +      nap_ms(3000);
++      continue;
++    }
++    char pkey[128];                                     /* this PC, as the paired list knows it */
++    snprintf(pkey, sizeof(pkey), "%s", *hn ? hn : cur_host);
++    for (char *q = pkey; *q; q++) if (*q == ' ' || *q == '\n') *q = '_';
++    if (server.paired) {
++      known_retry = 0;
++      if (https_hung) { lm_mark("connect: %s's secure port answers again", name); https_hung = 0; }
++      if (!pc_paired_known(pkey)) {                     /* also how v0.7's one pairing is taken over */
++        pc_paired_add(pkey);
++        lm_mark("pair: %s knows this Lamina (remembered)", name);
++      }
++    } else if (gs_https_fail_curl == CURLE_OPERATION_TIMEDOUT) {
++      /* the PC answers on HTTP but its secure port does not (a hung Sunshine): that is not "not
++       * paired", so no PIN; keep trying */
++      if (!https_hung++) lm_mark("connect: %s answers, but its secure port does not (timeout): no PIN, trying again", name);
++      status("Connecting to %s...", name);
++      nap_ms(5000);
++      continue;
++    } else if (pc_paired_known(pkey) && known_retry < 3) {
++      known_retry++;
++      lm_mark("pair: %s says not paired (%s), but it knew this Lamina: asking again (%d of 3)", name,
++              gs_error ? gs_error : "?", known_retry);
++      status("Connecting to %s...", name);
++      nap_ms(3000);
        continue;
      }
      if (!server.paired) {
-@@ -975,7 +1168,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -973,9 +1217,11 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       if (r == GS_OK || (r == GS_WRONG_STATE && server.paired)) {
+         lm_mark("paired");
          unlink(pin_path);
++        pc_paired_add(pkey);
++        known_retry = 0;
        } else {
          lm_mark("pair: %s", gs_error ? gs_error : "failed");
 -        sleep(5);       /* the same PIN stays on screen; try again */
@@ -526,10 +618,18 @@ index 5a93266..7488c61 100644
    int next = lm_pace_mode == LM_PACE_FAST ? LM_PACE_SMOOTH : lm_pace_mode == LM_PACE_SMOOTH ? LM_PACE_AUTO : LM_PACE_FAST;
    pacer_set_mode(next, true);
 diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
-index 2bab8af..cdefee5 100644
+index 2bab8af..1b513c6 100644
 --- a/src/lamina/lm_pair.c
 +++ b/src/lamina/lm_pair.c
-@@ -94,6 +94,14 @@ static bool cert_fingerprint(const char *keydir, char out[65]) {
+@@ -20,6 +20,7 @@
+ 
+ #include <client.h>
+ #include <errors.h>
++#include <mkcert.h>
+ 
+ #include <curl/curl.h>
+ #include <openssl/evp.h>
+@@ -94,6 +95,43 @@ static bool cert_fingerprint(const char *keydir, char out[65]) {
    return ok;
  }
  
@@ -541,10 +641,39 @@ index 2bab8af..cdefee5 100644
 +  else lm_mark("pair: this Lamina's identity is unreadable");
 +}
 +
++/* at every start: this Lamina's identity exists and is readable (made once, on the persistent
++ * /var/lib/lamina/client, outside the Lamina layer: updates and rollbacks never touch it) */
++void lm_identity_ensure(const char *keydir) {
++  char cert[600], key[600], p12[600];
++  snprintf(cert, sizeof(cert), "%s/client.pem", keydir);
++  snprintf(key, sizeof(key), "%s/key.pem", keydir);
++  snprintf(p12, sizeof(p12), "%s/client.p12", keydir);
++  bool ok = false;
++  FILE *f = fopen(cert, "r"), *k = fopen(key, "r");
++  if (f && k) {
++    X509 *x = PEM_read_X509(f, NULL, NULL, NULL);
++    EVP_PKEY *pk = PEM_read_PrivateKey(k, NULL, NULL, NULL);
++    ok = x && pk;
++    if (x) X509_free(x);
++    if (pk) EVP_PKEY_free(pk);
++  }
++  if (f) fclose(f);
++  if (k) fclose(k);
++  if (!ok) {
++    bool had = access(cert, F_OK) == 0;
++    CERT_KEY_PAIR c = mkcert_generate();
++    mkcert_save(cert, p12, key, c);              /* fsynced (patched mkcert.c) */
++    mkcert_free(c);
++    lm_mark("pair: %s", had ? "this Lamina's identity was unreadable: made a new one (PCs must pair again)"
++                            : "this Lamina's identity made (first start)");
++  }
++  lm_identity_mark(keydir);
++}
++
  /* 9 bits, 3 to 6 of them set (bit 8 = top left) */
  static int random_pattern(void) {
    for (;;) {
-@@ -117,12 +125,12 @@ static size_t on_body(void *d, size_t s, size_t k, void *u) {
+@@ -117,12 +155,12 @@ static size_t on_body(void *d, size_t s, size_t k, void *u) {
  }
  static int on_progress(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
    (void)u; (void)a; (void)b; (void)c; (void)d;

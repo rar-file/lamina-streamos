@@ -70,9 +70,12 @@ look_now
 if [ "$state" != Running ] && [ ! -s "$KEY" ]; then
     mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity
 fi
+# the PC list exists from now on (empty until a PC is online): lamina-stream then waits for
+# Lamina Link and uses LAMINA_HOST only as a last resort, also in the seconds before Link joins
+: > "$LIST.tmp" && chmod 0644 "$LIST.tmp" && mv -f "$LIST.tmp" "$LIST"
 last=""
 prev=""
-last_every="-"
+last_every=""
 tries=0
 next_try=0
 while true; do

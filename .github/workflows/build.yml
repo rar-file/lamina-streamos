@@ -202,6 +202,12 @@ jobs:
               assert i >= 0, f"out of order or missing: {st!r}"
               pos = i + len(st)
               print("ok", st)
+          # this Lamina's identity (what every PC it paired with knows it by) is the same at every
+          # start: before the update, after it, and after the rollback
+          import re
+          ids = re.findall(r"pair: this Lamina's identity ([0-9a-f]{12})", text)
+          print("identity at each start:", ids)
+          assert len(ids) >= 3 and len(set(ids)) == 1, "the identity changed over an update or a rollback"
           PYORDER
 
       - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off; LAMINA_HOST only when no PC is on Lamina Link; one identity throughout"
