@@ -11,6 +11,9 @@ export XDG_RUNTIME_DIR=/run/lamina-portal
 # libepoxy finds EGL with dlopen("libEGL.so.1"), which does not look at the browser's own library
 # folder (its rpath): the extra's EGL lives there
 export LD_LIBRARY_PATH=/usr/lib/lamina-portal/lib
+# fontconfig's settings come with the extra, which cannot put them in /etc (without them text loses
+# its bold faces and line heights: client CI 4 Dec)
+[ -r /usr/share/lamina-extras/lamina-web/etc/fonts/fonts.conf ] && export FONTCONFIG_PATH=/usr/share/lamina-extras/lamina-web/etc/fonts
 # In a VM (the owner's VirtualBox: vmwgfx, QEMU: bochs/virtio) software rendering: Mesa's svga/virgl
 # need the VM's 3D on, and a login page needs no GPU. On a real Lamina, Mesa picks (panfrost).
 virt=$(systemd-detect-virt 2>/dev/null || echo none)
