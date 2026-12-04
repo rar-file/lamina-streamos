@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: lid sleep + instant resume (lamina-power),
+ switched off (lost/stolen)
+
+---
+ CMakeLists.txt        |   2 +-
+ src/lamina/lamina.h   |   8 ++++
+ src/lamina/lm_kiosk.c | 102 +++++++++++++++++++++++++++++++++++++++++-
+ src/lamina/lm_power.c |  61 +++++++++++++++++++++++++
+ 4 files changed, 170 insertions(+), 3 deletions(-)
+ create mode 100644 src/lamina/lm_power.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 198c8ed..c7a4111 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -208,7 +208,7 @@ if (ENABLE_LAMINA AND SOFTWARE_FOUND)
+   list(APPEND MOONLIGHT_OPTIONS LAMINA)
+   target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
+                  ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c
+-                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c)
++                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c ./src/lamina/lm_power.c)
+   target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
+   target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
+ endif()
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index bf9e676..4fbc624 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -171,6 +171,14 @@ extern volatile uint64_t lm_last_motion_us;     /* last frame whose picture chan
+ int lamina_kiosk_main(int argc, char *argv[]);
+ void lamina_ui_kick(void);                      /* redraw the status screen soon */
+ 
++/* ------------------------------------------------------------------ lm_power.c */
++/* lid closed -> sleep, lid opened -> instant resume: lamina-power (root) writes /run/lamina/power */
++enum { LM_POWER_AWAKE, LM_POWER_SLEEP };
++int power_state(void);                          /* cheap (a stat) unless the file changed */
++unsigned power_seq(void);                       /* +1 at every sleep and every wake */
++uint64_t power_since_us(void);                  /* lm_now_us() clock: when that state began */
++bool lamina_switched_off(void);                  /* lost/stolen: switched off by its owner */
++
+ /* ------------------------------------------------------------------ lm_selftest.c */
+ int lamina_selftest(const char *path, int seconds, int fps);
+ 
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index b633833..c5f72fc 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1036,6 +1036,70 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
+   return true;
+ }
+ 
++/* ------------------------------------------------------------------ lid: sleep and instant resume
++ * Lid closed (lamina-power says "sleep"): stop the stream cleanly (the PC ends its session at once
++ * instead of timing out), cover the screen with the plain wordmark (nothing of the PC's desktop
++ * stays on screen; the PC locks itself) and say "sleeping" so lamina-power can suspend.
++ * Lid opened ("awake"): straight back into the PC's session: /resume on the PC (the same session,
++ * no new app launch) and the stream setup, retried quickly until the network is back. No probe,
++ * no server info, no app list, no waits in between. */
++static uint64_t resume_wake_us;          /* the wake of a resume whose first picture is still due */
++
++static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, int mask, const char *keydir) {
++  if (power_state() == LM_POWER_SLEEP) {
++    uint64_t t_sleep = lm_now_us();
++    lm_video_blocked = 1;
++    lm_video_live = 0;
++    status("%s", "");                   /* just the wordmark */
++    lamina_ui_kick();
++    stats_rtt_allow(0);
++    LiStopConnection();
++    stats_stream_end();
++    usleep(60000);                      /* the wordmark is on screen before the machine sleeps */
++    session_state("sleeping");
++    lm_mark("power: asleep (stream stopped, screen covered in %.0f ms)", (lm_now_us() - t_sleep) / 1000.0);
++    while (power_state() == LM_POWER_SLEEP) usleep(10000);
++  } else {
++    /* the machine slept and woke while we were busy (we never saw "sleep"): the connection is
++     * stale, start again the same quick way */
++    lm_video_blocked = 1;
++    lm_video_live = 0;
++    stats_rtt_allow(0);
++    LiStopConnection();
++    stats_stream_end();
++  }
++  uint64_t t_wake = power_since_us(), now = lm_now_us();
++  lm_mark("power: awake (noticed %.0f ms after the wake)", now > t_wake ? (now - t_wake) / 1000.0 : 0.0);
++  session_state("streaming");
++  http_init(keydir, 0);                 /* fresh connections: a kept-alive one may have died in sleep */
++  bool ok = false;
++  int tries = 0;
++  while (lm_now_us() - now < 20000000ull) {
++    http_set_timeout(2);
++    tries++;
++    if (gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask) == GS_OK) { ok = true; break; }
++    if (tries == 1) lm_mark("power: the PC did not answer yet (%s), retrying", gs_error ? gs_error : "?");
++    usleep(100000);
++  }
++  if (!ok) {
++    lm_mark("power: could not resume the PC's session after %d tries", tries);
++    return false;
++  }
++  uint64_t t_resumed = lm_now_us();
++  stats_set_info(cfg->stream.width, cfg->stream.height, cfg->stream.fps, cfg->stream.bitrate);
++  stats_stream_begin("stream");
++  lm_video_blocked = 0;
++  if (start_connection(server, cfg) != 0) {
++    lm_mark("power: the stream did not start again");
++    return false;
++  }
++  stats_rtt_allow(1);
++  resume_wake_us = t_wake;
++  lm_mark("power: resumed the PC's session %.0f ms after the wake (%d tries; /resume %.0f ms, stream setup %.0f ms)",
++          (lm_now_us() - t_wake) / 1000.0, tries, (t_resumed - now) / 1000.0, (lm_now_us() - t_resumed) / 1000.0);
++  return true;
++}
++
+ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name, const char *at, const char *keydir) {
+   int app = find_app(server, cfg->app);
+   if (app < 0) { nap_ms(3000); return; }
+@@ -1075,8 +1139,28 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   uint64_t t0 = lm_now_us(), t_conn = t0;
+   bool failed = false;
+   int capture_asks = 0;                            /* at 3 s, then every 30 s (it may switch later) */
+-  while (!terminated) {
+-    usleep(100000);
++  power_state();
++  unsigned power_seen = power_seq();
++  for (;;) {
++    if (terminated) {
++      if (power_state() == LM_POWER_AWAKE && power_seq() == power_seen) break;
++      /* the connection died around a sleep: resume rather than reconnect from scratch */
++    }
++    usleep(resume_wake_us ? 5000 : 100000);
++    if (power_state() == LM_POWER_SLEEP || power_seq() != power_seen) {
++      if (!sleep_and_resume(server, cfg, app, mask, keydir)) {
++        failed = true;
++        break;
++      }
++      power_seen = power_seq();
++      t0 = t_conn = lm_now_us();
++      capture_asks = 0;                              /* ask again 3 s after the resume */
++      continue;
++    }
++    if (resume_wake_us && lm_video_live) {
++      lm_mark("power: picture back %.0f ms after the wake", (lm_now_us() - resume_wake_us) / 1000.0);
++      resume_wake_us = 0;
++    }
+     uint64_t now = lm_now_us();
+     if (wifi_visible()) {
+       lm_mark("stream: ending for the Wi-Fi screen");
+@@ -1090,6 +1174,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       lm_mark("stream: ending for the screen's new mode");
+       break;
+     }
++    if (lamina_switched_off()) {
++      lm_mark("stream: ending, this Lamina was switched off");
++      break;
++    }
+     if (lm_video_live && now - t0 > 3000000ull + 30000000ull * (uint64_t)capture_asks) {
+       capture_asks++;
+       ask_pc_capture(at, cfg->stream.width, cfg->stream.height, cfg->stream.fps);
+@@ -1243,9 +1331,19 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   bool said_fallback = false;
+   lm_identity_ensure(keydir);
+   int known_retry = 0, https_hung = 0;
++  bool off_marked = false;
+   for (;;) {
+     char hn[128];
+     if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
++    if (lamina_switched_off()) {                         /* lost or stolen: no PC at all */
++      if (!off_marked) lm_mark("switched off: reaching no PC");
++      off_marked = true;
++      status("%s", "");                                  /* the switched-off screen waits for its approved design */
++      usleep(500000);
++      continue;
++    }
++    if (off_marked) lm_mark("switched back on");
++    off_marked = false;
+     long long sig = link_sig();                       /* Lamina Link's PCs, as we look now */
+     /* sound cards can finish probing a little after we start: look again twice */
+     if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
+diff --git a/src/lamina/lm_power.c b/src/lamina/lm_power.c
+new file mode 100644
+index 0000000..cc36cee
+--- /dev/null
++++ b/src/lamina/lm_power.c
+@@ -0,0 +1,61 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * Lid closed -> sleep, lid opened -> the PC's picture again at once (instant resume).
++ * lamina-power (root) owns the lid and the suspend. It says what it is doing in /run/lamina/power,
++ * one line "<state> <seq> <us>": "sleep" just before the machine goes to sleep (it waits up to
++ * 1.5 s for us to stop the stream and cover the screen), "awake" once the machine is back.
++ * <us> is CLOCK_MONOTONIC in microseconds (the clock of lm_now_us(); it stands still while the
++ * machine sleeps), <seq> counts the changes.
++ */
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static struct timespec seen_mtime;
++static off_t seen_size = -1;
++static int cur_state = LM_POWER_AWAKE;
++static unsigned cur_seq;
++static uint64_t cur_us;
++
++static const char *power_path(void) { return lm_env("LAMINA_POWER_FILE", "/run/lamina/power"); }
++
++int power_state(void) {
++  struct stat st;
++  if (stat(power_path(), &st) != 0) {
++    cur_state = LM_POWER_AWAKE;
++    return cur_state;
++  }
++  if (st.st_size == seen_size && st.st_mtim.tv_sec == seen_mtime.tv_sec && st.st_mtim.tv_nsec == seen_mtime.tv_nsec)
++    return cur_state;
++  FILE *f = fopen(power_path(), "r");
++  if (!f) return cur_state;
++  char word[16] = "";
++  unsigned seq = 0;
++  unsigned long long us = 0;
++  int n = fscanf(f, "%15s %u %llu", word, &seq, &us);
++  fclose(f);
++  if (n < 1) return cur_state;
++  seen_mtime = st.st_mtim;
++  seen_size = st.st_size;
++  cur_state = !strcmp(word, "sleep") ? LM_POWER_SLEEP : LM_POWER_AWAKE;
++  cur_seq = seq;
++  cur_us = us;
++  return cur_state;
++}
++
++unsigned power_seq(void) { return cur_seq; }
++
++uint64_t power_since_us(void) { return cur_us ? cur_us : lm_now_us(); }
++
++/* Lost or stolen: the owner switched this Lamina off on Lamina Link. lamina-link (root) has made
++ * it forget its keys and keeps this file until the owner switches it back on. While it is there
++ * we reach no PC at all (not even LAMINA_HOST) and stream nothing. */
++bool lamina_switched_off(void) {
++  return access(lm_env("LAMINA_OFF_FILE", "/var/lib/lamina/switched-off"), F_OK) == 0;
++}

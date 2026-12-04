@@ -1,0 +1,128 @@
+#!/bin/bash
+# lamina-link-admin: switch a lost or stolen Lamina off, and back on. Runs on the Lamina Link
+# server, next to Headscale (HS says how to run its CLI; default: the production container).
+#
+#   lamina-link-admin list              the Laminas: id, name, online, last seen, switched off?
+#   lamina-link-admin off NAME|ID       switch it off. Its node is expired: from now on Lamina Link
+#                                       lets it reach no PC. The pre-auth key it joined with is
+#                                       expired too, so it cannot come back in with that key. The
+#                                       moment the Lamina hears it was switched off (at once if it
+#                                       is online, else the next time it is) it forgets its keys,
+#                                       its pairing with the PC and saved Wi-Fi passwords, and
+#                                       shows "switched off" with a code.
+#   lamina-link-admin on CODE           switch it back on with the code on its screen (spaces are
+#                                       fine). It joins as
+#                                       new and pairs with the PC again (copy the pattern). Its old
+#                                       switched-off entry is removed.
+#
+# Expiring a Lamina's node IS switching it off (Lamina nodes never expire by themselves here:
+# node.expiry is 0). PCs (lamina-host-*) are never touched by this tool.
+set -euo pipefail
+HS=${HS:-docker exec lamina-link headscale}
+USER_NAME=${LAMINA_LINK_USER:-}
+
+hs() { $HS "$@"; }
+nodes() { hs nodes list -o json; }
+py() { python3 -c "$1"; }
+
+find_node() {   # NAME|ID -> "id|name|user_id|user_name|pak_key|pak_id|expired"
+    nodes | WANT="$1" py '
+import datetime, json, os, sys
+want = os.environ["WANT"]
+now = datetime.datetime.now(datetime.timezone.utc)
+def expired(n):
+    e = n.get("expiry")
+    if isinstance(e, dict):
+        e = e.get("seconds") and datetime.datetime.fromtimestamp(int(e["seconds"]), datetime.timezone.utc).isoformat()
+    if not e or str(e).startswith("0001-"):
+        return False
+    try:
+        return datetime.datetime.fromisoformat(str(e).replace("Z", "+00:00")) < now
+    except ValueError:
+        return False
+hits = [n for n in json.load(sys.stdin) or [] if str(n.get("id")) == want or n.get("name") == want or n.get("given_name") == want]
+hits = [n for n in hits if n.get("name", "").startswith("lamina-") and not n.get("name", "").startswith("lamina-host")]
+if len(hits) != 1:
+    sys.exit(f"{len(hits)} Laminas match {want!r} (PCs are never switched off by this tool)")
+n = hits[0]; u = n.get("user") or {}; k = n.get("pre_auth_key") or {}
+print("|".join(str(x) for x in (n["id"], n.get("name"), u.get("id", ""), u.get("name", ""), k.get("key", ""), k.get("id", ""), "yes" if expired(n) else "no")))'
+}
+
+case "${1:-}" in
+list)
+    nodes | py '
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+print("%4s  %-20s %-7s %-22s %s" % ("id", "name", "online", "last seen", "state"))
+for n in json.load(sys.stdin) or []:
+    name = n.get("name", "")
+    if not name.startswith("lamina-") or name.startswith("lamina-host"):
+        continue
+    e = n.get("expiry") or ""
+    if isinstance(e, dict):
+        e = e.get("seconds") and datetime.datetime.fromtimestamp(int(e["seconds"]), datetime.timezone.utc).isoformat() or ""
+    off = False
+    if e and not str(e).startswith("0001-"):
+        try:
+            off = datetime.datetime.fromisoformat(str(e).replace("Z", "+00:00")) < now
+        except ValueError:
+            pass
+    ls = n.get("last_seen") or ""
+    if isinstance(ls, dict):
+        ls = ls.get("seconds") and datetime.datetime.fromtimestamp(int(ls["seconds"]), datetime.timezone.utc).isoformat() or ""
+    print("%4s  %-20s %-7s %-22s %s" % (n["id"], name, str(bool(n.get("online"))).lower(), str(ls)[:19], "SWITCHED OFF" if off else "on"))'
+    ;;
+off)
+    [ -n "${2:-}" ] || { echo "usage: $0 off NAME|ID" >&2; exit 2; }
+    IFS='|' read -r id name uid uname pak pakid was < <(find_node "$2")
+    if [ "$was" = yes ]; then echo "$name ($id) is already switched off"; else
+        hs nodes expire --identifier "$id" >/dev/null
+        echo "switched off: $name ($id). Lamina Link no longer lets it reach any PC."
+    fi
+    if [ -n "$pak" ]; then
+        if hs preauthkeys expire --user "$uid" "$pak" >/dev/null 2>&1 || hs preauthkeys expire --id "$pakid" >/dev/null 2>&1 \
+           || hs preauthkeys expire --user "$uname" "$pak" >/dev/null 2>&1; then
+            echo "the join key it used is expired too (images built with that key can no longer join for the first time)"
+        else
+            echo "WARNING: could not expire the join key it used; check: $HS preauthkeys list" >&2
+        fi
+    fi
+    echo "When it hears so it forgets its keys and shows a code; 'lamina-link-admin on CODE' switches it back on."
+    ;;
+on)
+    shift
+    code=$(printf '%s' "$*" | tr -d ' ')               # as read off the screen: groups of 4, no prefix
+    [[ "$code" == hskey-* ]] || code="hskey-authreq-$code"
+    [[ "$code" =~ ^[A-Za-z0-9_-]{8,80}$ ]] || { echo "usage: $0 on CODE (the code on the Lamina's screen)" >&2; exit 2; }
+    user=${USER_NAME:-$(nodes | py '
+import json, sys
+names = [(n.get("user") or {}).get("name") for n in json.load(sys.stdin) or [] if n.get("name", "").startswith("lamina-")]
+print(max(set(names), key=names.count) if names else "")')}
+    [ -n "$user" ] || { echo "no Lamina Link user found; set LAMINA_LINK_USER" >&2; exit 1; }
+    out=$(hs nodes register --user "$user" --key "$code" -o json 2>&1) || out=$(hs nodes register --user "$user" --key "$code" 2>&1) \
+        || { echo "Lamina Link did not take the code: $out" >&2; exit 1; }
+    name=$(printf '%s' "$out" | py 'import json,sys
+try: print(json.load(sys.stdin).get("name",""))
+except Exception: print("")')
+    echo "switched back on${name:+: $name}. It pairs with the PC again (copy the pattern)."
+    if [ -n "$name" ]; then             # its old, switched-off entry
+        nodes | NAME="$name" py '
+import datetime, json, os, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+for n in json.load(sys.stdin) or []:
+    e = n.get("expiry") or ""
+    if isinstance(e, dict):
+        e = e.get("seconds") and datetime.datetime.fromtimestamp(int(e["seconds"]), datetime.timezone.utc).isoformat() or ""
+    if n.get("name") == os.environ["NAME"] and e and not str(e).startswith("0001-"):
+        try:
+            if datetime.datetime.fromisoformat(str(e).replace("Z", "+00:00")) < now:
+                print(n["id"])
+        except ValueError:
+            pass' | while read -r old; do
+            hs nodes delete --identifier "$old" --force >/dev/null && echo "removed its old switched-off entry ($old)"
+        done
+    fi
+    ;;
+*)
+    sed -n '2,20p' "$0"; exit 2 ;;
+esac

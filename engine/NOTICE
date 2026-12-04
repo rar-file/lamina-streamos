@@ -38,5 +38,20 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         asking again (OPTIONS and DESCRIBE skipped: 4 round trips less per switch); live bitrate
         on a Lamina Host (LiLaminaSetBitrate: control message 0x5501, when the host advertises
         feature flag 0x40000000).
+  0016  lamina-stream: lid sleep and instant resume. lamina-power says "sleep" / "awake"
+        (/run/lamina/power); the stream stops before the laptop sleeps and, at the wake, the
+        PC's session is resumed (/resume, 1 s tries back to back) instead of starting again;
+        switched off (lost or stolen): no PC is reached while /var/lib/lamina/switched-off exists.
+  0017  lamina-stream: limits from where the laptop is (lm_caps.c): on a metered network (4G or
+        a phone) and with the battery saver on, the bitrate and frame rate are capped and
+        restored when the cap lifts; the line check's ceiling and its one-line result before
+        the first stream on a new network; the approved switched-off screen (its switch-on
+        code); the approved thin labels ("On 4G", "Battery saver on", ...) through the general
+        lm_show_label; the PC's screen and the capture check keep this screen's own rate under a cap.
+  0018  lamina-stream: steps aside (exit 4) while a hotel/cafe Wi-Fi login page is shown
+        (/run/lamina/portal); lamina-start brings it back once the page is closed.
+  0019  libgamestream: the private key is read again when the keys changed (a Lamina switched
+        off and back on gets new ones); lamina-stream starts afresh (exit 5) when switched back
+        on; the switch-on code without Lamina Link's prefix.
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.

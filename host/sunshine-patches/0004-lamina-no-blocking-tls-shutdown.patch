@@ -1,0 +1,19 @@
+--- a/src/nvhttp.h
++++ b/src/nvhttp.h
+@@ -102,9 +102,14 @@
+     }
+ 
+     virtual ~SunshineHTTPS() {
+-      // Gracefully shutdown the TLS connection
++      // Lamina: no TLS shutdown handshake here. Boost.Asio's shutdown() is synchronous: it waits,
++      // with no time limit, for the client's close_notify, on Sunshine's only HTTPS thread. One
++      // client that stayed silent (a Lamina asleep or gone, a relayed connection left half-open)
++      // froze the whole HTTPS server for 2 to 6 minutes, so nobody could connect, pair or resume
++      // (stack: poll <- socket_ops::sync_recv1 <- ssl::detail::io<shutdown_op> <- ~SunshineHTTPS).
++      // Closing the TCP connection is enough: every reply states its length.
+       SimpleWeb::error_code ec;
+-      shutdown(ec);
++      lowest_layer().close(ec);
+     }
+   };
+ 

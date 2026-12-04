@@ -31,11 +31,11 @@ NAME=$(cat "$NAME_FILE")
 # from one "tailscale status" and one python run (before: two and three, every 10 s).
 look() {
     tailscale status --json 2>/dev/null | python3 -c '
-import json, os, sys
+import datetime, json, os, sys
 try:
     s = json.load(sys.stdin)
 except Exception:
-    print("||")
+    print("||||")
     sys.exit()
 want = os.environ.get("LAMINA_LINK_PC", "")            # a fixed PC (several on one Lamina Link)
 pcs = []
@@ -50,11 +50,20 @@ for p in (s.get("Peer") or {}).values():
 pcs.sort(key=lambda t: (t[0].startswith("lamina-host-cloud"), t[0]))   # own PCs first, cloud PCs last
 host = " ".join([pcs[0][1], pcs[0][0], pcs[0][2]]) if pcs else ""
 every = ";".join(ip + " " + name for name, ip, _ in pcs)
-print("|".join([s.get("BackendState", ""), " ".join(s.get("TailscaleIPs") or []), host, every]))' 2>/dev/null
+me = s.get("Self") or {}                                # switched off by its owner: our key expired
+ke, past = me.get("KeyExpiry") or "", False
+if ke and not ke.startswith("0001-"):
+    try:
+        past = datetime.datetime.fromisoformat(ke.replace("Z", "+00:00")) < datetime.datetime.now(datetime.timezone.utc)
+    except ValueError:
+        pass
+health = " ".join(s.get("Health") or []).lower()
+expired = "yes" if me.get("Expired") or past or ("expired" in health and "key" in health) else "no"
+print("|".join([s.get("BackendState", ""), " ".join(s.get("TailscaleIPs") or []), host, every, expired]))' 2>/dev/null
 }
-state=""; me=""; host=""; every=""
+state=""; me=""; host=""; every=""; expired=""
 look_now() {
-    IFS='|' read -r state me host every <<EOF
+    IFS='|' read -r state me host every expired <<EOF
 $(look)
 EOF
 }
@@ -81,6 +90,63 @@ join() {
     tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
         --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s
 }
+# ------------------------------------------------------------------ lost or stolen: switched off
+# The owner switches a Lamina off on Lamina Link (lamina-link-admin off <name>: its node is
+# expired, and so is the key it joined with). From then on Lamina Link lets it reach no PC. The
+# moment this Lamina hears so, it forgets everything that let it in: its Lamina Link keys and the
+# image's join key, its pairing with the PC, saved Wi-Fi passwords. It stays switched off (across
+# restarts too: $OFF) and asks Lamina Link to let it in again; the owner switches it back on with
+# the code it shows (lamina-link-admin on <code>). After that it is like new and pairs again.
+OFF=/var/lib/lamina/switched-off
+CODE=/run/lamina/switch-on-code
+switch_off() {
+    mark "link: this Lamina was switched off by its owner: forgetting its keys"
+    date -u +%FT%TZ > "$OFF.tmp" && mv -f "$OFF.tmp" "$OFF"
+    rm -f "$OUT"
+    : > "$LIST"
+    tailscale logout >/dev/null 2>&1 || true
+    systemctl stop tailscaled 2>/dev/null
+    rm -rf /var/lib/tailscale/* /etc/lamina/link.key /run/lamina/link.key
+    find "${LAMINA_KEYDIR:-/var/lib/lamina/client}" -mindepth 1 -delete 2>/dev/null
+    nmcli -t -f UUID,TYPE connection show 2>/dev/null | awk -F: '$2=="802-11-wireless" {print $1}' |
+        while read -r u; do nmcli connection delete uuid "$u" >/dev/null 2>&1; done
+    systemctl start tailscaled 2>/dev/null
+    for _ in $(seq 30); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
+    mark "link: keys forgotten (Lamina Link, pairing, saved Wi-Fi): switched off"
+}
+switched_off_wait() {   # asks Lamina Link to be let in again, until the owner switches it back on
+    local asked=0 shown="" now url code
+    while [ -e "$OFF" ]; do
+        look_now
+        if [ "$state" = Running ]; then
+            rm -f "$OFF" "$CODE"
+            mark "link: switched back on by its owner"
+            return
+        fi
+        now=$(date +%s)
+        if [ $((now - asked)) -ge 600 ]; then          # a code lasts minutes on Lamina Link: a new one every 10
+            [ "$asked" = 0 ] || tailscale logout >/dev/null 2>&1
+            asked=$now
+            tailscale up --login-server "${LAMINA_LINK_SERVER}" --hostname "$NAME" \
+                --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=5s >/dev/null 2>&1 &
+        fi
+        url=$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("AuthURL") or "")' 2>/dev/null)
+        code=${url##*/register/}
+        [ "$code" = "$url" ] && code=""
+        if [ -n "$code" ] && [ "$code" != "$shown" ] && [[ "$code" =~ ^[A-Za-z0-9_-]{8,80}$ ]]; then
+            printf '%s\n' "$code" > "$CODE.tmp" && chmod 0644 "$CODE.tmp" && mv -f "$CODE.tmp" "$CODE"
+            shown=$code
+            if [ "$(systemd-detect-virt 2>/dev/null || echo none)" != none ]; then
+                mark "link: switched off; code to switch it back on: $code"     # VMs only: the CI test reads it
+            else
+                mark "link: switched off; the code to switch it back on is on screen"
+            fi
+        fi
+        sleep 3
+    done
+}
+[ -e "$OFF" ] && switched_off_wait
+
 look_now
 if [ "$state" != Running ] && [ ! -s "$KEY" ]; then
     mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity
@@ -93,8 +159,18 @@ prev=""
 last_every=""
 tries=0
 next_try=0
+suspect=0
 while true; do
     look_now
+    # switched off by its owner? (checked before any join: the image's key must not let it back in)
+    if [ "$expired" = yes ]; then
+        suspect=$((suspect + 1))
+        if [ "$suspect" -ge 2 ]; then                  # twice in a row, 10 s apart: never on a blip
+            switch_off; switched_off_wait; last=""; prev=""; last_every=""; suspect=0; continue
+        fi
+        sleep 10; continue
+    fi
+    suspect=0
     # not joined yet (no network at boot, e.g. Wi-Fi still to be set up): try again every 30 s
     if [ "$state" != Running ] && [ "$(date +%s)" -ge "$next_try" ]; then
         tries=$((tries + 1))
@@ -108,6 +184,14 @@ while true; do
         look_now
     fi
     ip=${host%% *}
+    # the line check: once per network, before the first stream on it (never during a stream;
+    # lamina-stream waits while /run/lamina/linecheck is there)
+    if [ -n "$ip" ] && [ "${LAMINA_LINECHECK:-on}" != off ] && ! grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session \
+       && /usr/lib/lamina/lamina-linecheck --due; then
+        echo running > /run/lamina/linecheck
+        grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session || timeout 40 /usr/lib/lamina/lamina-linecheck "$ip" || true
+        rm -f /run/lamina/linecheck
+    fi
     if [ -n "$ip" ] && [ "$host" != "$last" ]; then
         printf '%s
 ' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"

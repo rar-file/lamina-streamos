@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: step aside for a Wi-Fi login page (exit 4
+ while /run/lamina/portal is there)
+
+---
+ src/lamina/lm_kiosk.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 70eff24..93693ae 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1450,6 +1450,13 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   for (;;) {
+     char hn[128];
+     if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
++    if (access("/run/lamina/portal", F_OK) == 0) {
++      /* a hotel/cafe Wi-Fi login page is in the way: lamina-portal shows it in its own sandboxed
++       * window, which needs the screen and the keyboard; lamina-start brings us back after */
++      lm_mark("portal: the Wi-Fi login page needs the screen; stepping aside");
++      vt_graphics(false);
++      exit(4);
++    }
+     if (lamina_switched_off()) {                         /* lost or stolen: no PC at all */
+       if (!off_marked) lm_mark("switched off: reaching no PC");
+       off_marked = true;

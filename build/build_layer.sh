@@ -100,7 +100,9 @@ rm -f "$T/share/selftest-1080p60.h264"
 cp -a work/me-root/usr/share/doc/lamina-stream "$T/doc/"
 install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
 install -m 0755 guest/lamina-start guest/lamina-link \
-    guest/lamina-netd guest/lamina-update guest/lamina-extras guest/layer-boot "$T/libexec/"
+    guest/lamina-netd guest/lamina-update guest/lamina-extras guest/layer-boot \
+    guest/lamina-power guest/lamina-linecheck "$T/libexec/"
+python3 -m py_compile "$T/libexec/lamina-power" "$T/libexec/lamina-linecheck" && rm -rf "$T/libexec/__pycache__"
 # the layer's own systemd units (layer-boot links them into /run/systemd/system at every start)
 if [ -d guest/units ] && ls guest/units/* >/dev/null 2>&1; then
     mkdir -p "$T/units"

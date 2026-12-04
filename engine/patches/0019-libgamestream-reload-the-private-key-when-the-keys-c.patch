@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] libgamestream: reload the private key when the keys changed
+ (switched off and on again: pairing failed with the stale key); resume: 1 s
+ tries back to back; the switch-on code without Lamina Link's prefix
+
+---
+ libgamestream/client.c |  8 +++++++-
+ src/lamina/lm_kiosk.c  | 12 +++++++-----
+ src/lamina/lm_text.c   |  1 +
+ 3 files changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/libgamestream/client.c b/libgamestream/client.c
+index 737139c..e72a463 100644
+--- a/libgamestream/client.c
++++ b/libgamestream/client.c
+@@ -179,6 +179,10 @@ static int load_cert(const char* keyDirectory) {
+     return GS_FAILED;
+   }
+ 
++  if (privateKey) { // Lamina: the keys can change under a running kiosk (switched off, then on again)
++    EVP_PKEY_free(privateKey);
++    privateKey = NULL;
++  }
+   PEM_read_PrivateKey(fd, &privateKey, NULL, NULL);
+   fclose(fd);
+ 
+@@ -694,7 +698,9 @@ int gs_pair(PSERVER_DATA server, char* pin) {
+   // If we failed when attempting to pair with a game running, that's likely the issue.
+   // Sunshine supports pairing with an active session, but GFE does not.
+   if (ret != GS_OK && server->currentGame != 0) {
+-    gs_error = "The computer is currently in a game. You must close the game before pairing.";
++    static char why[256];   /* Lamina: keep what really failed (Sunshine pairs during a session) */
++    snprintf(why, sizeof(why), "%s (the PC has an app running)", gs_error ? gs_error : "pairing failed");
++    gs_error = why;
+     ret = GS_WRONG_STATE;
+   }
+ 
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 93693ae..469d965 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1098,11 +1098,11 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+   bool ok = false;
+   int tries = 0;
+   while (lm_now_us() - now < 20000000ull) {
+-    http_set_timeout(2);
++    http_set_timeout(1);              /* short tries, back to back: the network comes back any moment */
+     tries++;
+     if (gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask) == GS_OK) { ok = true; break; }
+     if (tries == 1) lm_mark("power: the PC did not answer yet (%s), retrying", gs_error ? gs_error : "?");
+-    usleep(100000);
++    usleep(30000);
+   }
+   if (!ok) {
+     lm_mark("power: could not resume the PC's session after %d tries", tries);
+@@ -1480,9 +1480,11 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       continue;
+     }
+     if (off_marked) {
+-      lm_mark("switched back on");
+-      off_view = 0;
+-      lamina_ui_kick();
++      /* new keys, a new pairing: start afresh (a re-pairing in the same process failed at its
++       * last, HTTPS step in CI); lamina-start brings us straight back */
++      lm_mark("switched back on: starting afresh");
++      vt_graphics(false);
++      exit(5);
+     }
+     off_marked = false;
+     /* the line check (lamina-link, once per new network, ~12 s) goes before the first stream there */
+diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
+index 8dee7ea..bef1e73 100644
+--- a/src/lamina/lm_text.c
++++ b/src/lamina/lm_text.c
+@@ -440,6 +440,7 @@ void text_switched_off_screen(lm_canvas *c, const char *code) {
+   text_at(c, f_word, word_px, w / 2.0, h * 0.40, 'm', "lamina", C_FG, C_BG);
+   text_at(c, f_text, big, w / 2.0, h * 0.40 + 78 * k, 'm', "This Lamina is switched off", C_FG, C_BG);
+   text_at(c, f_text, small, w / 2.0, h * 0.40 + 116 * k, 'm', "Its owner switched it off. It cannot reach any PC.", C_WGREY, C_BG);
++  if (code && !strncmp(code, "hskey-authreq-", 14)) code += 14;   /* Lamina Link's own prefix: same for every code */
+   if (code && *code) {
+     char g[128] = "";
+     size_t n = strlen(code), o = 0;
