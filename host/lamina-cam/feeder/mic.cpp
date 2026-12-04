@@ -80,7 +80,7 @@ static void render_thread(MicSink *m) {
   if (!dev) {
     logp("mic: no \"CABLE Input\" device (VB-Cable not installed): the Lamina's mic is decoded but not played");
     while (!m->stop) {
-      Sleep(20);
+      Sleep(200);                                       // nothing to play into: wake up rarely
       std::lock_guard<std::mutex> g(m->mu);
       if (m->q.size() > 960 * 6) m->q.erase(m->q.begin(), m->q.end() - 960 * 2);
     }
@@ -195,6 +195,9 @@ bool mic_wanted(MicSink *m) {
 
 void mic_stats(MicSink *m) {
   std::lock_guard<std::mutex> g(m->mu);
+  static unsigned long long logged = ~0ull;
+  if (m->packets == logged) return;                     // nothing new: write nothing
+  logged = m->packets;
   logp("mic: %llu packets, %llu lost (concealed), %llu underruns, %llu samples dropped to catch up; queued %.0f ms",
        (unsigned long long)m->packets, (unsigned long long)m->lost, (unsigned long long)m->underruns,
        (unsigned long long)m->dropped, m->q.size() / 48.0);

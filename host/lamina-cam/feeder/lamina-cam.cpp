@@ -154,7 +154,7 @@ static int run(int port, bool make_camera) {
   me.sin_port = htons((u_short)port);
   inet_pton(AF_INET, "127.0.0.1", &me.sin_addr);
   if (bind(s, (sockaddr *)&me, sizeof(me))) { logp("cannot listen on 127.0.0.1:%d (%d)", port, WSAGetLastError()); return 1; }
-  DWORD tmo = 200;
+  DWORD tmo = 1000;                                       // idle: one wake-up a second
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof(tmo));
   logp("listening on 127.0.0.1:%d for the Lamina's camera", port);
 #ifdef LAMINA_MIC
@@ -165,8 +165,10 @@ static int run(int port, bool make_camera) {
   std::map<uint32_t, Partial> partial;
   uint32_t newest_done = 0;
   bool any_done = false, said_h264 = false, was_in_use = false;
-  uint64_t got = 0, decoded = 0, bad = 0, t_stat = GetTickCount64();
+  uint64_t got = 0, decoded = 0, bad = 0, t_stat = GetTickCount64(), logged_got = 0, logged_bad = 0;
   std::vector<uint8_t> buf(2048);
+  uint64_t t_stat_mic = GetTickCount64();
+  (void)t_stat_mic;
   while (!stopping) {
     sockaddr_in from = {};
     int fl = sizeof(from);
@@ -177,14 +179,20 @@ static int run(int port, bool make_camera) {
       logp(in_use ? "an app opened Lamina Cam: asking the Lamina for its camera" : "Lamina Cam closed: the Lamina's camera can go off");
       was_in_use = in_use;
     }
-    if (now - (int64_t)t_stat > 10000) {
+    // every 10 s, only while frames come (nothing is written to disk while nobody streams)
+    if (now - (int64_t)t_stat > 10000 && (got != logged_got || bad != logged_bad)) {
+      logged_got = got;
+      logged_bad = bad;
       logp("%llu camera frames received, %llu shown, %llu could not be decoded; in use: %s",
            (unsigned long long)got, (unsigned long long)decoded, (unsigned long long)bad, in_use ? "yes" : "no");
-#ifdef LAMINA_MIC
-      if (mic) mic_stats(mic);
-#endif
       t_stat = (uint64_t)now;
     }
+#ifdef LAMINA_MIC
+    if (mic && now - (int64_t)t_stat_mic > 10000) {
+      mic_stats(mic);                                    // logs only when packets came
+      t_stat_mic = (uint64_t)now;
+    }
+#endif
     if (n < 8 || memcmp(buf.data(), "LMC1", 4)) continue;
     uint8_t type = buf[4];
     if (type == 1) {                                     // HELLO -> WANT
