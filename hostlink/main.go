@@ -164,12 +164,36 @@ func serveTCP(ln net.Listener, to string) {
 				return
 			}
 			defer d.Close()
-			done := make(chan struct{}, 2)
-			go func() { io.Copy(d, c); closeWrite(d); done <- struct{}{} }()
-			go func() { io.Copy(c, d); closeWrite(c); done <- struct{}{} }()
-			<-done
+			done := make(chan error, 2)
+			go func() { err := pipe(d, c); closeWrite(d); done <- err }()
+			go func() { err := pipe(c, d); closeWrite(c); done <- err }()
+			if err := <-done; err != nil && !errors.Is(err, io.EOF) {
+				c.Close() // a stuck or idle side: end both, so nobody waits on it for ever
+				d.Close()
+			}
 			<-done
 		}()
+	}
+}
+
+// pipe copies src to dst. A write that cannot finish within 15 s (the Lamina vanished, so nothing
+// drains the connection) or 6 minutes without any data ends the connection. Without this, the
+// Sunshine thread writing a reply to a vanished Lamina blocks for ever: seen overnight 4 Dec, when
+// Sunshine's HTTPS server stopped answering everyone until it was restarted.
+func pipe(dst, src net.Conn) error {
+	buf := make([]byte, 32<<10)
+	for {
+		src.SetReadDeadline(time.Now().Add(6 * time.Minute)) // a pairing request waits up to 5 min for its PIN
+		n, err := src.Read(buf)
+		if n > 0 {
+			dst.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 }
 
