@@ -4,6 +4,7 @@
 #
 #   build_extras.sh OUTDIR NAME "PKG ..." [UNIT ...]
 #     OUTDIR/NAME.raw        squashfs: usr/ of PKG and those of its dependencies the base lacks
+#     OUTDIR/NAME.packages   the Debian packages in it, one per line
 #     OUTDIR/extras.list     + "NAME SHA256 SIZE UNIT..." (UNITs are started when the extra is in use)
 #   Extra files: build/extras/NAME/ is copied in on top (e.g. usr/lib/systemd/system/*.service).
 #   BASE_PACKAGES (optional): the base's package list (one name per line); none of those is put
@@ -26,6 +27,7 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   want=$(apt-get install --simulate --no-install-recommends $PKGS | awk "/^Inst /{print \$2}")
   if [ -n "$HAVE_BASE" ]; then want=$(printf "%s\n" $want | grep -vxF -f /base-packages.txt || true); fi
   echo "packages in $NAME: $want"
+  echo $want | xargs -n1 > "/out/$NAME.packages"     # one per line, for the checks after
   mkdir -p /w/debs /w/root && cd /w/debs
   apt-get -o Acquire::Retries=3 download $want >/dev/null
   for d in *.deb; do dpkg-deb -x "$d" /w/root; done

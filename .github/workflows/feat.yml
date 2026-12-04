@@ -93,8 +93,17 @@ jobs:
               # and every Debian package the browser itself links to (its build lists them): the
               # ones the bases lack go in too (client CI: today's base has no libepoxy0)
               pkgs="$pkgs $(xargs < "$(ls work/wpe-art/runtime-packages.txt | head -1)")"
+              # with its own (minimal) Mesa beside it, Debian's Mesa stays out (libgbm1 alone would
+              # pull mesa-libgallium and libllvm19: 85 MB)
+              if [ -e "build/extras/$name/usr/lib/lamina-portal/lib/libgbm.so.1" ]; then
+                pkgs=$(printf '%s ' $pkgs | tr ' ' '\n' | grep -vxE 'libgbm1|libegl1|libegl-mesa0|libgl1-mesa-dri|mesa-libgallium' | xargs)
+              fi
             fi
             BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            # never Debian's full Mesa in an extra (libllvm19 alone is 124 MB): the browser brings its own
+            if grep -E '^(libllvm[0-9]*|mesa-libgallium)$' "work/extras/$name.packages"; then
+              echo "::error::extra $name carries Debian's Mesa (above): the browser's own minimal Mesa must be in its tree"; exit 1
+            fi
           done
           cat work/extras/extras.list
           ls -la work/extras
