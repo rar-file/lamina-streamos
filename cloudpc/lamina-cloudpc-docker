@@ -5,6 +5,10 @@
 # files + the host driver's own libraries, read-only: no NVIDIA container toolkit, no docker restart.
 #
 #   lamina-cloudpc-docker build                 build the image (lamina-cloudpc:mint22) from $BASE/image
+#   lamina-cloudpc-docker build-fbc             INTERNAL EXPERIMENT ONLY, never shipped or sold:
+#                                               lamina-cloudpc:mint22-fbc-experiment, with a patched COPY
+#                                               of NVIDIA's libnvidia-fbc (the server's file is untouched);
+#                                               run with IMAGE=lamina-cloudpc:mint22-fbc-experiment CAPTURE=nvfbc
 #   lamina-cloudpc-docker create N [NAME]       start cloud PC N as Lamina Link node NAME (default
 #                                               lamina-host-cloud for N=1, else lamina-host-cloud-N);
 #                                               needs $BASE/pcs/N/key (LAMINA_LINK_HOST_KEY=..., used once)
@@ -50,6 +54,8 @@ gpu_args() {
         # modesetting permission); the virtual monitor (xorg-nvidia.conf + its EDID)
         while read -r f; do
             [ "$f" = /lib ] && continue
+            # the internal NvFBC experiment image carries its own (patched) copy of libnvidia-fbc
+            case "$IMAGE:$f" in *fbc-experiment*:*libnvidia-fbc*) continue ;; esac
             [ -e "$f" ] && a+=(-v "$f:$f:ro")
         done < "$BASE/nvidia-files.txt"
         local bus n l
@@ -91,7 +97,7 @@ run_pc() {
         "${g[@]}" "${sc[@]}" \
         --device /dev/uinput --device-cgroup-rule 'c 13:* rmw' -v /dev/input:/dev/input \
         -v "$c-home:/home/mint" -v "$c-id:/var/lib/lamina-id" -v "$BASE/pcs/$n:/run/lamina:ro" \
-        --log-opt max-size=10m --log-opt max-file=2 \
+        -e "LAMINA_CAPTURE=${CAPTURE:-x11}" --log-opt max-size=10m --log-opt max-file=2 \
         "$IMAGE" > /dev/null
     echo "cloud PC $n: $c started"
 }
@@ -101,6 +107,14 @@ build)
     [ -f "$BASE/image/sunshine.deb" ] && [ -f "$BASE/image/lamina-hostlink" ] || die "put sunshine.deb and lamina-hostlink in $BASE/image"
     docker build -t "$IMAGE" "$BASE/image"
     docker image ls "$IMAGE"
+    ;;
+build-fbc)
+    v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
+    d=$BASE/image-fbc
+    [ -f "$d/Dockerfile" ] && [ -f "$d/patch-fbc.sh" ] || die "put Dockerfile and patch-fbc.sh in $d"
+    cp "$LIBDIR/libnvidia-fbc.so.$v" "$d/"          # a copy: the server's own file is never changed
+    docker build -t lamina-cloudpc:mint22-fbc-experiment "$d"
+    rm -f "$d/libnvidia-fbc.so.$v"
     ;;
 create)
     n=${2:?N}; name=${3:-}
@@ -229,5 +243,5 @@ logs)
     esac
     ;;
 *)
-    sed -n '2,30p' "$0"; exit 2 ;;
+    sed -n '2,36p' "$0"; exit 2 ;;
 esac

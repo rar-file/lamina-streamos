@@ -25,7 +25,7 @@ install -d -o "$U" -g "$U" /home/$U/.config
 [ -L /home/$U/.config/sunshine ] || { rm -rf /home/$U/.config/sunshine; ln -s "$ID/sunshine" /home/$U/.config/sunshine; }
 cat > "$ID/sunshine/sunshine.conf" <<EOF
 sunshine_name = Cloud PC
-capture = x11
+capture = ${LAMINA_CAPTURE:-x11}
 encoder = nvenc
 origin_web_ui_allowed = pc
 address_family = ipv4
