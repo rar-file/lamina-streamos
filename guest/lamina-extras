@@ -80,7 +80,16 @@ activate() {   # boot | live
         fi
     fi
     [ "$n" -gt 0 ] || return 0
+    # what the extras bring to the system's own tables: users (sysusers.d), runtime folders
+    # (tmpfiles.d), D-Bus policy, udev rules (e.g. ModemManager's modem tags)
+    systemd-sysusers >/dev/null 2>&1
+    systemd-tmpfiles --create --prefix=/run --prefix=/var/lib >/dev/null 2>&1
+    if [ "$1" = live ]; then
+        dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1
+    fi
     udevadm control --reload 2>/dev/null
+    udevadm trigger --action=change --subsystem-match=tty --subsystem-match=usb --subsystem-match=usbmisc \
+        --subsystem-match=net --subsystem-match=wwan 2>/dev/null
     local u
     for u in $all; do
         systemctl enable --runtime "$u" >/dev/null 2>&1

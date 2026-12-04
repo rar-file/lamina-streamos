@@ -64,6 +64,34 @@ jobs:
           # passt fails under sudo on 24.04 runners (AppArmor); without it libguestfs uses QEMU's own user network
           sudo apt-get remove -y passt || true
 
+      - name: "Extras (guest/extras.conf): base packages for existing Laminas, as signed sysext images the layer lists"
+        if: hashFiles('guest/extras.conf') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V070_RUN: "47323132278"   # the oldest base in the field: nothing it has goes into an extra
+        run: |
+          set -euo pipefail
+          mkdir -p work/extras work/v070base
+          # the delivered v0.7.0 base's package list
+          gh run download "$V070_RUN" -R "${{ github.repository }}" -n usb -D work/v070base
+          xz -d -T0 work/v070base/*.img.xz
+          sudo virt-cat -a work/v070base/*.img /var/lib/dpkg/status \
+            | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
+          wc -l work/extras/base-packages.txt
+          rm -rf work/v070base
+          # each line: NAME | Debian packages | units to start | (optional) a wpe.yml run whose artifact goes in
+          grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
+            name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
+            if [ -n "$wpe" ]; then
+              rm -rf "build/extras/$name/usr/lib/lamina-portal" work/wpe-art && mkdir -p "build/extras/$name" work/wpe-art
+              gh run download "$wpe" -R "${{ github.repository }}" -D work/wpe-art
+              tar -xJf "$(ls work/wpe-art/*/*.tar.xz | head -1)" -C "build/extras/$name"
+            fi
+            BASE_PACKAGES=work/extras/base-packages.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+          done
+          cat work/extras/extras.list
+          ls -la work/extras
+
       - name: Build image (virt-customize) and the Lamina layer package
         env:
           # signs the Lamina layer's manifest (Actions secret; never in the repo or a log)
