@@ -199,7 +199,7 @@ def renew_link():
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             c.settimeout(2)
             c.connect(TS_SOCK)
-            c.sendall(b"POST /localapi/v0/debug?action=lamina-wake HTTP/1.0\r\n"
+            c.sendall(b"POST /localapi/v0/lamina-wake HTTP/1.0\r\n"
                       b"Host: local-tailscaled.sock\r\nContent-Length: 0\r\n\r\n")
             got = b""
             while len(got) < 4096:

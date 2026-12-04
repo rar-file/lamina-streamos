@@ -11,8 +11,8 @@ BSD-3-Clause licence, with the patches in link/patches/ applied (build/build_lin
         sits behind Cloudflare, which passes WebSocket upgrades but drops Tailscale's own
         "Upgrade: tailscale-control-protocol". Without the variable nothing changes.
 
-  0002  wgengine, ipn: a LocalAPI action "lamina-wake" (POST /localapi/v0/debug?action=lamina-wake)
-        that expires each WireGuard session older than 120 s by the wall clock, so the next packet
+  0002  wgengine, ipn: a LocalAPI call "lamina-wake" (POST /localapi/v0/lamina-wake; its own path,
+        as Lamina Link's tailscaled is built without the debug feature) that expires each WireGuard session older than 120 s by the wall clock, so the next packet
         starts a new handshake at once. StreamOS's lamina-power calls it right after a wake: Go's
         monotonic clock stops during a suspend, so the Lamina's WireGuard still thinks its sessions
         are as young as at the sleep, while the PC (awake) has already dropped them at 180 s; the

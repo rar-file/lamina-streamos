@@ -1,19 +1,43 @@
---- a/ipn/localapi/debug.go
-+++ b/ipn/localapi/debug.go
-@@ -194,6 +194,13 @@
- 		err = h.b.DebugRebind()
- 	case "restun":
- 		err = h.b.DebugReSTUN()
-+	case "lamina-wake": // Lamina (link/patches/0002): StreamOS's lamina-power, right after a wake
-+		var renewed, active int
-+		if renewed, active, err = h.b.LaminaWake(); err == nil {
-+			w.Header().Set("Content-Type", "text/plain")
-+			fmt.Fprintf(w, "renewed %d of %d\n", renewed, active)
-+			return
-+		}
- 	case "notify":
- 		var n ipn.Notify
- 		err = json.NewDecoder(r.Body).Decode(&n)
+--- a/ipn/localapi/lamina_wake.go
++++ b/ipn/localapi/lamina_wake.go
+@@ -0,0 +1,37 @@
++// Copyright (c) Tailscale Inc & AUTHORS
++// SPDX-License-Identifier: BSD-3-Clause
++
++// Lamina addition (StreamOS link/patches/0002): renew WireGuard sessions after a suspend.
++
++package localapi
++
++import (
++	"fmt"
++	"net/http"
++)
++
++// Its own LocalAPI path, not a "debug" action: Lamina Link's tailscaled is built without
++// the debug feature (build tags), which turns /localapi/v0/debug off.
++func init() {
++	Register("lamina-wake", (*Handler).serveLaminaWake)
++}
++
++// serveLaminaWake is POST /localapi/v0/lamina-wake, called by StreamOS's lamina-power
++// right after a wake from a suspend (see LocalBackend.LaminaWake for why).
++func (h *Handler) serveLaminaWake(w http.ResponseWriter, r *http.Request) {
++	if !h.PermitWrite {
++		http.Error(w, "lamina-wake access denied", http.StatusForbidden)
++		return
++	}
++	if r.Method != http.MethodPost {
++		http.Error(w, "POST required", http.StatusMethodNotAllowed)
++		return
++	}
++	renewed, active, err := h.b.LaminaWake()
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusInternalServerError)
++		return
++	}
++	w.Header().Set("Content-Type", "text/plain")
++	fmt.Fprintf(w, "renewed %d of %d\n", renewed, active)
++}
 --- a/ipn/ipnlocal/lamina_wake.go
 +++ b/ipn/ipnlocal/lamina_wake.go
 @@ -0,0 +1,30 @@
