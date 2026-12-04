@@ -193,32 +193,43 @@ def ping(tag, n=50):
 
 
 def capture(secs):
-    """the WireGuard packets on the wire towards the Lamina (veth-h egress): sizes and fragments"""
+    """UDP on the Lamina's line (veth-h): towards the Lamina, packet sizes and fragments (the
+    WireGuard packets carrying the stream); both ways, the busiest flows (who talks to whom)"""
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
     s.bind((a.dev, 0))
     s.settimeout(0.5)
-    sizes, frags, n_udp = {}, 0, 0
+    sizes, frags, n_udp, flows = {}, 0, 0, {}
     end = time.monotonic() + secs
     while time.monotonic() < end:
         try:
             data, addr = s.recvfrom(65535)
         except socket.timeout:
             continue
-        if addr[2] != socket.PACKET_OUTGOING or len(data) < 34 or data[12:14] != b"\x08\x00":
+        if len(data) < 34 or data[12:14] != b"\x08\x00":
             continue
         ip = data[14:]
         if ip[9] != 17:
             continue
+        ihl = (ip[0] & 0x0F) * 4
+        src, dst = socket.inet_ntoa(ip[12:16]), socket.inet_ntoa(ip[16:20])
+        ff = struct.unpack("!H", ip[6:8])[0]
+        sp, dp = struct.unpack("!HH", ip[ihl:ihl + 4]) if not (ff & 0x1FFF) and len(ip) >= ihl + 4 else (0, 0)
+        way = "to-lamina" if addr[2] == socket.PACKET_OUTGOING else "from-lamina"
+        k = f"{way} {src}:{sp} -> {dst}:{dp}"
+        flows[k] = flows.get(k, 0) + 1
+        if way != "to-lamina":
+            continue
         n_udp += 1
         total = struct.unpack("!H", ip[2:4])[0]
-        ff = struct.unpack("!H", ip[6:8])[0]
         if ff & 0x2000 or ff & 0x1FFF:
             frags += 1
         sizes[total] = sizes.get(total, 0) + 1
     s.close()
     big = sorted(sizes.items(), key=lambda kv_: -kv_[1])[:5]
+    top = sorted(flows.items(), key=lambda kv_: -kv_[1])[:12]
     return {"udp_packets": n_udp, "fragments": frags, "largest": max(sizes) if sizes else 0,
-            "most_common": [{"ip_bytes": k, "count": c} for k, c in big]}
+            "most_common": [{"ip_bytes": k, "count": c} for k, c in big],
+            "flows": [{"flow": k, "packets": c} for k, c in top]}
 
 
 def stats_between(t_a, t_b):
@@ -399,6 +410,10 @@ with open(P("e2e-link-summary.txt"), "w") as f:
         f.write(f"  {r['size']:5}                    {c.get('ip_ReasmReqds', '?'):>8} {c.get('ip_ReasmFails', '?'):>8}"
                 f"  {r.get('tailscale0_avg_packet_bytes', '?'):>9}    {w.get('largest')}, {w.get('fragments')} of "
                 f"{w.get('udp_packets')}  {s['fps_avg']}  {s['rx_kbps_avg']}  {s['frames_lost']}  {s['loss_pct_max']}\n")
+    for r in result["packets"][:1]:
+        f.write("  UDP flows on the Lamina's line during the first packet phase (10 s):\n")
+        for fl in (r.get("wire") or {}).get("flows", []):
+            f.write(f"    {fl['packets']:6}  {fl['flow']}\n")
     f.write("\nLOSS (1200-byte packets; Sunshine's default FEC 20 %)  loss%avg  fec_recovered  frames_lost  idr  fps\n")
     for r in result["loss"]:
         s = r["stats"]
