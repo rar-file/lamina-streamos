@@ -106,8 +106,14 @@ jobs:
           cp sunshine.exe ../../out/
           cp ../../lamina/host/sunshine-patches/NOTICE ../../out/LAMINA-NOTICE.txt
 
-      - uses: actions/upload-artifact@v4
+      - name: "No secrets in the upload (the repo is public)"
+        id: nosecrets
         if: always()
+        shell: pwsh
+        run: python lamina/build/no_secrets.py out
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
         with:
           name: lamina-host
           path: out/
