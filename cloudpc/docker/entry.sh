@@ -1,0 +1,68 @@
+#!/bin/bash
+# entry.sh (root, PID 1 of a Lamina cloud PC container): the virtual screen, the desktop session,
+# Sunshine, Lamina Host and the helpers. Settings come from /run/lamina/config (mounted, root-only):
+#   PC_NAME        node name on Lamina Link (lamina-host-cloud...)
+#   LINK_SERVER    Lamina Link's address
+#   SUN_USER/SUN_PASS   Sunshine's web UI login (the web UI answers inside the container only)
+#   USER_PASS      the desktop user's password (sudo; unlocking if the screen is locked)
+#   LOCK           on/off: lock the desktop when its Lamina leaves (lid closed / gone 20 s)
+#   RES            the screen, default 1920x1200
+# The Lamina Link key (first start only) is /run/lamina/key: LAMINA_LINK_HOST_KEY=...
+set -u
+log() { echo "[$(date '+%F %T')] $*"; }
+# shellcheck source=/dev/null
+. /run/lamina/config
+RES=${RES:-1920x1200}
+U=mint
+ID=/var/lib/lamina-id
+mkdir -p "$ID/hostlink" "$ID/sunshine" /var/log/lamina
+[ -n "${USER_PASS:-}" ] && echo "$U:$USER_PASS" | chpasswd
+
+# the user's home lives in a volume; Sunshine's identity and pairings in the identity volume
+# (kept when the desktop is reset)
+chown "$U:" /home/$U
+install -d -o "$U" -g "$U" /home/$U/.config
+[ -L /home/$U/.config/sunshine ] || { rm -rf /home/$U/.config/sunshine; ln -s "$ID/sunshine" /home/$U/.config/sunshine; }
+cat > "$ID/sunshine/sunshine.conf" <<EOF
+sunshine_name = Cloud PC
+capture = x11
+encoder = nvenc
+origin_web_ui_allowed = pc
+address_family = ipv4
+min_log_level = info
+EOF
+chown -R "$U:" "$ID/sunshine"
+if [ ! -s "$ID/sunshine/sunshine_state.json" ] && [ -n "${SUN_PASS:-}" ]; then
+    runuser -u "$U" -- env HOME=/home/$U sunshine --creds "${SUN_USER:-lamina}" "$SUN_PASS" >/dev/null 2>&1 || true
+fi
+
+# devices: the GPU's are world-usable already; input devices Sunshine creates go through uinput
+chmod 0666 /dev/uinput 2>/dev/null
+
+# system D-Bus, the screen
+mkdir -p /run/dbus && rm -f /run/dbus/pid && dbus-daemon --system --fork
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+Xvfb :0 -screen 0 "${RES}x24" -nolisten tcp +extension GLX +extension RANDR > /var/log/lamina/xvfb.log 2>&1 &
+for _ in $(seq 50); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.2; done
+install -d -o "$U" -g "$U" -m 0700 /run/user/1000
+
+# the desktop and Sunshine, as the user (session.sh restarts Sunshine if it ends)
+runuser -u "$U" -- env HOME=/home/$U /opt/lamina/session.sh >> /var/log/lamina/session.log 2>&1 &
+
+# the Lamina's keyboard and mouse: Sunshine makes them with uinput; the bridge types them into the
+# virtual screen
+python3 /opt/lamina/input_bridge.py >> /var/log/lamina/input.log 2>&1 &
+
+# Sunshine's HTTPS (47984) must answer: restarted after 15 s without an answer
+python3 /opt/lamina/watchdog.py >> /var/log/lamina/watchdog.log 2>&1 &
+
+# Lamina Host on Lamina Link
+LOCKARGS=(-lock-on-leave=false)
+[ "${LOCK:-off}" = on ] && LOCKARGS=(-lock-on-leave=true -lock-cmd /opt/lamina/lock.sh)
+while true; do
+    lamina-hostlink -dir "$ID/hostlink" -hostname "$PC_NAME" -login-server "$LINK_SERVER" \
+        -authkey-file /run/lamina/key -stats "" -target 127.0.0.1 "${LOCKARGS[@]}" \
+        -log "$ID/hostlink.log" > /var/log/lamina/hostlink.stderr 2>&1
+    log "lamina-hostlink ended ($?), again in 5 s"
+    sleep 5
+done

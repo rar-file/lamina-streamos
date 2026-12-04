@@ -1,0 +1,127 @@
+#!/bin/bash
+# lamina-cloudpc-docker: Lamina cloud PCs as containers on a server with an NVIDIA GPU (NVENC).
+# Each one: Linux Mint 22.3 + Cinnamon on a virtual 1920x1200 screen, Sunshine, Lamina Host on
+# Lamina Link. No published ports (reachable over Lamina Link only). The GPU is given as its device
+# files + the host driver's own libraries, read-only: no NVIDIA container toolkit, no docker restart.
+#
+#   lamina-cloudpc-docker build                 build the image (lamina-cloudpc:mint22) from $BASE/image
+#   lamina-cloudpc-docker create N [NAME]       start cloud PC N as Lamina Link node NAME (default
+#                                               lamina-host-cloud for N=1, else lamina-host-cloud-N);
+#                                               needs $BASE/pcs/N/key (LAMINA_LINK_HOST_KEY=..., used once)
+#   lamina-cloudpc-docker reset N               a clean desktop again (home thrown away); keeps its
+#                                               Lamina Link node, Sunshine identity and pairings
+#   lamina-cloudpc-docker delete N              container, both volumes and its settings
+#   lamina-cloudpc-docker list                  the cloud PCs, state, CPU/RAM now
+#   lamina-cloudpc-docker pin N PIN             accept a Lamina's pairing PIN (Sunshine web API, inside)
+#   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb
+#
+# Limits per cloud PC: MEM (default 2560m), CPUS (default 3). Settings live in $BASE/pcs/N/config
+# (root only): passwords are made here and never printed.
+set -euo pipefail
+BASE=${BASE:-/opt/lamina-cloudpc}
+IMAGE=${IMAGE:-lamina-cloudpc:mint22}
+LINK_SERVER=${LINK_SERVER:-https://lamina-link.rar.md}
+MEM=${MEM:-2560m}
+CPUS=${CPUS:-3}
+LIBDIR=/usr/lib/x86_64-linux-gnu
+NVLIBS="libcuda libnvidia-encode libnvcuvid libnvidia-ml libnvidia-ptxjitcompiler libnvidia-gpucomp"
+
+die() { echo "lamina-cloudpc-docker: $*" >&2; exit 1; }
+cname() { echo "lamina-cloudpc-$1"; }
+rand() { head -c 18 /dev/urandom | base64 | tr -d '/+=' | cut -c1-20; }
+
+gpu_args() {
+    local v a=()
+    v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
+    for d in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia-modeset; do
+        [ -e "$d" ] && a+=(--device "$d")
+    done
+    for l in $NVLIBS; do
+        [ -f "$LIBDIR/$l.so.$v" ] || continue
+        a+=(-v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.$v:ro" -v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.1:ro")
+    done
+    printf '%s\n' "${a[@]}"
+}
+
+run_pc() {
+    local n=$1 c; c=$(cname "$n")
+    local -a g; mapfile -t g < <(gpu_args)
+    docker run -d --name "$c" --hostname "cloudpc-$n" --restart unless-stopped \
+        --memory "$MEM" --memory-swap "$MEM" --cpus "$CPUS" --shm-size 512m \
+        "${g[@]}" \
+        --device /dev/uinput --device-cgroup-rule 'c 13:* rmw' -v /dev/input:/dev/input \
+        -v "$c-home:/home/mint" -v "$c-id:/var/lib/lamina-id" -v "$BASE/pcs/$n:/run/lamina:ro" \
+        --log-opt max-size=10m --log-opt max-file=2 \
+        "$IMAGE" > /dev/null
+    echo "cloud PC $n: $c started"
+}
+
+case "${1:-}" in
+build)
+    [ -f "$BASE/image/sunshine.deb" ] && [ -f "$BASE/image/lamina-hostlink" ] || die "put sunshine.deb and lamina-hostlink in $BASE/image"
+    docker build -t "$IMAGE" "$BASE/image"
+    docker image ls "$IMAGE"
+    ;;
+create)
+    n=${2:?N}; name=${3:-}
+    [ -n "$name" ] || { [ "$n" = 1 ] && name=lamina-host-cloud || name=lamina-host-cloud-$n; }
+    d=$BASE/pcs/$n
+    install -d -m 0700 "$d"
+    [ -f "$d/key" ] || die "no Lamina Link key in $d/key (LAMINA_LINK_HOST_KEY=...)"
+    chmod 0600 "$d/key"
+    if [ ! -f "$d/config" ]; then
+        (umask 077; cat > "$d/config" <<EOF
+PC_NAME=$name
+LINK_SERVER=$LINK_SERVER
+SUN_USER=lamina
+SUN_PASS=$(rand)
+USER_PASS=$(rand)
+LOCK=off
+RES=1920x1200
+EOF
+)
+    fi
+    docker volume create "$(cname "$n")-home" > /dev/null
+    docker volume create "$(cname "$n")-id" > /dev/null
+    run_pc "$n"
+    ;;
+reset)
+    n=${2:?N}; c=$(cname "$n")
+    docker rm -f "$c" > /dev/null 2>&1 || true
+    docker volume rm "$c-home" > /dev/null 2>&1 || true
+    docker volume create "$c-home" > /dev/null
+    run_pc "$n"
+    echo "cloud PC $n: a clean desktop (same Lamina Link node and pairings)"
+    ;;
+delete)
+    n=${2:?N}; c=$(cname "$n")
+    docker rm -f "$c" > /dev/null 2>&1 || true
+    docker volume rm "$c-home" "$c-id" > /dev/null 2>&1 || true
+    rm -rf "${BASE:?}/pcs/$n"
+    echo "cloud PC $n deleted (remove its node from Lamina Link too)"
+    ;;
+list)
+    docker ps -a --filter name=lamina-cloudpc- --format '{{.Names}}\t{{.Status}}'
+    docker stats --no-stream --format '{{.Name}}\tCPU {{.CPUPerc}}\tRAM {{.MemUsage}}' $(docker ps -q --filter name=lamina-cloudpc-) 2>/dev/null || true
+    ;;
+pin)
+    n=${2:?N}; pin=${3:?PIN}; c=$(cname "$n")
+    # the login goes in on stdin (never on a command line)
+    # shellcheck source=/dev/null
+    . "$BASE/pcs/$n/config"
+    printf 'user = "%s:%s"\n' "$SUN_USER" "$SUN_PASS" | docker exec -i "$c" curl -sk -K - \
+        -X POST -H 'Content-Type: application/json' -d "{\"pin\":\"$pin\",\"name\":\"Lamina\"}" \
+        https://127.0.0.1:47990/api/pin
+    echo
+    ;;
+logs)
+    n=${2:?N}; w=${3:-session}; c=$(cname "$n")
+    case "$w" in
+        sunshine) docker exec "$c" tail -n 80 /tmp/sunshine.log ;;
+        hostlink) docker exec "$c" tail -n 60 /var/lib/lamina-id/hostlink.log ;;
+        *) docker exec "$c" tail -n 60 "/var/log/lamina/$w.log" ;;
+    esac
+    ;;
+*)
+    sed -n '2,23p' "$0"; exit 2 ;;
+esac

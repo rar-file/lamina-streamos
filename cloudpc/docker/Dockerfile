@@ -1,0 +1,29 @@
+# A Lamina cloud PC as a container: Linux Mint 22.3 with Cinnamon on a virtual 1920x1200 screen,
+# Sunshine (NVENC on the server's GPU, which the container gets as device files + the host's own
+# driver libraries, mounted read-only by lamina-cloudpc-docker), PulseAudio, and Lamina Host
+# (lamina-hostlink) on Lamina Link. No published ports: it is reachable over Lamina Link only.
+FROM linuxmintd/mint22.3-amd64
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=en_GB.UTF-8
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      cinnamon cinnamon-session cinnamon-settings-daemon cinnamon-screensaver cinnamon-control-center \
+      nemo gnome-terminal xed mint-themes mint-y-icons mint-x-icons adwaita-icon-theme \
+      fonts-dejavu-core fonts-ubuntu fonts-noto-color-emoji \
+      xvfb x11-xserver-utils xauth dbus-x11 dbus-user-session at-spi2-core \
+      pulseaudio pulseaudio-utils libgl1-mesa-dri mesa-utils \
+      python3 python3-evdev python3-xlib ca-certificates curl locales tzdata sudo firefox \
+ && sed -i 's/^# *en_GB.UTF-8/en_GB.UTF-8/' /etc/locale.gen && locale-gen \
+ && rm -rf /var/lib/apt/lists/*
+
+# Sunshine 2026.914 (LizardByte's Ubuntu 24.04 build; Mint 22 is Ubuntu 24.04 underneath)
+COPY sunshine.deb /tmp/sunshine.deb
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/sunshine.deb \
+ && rm -rf /var/lib/apt/lists/* /tmp/sunshine.deb
+
+RUN id mint >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash -G sudo mint
+COPY lamina-hostlink /usr/local/bin/lamina-hostlink
+COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py /opt/lamina/
+RUN chmod 0755 /usr/local/bin/lamina-hostlink /opt/lamina/*.sh /opt/lamina/*.py
+
+ENTRYPOINT ["/opt/lamina/entry.sh"]
