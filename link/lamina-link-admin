@@ -10,7 +10,8 @@
 #                                       is online, else the next time it is) it forgets its keys,
 #                                       its pairing with the PC and saved Wi-Fi passwords, and
 #                                       shows "switched off" with a code.
-#   lamina-link-admin on CODE           switch it back on with the code on its screen. It joins as
+#   lamina-link-admin on CODE           switch it back on with the code on its screen (spaces are
+#                                       fine). It joins as
 #                                       new and pairs with the PC again (copy the pattern). Its old
 #                                       switched-off entry is removed.
 #
@@ -89,7 +90,9 @@ off)
     echo "When it hears so it forgets its keys and shows a code; 'lamina-link-admin on CODE' switches it back on."
     ;;
 on)
-    code=${2:-}
+    shift
+    code=$(printf '%s' "$*" | tr -d ' ')               # as read off the screen: groups of 4, no prefix
+    [[ "$code" == hskey-* ]] || code="hskey-authreq-$code"
     [[ "$code" =~ ^[A-Za-z0-9_-]{8,80}$ ]] || { echo "usage: $0 on CODE (the code on the Lamina's screen)" >&2; exit 2; }
     user=${USER_NAME:-$(nodes | py '
 import json, sys

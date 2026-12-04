@@ -3,12 +3,13 @@ From: Lamina build <112033646+rar-file@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 00:00:00 +0000
 Subject: [PATCH] libgamestream: reload the private key when the keys changed
  (switched off and on again: pairing failed with the stale key); resume: 1 s
- tries back to back
+ tries back to back; the switch-on code without Lamina Link's prefix
 
 ---
  libgamestream/client.c | 4 ++++
  src/lamina/lm_kiosk.c  | 4 ++--
- 2 files changed, 6 insertions(+), 2 deletions(-)
+ src/lamina/lm_text.c   | 1 +
+ 3 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/libgamestream/client.c b/libgamestream/client.c
 index 06e701a..de1a8b7 100644
@@ -43,3 +44,15 @@ index 5ce322d..a246f66 100644
    }
    if (!ok) {
      lm_mark("power: could not resume the PC's session after %d tries", tries);
+diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
+index 747f3dd..8bc5d55 100644
+--- a/src/lamina/lm_text.c
++++ b/src/lamina/lm_text.c
+@@ -448,6 +448,7 @@ void text_switched_off_screen(lm_canvas *c, const char *code) {
+   text_at(c, f_word, word_px, w / 2.0, h * 0.40, 'm', "lamina", C_FG, C_BG);
+   text_at(c, f_text, big, w / 2.0, h * 0.40 + 78 * k, 'm', "This Lamina is switched off", C_FG, C_BG);
+   text_at(c, f_text, small, w / 2.0, h * 0.40 + 116 * k, 'm', "Its owner switched it off. It cannot reach any PC.", C_WGREY, C_BG);
++  if (code && !strncmp(code, "hskey-authreq-", 14)) code += 14;   /* Lamina Link's own prefix: same for every code */
+   if (code && *code) {
+     char g[128] = "";
+     size_t n = strlen(code), o = 0;
