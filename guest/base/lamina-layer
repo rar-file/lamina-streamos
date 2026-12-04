@@ -59,7 +59,11 @@ if [ "${1:-}" = --check ]; then
     echo "bad: $why"; exit 1
 fi
 
-mkdir -p "$U" /run/lamina
+mkdir -p "$U"
+# /run/lamina: ui/ is where lamina-stream says "first screen drawn" (for lamina-guard), update/
+# where the updater says it is alive (also in tmpfiles.d; made here too, before anything of ours runs)
+install -d -m 0755 /run/lamina /run/lamina/update
+install -d -o root -g lamina -m 0775 /run/lamina/ui
 mark() {   # the journal; and the QEMU test port, which udev may not have made yet this early
     logger -t lamina-layer -- "$*"   # (then lamina-guard passes the line on later)
     local line

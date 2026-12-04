@@ -8,7 +8,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  CMakeLists.txt           |  17 +
  src/lamina/lamina.h      | 163 +++++++
  src/lamina/lm_display.c  | 470 +++++++++++++++++++
- src/lamina/lm_kiosk.c    | 978 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 981 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 +++++++++
  src/lamina/lm_pair.c     | 241 ++++++++++
  src/lamina/lm_selftest.c | 120 +++++
@@ -18,7 +18,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_video.c    | 425 +++++++++++++++++
  src/lamina/lm_wifi.c     | 600 ++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4258 insertions(+)
+ 13 files changed, 4261 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -706,10 +706,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..8791f6e
+index 0000000..d0e7858
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,978 @@
+@@ -0,0 +1,981 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -835,12 +835,15 @@ index 0000000..8791f6e
 +/* The boot guard (lamina-guard) keeps a new update only once our first screen is on the display;
 + * without this file it goes back to the previous version by itself. */
 +static void health_ok(void) {
-+  FILE *f = fopen(lm_env("LAMINA_HEALTH_FILE", "/run/lamina/ui/healthy"), "w");
++  const char *path = lm_env("LAMINA_HEALTH_FILE", "/run/lamina/ui/healthy");
++  FILE *f = fopen(path, "w");
 +  if (f) {
 +    fprintf(f, "first screen drawn\n");
 +    fclose(f);
++    lm_mark("health: first screen drawn");
++  } else {
++    lm_mark("health: first screen drawn (could not write %s: %s)", path, strerror(errno));
 +  }
-+  lm_mark("health: first screen drawn%s", f ? "" : " (no health file)");
 +}
 +
 +/* Draws our status screen (and the lag meter when it is on) whenever something changes.

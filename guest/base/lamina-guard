@@ -71,6 +71,7 @@ if [ -e /run/lamina/ui/healthy ]; then
     why="its updater never started"
     [ -e /run/lamina/update/alive ] && why="the kiosk kept restarting"
 fi
+logger -t lamina-guard -- "state of /run/lamina: $(ls -la /run/lamina /run/lamina/ui /run/lamina/update 2>&1 | tr '\n' ' ')"
 mark "layer: v$TRY failed its first start ($why in $LIMIT s); restarting on v$GOOD"
 exec 9>"$U/lock"; flock -w 30 9
 put "$GOOD" "$TRY" 9
