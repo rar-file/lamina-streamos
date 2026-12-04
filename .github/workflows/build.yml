@@ -204,7 +204,7 @@ jobs:
               print("ok", st)
           PYORDER
 
-      - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off"
+      - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off; LAMINA_HOST only when no PC is on Lamina Link; one identity throughout"
         run: |
           pkill -f build/fakehost.py || true
           mkdir -p out/test work/sw
@@ -230,7 +230,9 @@ jobs:
           for n in lamina-host-ci-a lamina-host-cloud-ci; do
             kill -0 "$(cat "work/sw/$n.pid")" || { echo "$n exited:"; cat "out/test/switch-$n.log"; exit 1; }
           done
-          (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_LINK_KEY=%s\n' \
+          # LAMINA_HOST is fake PC A itself, reachable directly (as the owner's PC is through another
+          # Tailscale): it must never be used while a PC is on Lamina Link
+          (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_LINK_KEY=%s\n' \
             "$(bash build/ci_headscale.sh key)" > work/override-switch.conf)
           # one disk for the three starts (what the Lamina remembers must survive a restart)
           qemu-img create -q -f qcow2 -b "$PWD/work/lamina.qcow2" -F qcow2 work/switch.qcow2
@@ -258,8 +260,30 @@ jobs:
             --override work/override-switch.conf --tag s3 --switch-test one \
             --expect "pc: 1 online: lamina-host-ci-a; using lamina-host-ci-a (first online)" \
             --expect "connect: CI PC A at" --expect "no other PC online (1), staying"
+          # 4. no PC on Lamina Link at all: after 30 s, LAMINA_HOST as the last resort
+          kill "$(cat work/sw/lamina-host-ci-a.pid)"
+          for i in $(seq 90); do
+            bash build/ci_headscale.sh hs nodes list -o json > work/sw/nodes.json 2>/dev/null || true
+            python3 -c 'import json,sys; n=[x for x in json.load(open("work/sw/nodes.json")) if "lamina-host-ci-a" in (x.get("name",""), x.get("given_name",""))]; sys.exit(0 if n and not n[0].get("online") else 1)' && break
+            sleep 1
+          done
+          echo "PC A is offline on Lamina Link after $i s"
+          python3 build/vmtest.py work/switch.qcow2 out/test --persist --seconds 90 --res "$LAMINA_RES" \
+            --override work/override-switch.conf --tag s4 \
+            --expect "connect: no PC on Lamina Link for 30 s: trying LAMINA_HOST too" --expect "connect: CI PC A at 10.0.2.2 via LAMINA_HOST"
           cat out/test/s1-switch.txt out/test/s3-switch.txt
-          grep -h "pc: \|label shown: \|connect: " out/test/s1-markers.log out/test/s2-markers.log out/test/s3-markers.log | cut -c1-160
+          grep -h "pc: \|label shown: \|connect: \|identity" out/test/s1-markers.log out/test/s2-markers.log out/test/s3-markers.log out/test/s4-markers.log | cut -c1-160
+          python3 - <<'PYSW'
+          import re
+          ids = [set(re.findall(r"pair: this Lamina's identity ([0-9a-f]{12})", open(f"out/test/{t}-markers.log", errors="replace").read()))
+                 for t in ("s1", "s2", "s3", "s4")]
+          print("identity at each start:", [sorted(i) for i in ids])
+          assert all(len(i) == 1 for i in ids) and len(set.union(*ids)) == 1, "the Lamina's identity changed"
+          for t in ("s1", "s2", "s3"):
+              assert "via LAMINA_HOST" not in open(f"out/test/{t}-markers.log", errors="replace").read(), \
+                  f"{t}: connected outside Lamina Link while a PC was on it"
+          print("one identity over 4 starts and every switch; LAMINA_HOST never used while a PC was on Lamina Link")
+          PYSW
 
       - name: Stop the throwaway Lamina Link and the fake PCs
         if: always()
