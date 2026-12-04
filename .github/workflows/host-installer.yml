@@ -283,7 +283,7 @@ jobs:
               "$(Get-Date -Format o) the virtual display now has no hardware cursor"
             }
             Wait-Count 'CLIENT CONNECTED' 1 6
-            "$(Get-Date -Format o) pointer test, $phase: the Lamina streams"
+            "$(Get-Date -Format o) pointer test, $($phase): the Lamina streams"
             foreach ($k in 1..4) { Start-Sleep 3; schtasks /run /tn LaminaCiPark | Out-Null }
             Wait-Count 'CLIENT DISCONNECTED' 1 4
             Select-String -Path $log -Pattern 'Minimum FPS target' | Select-Object -Last 1 | ForEach-Object Line
