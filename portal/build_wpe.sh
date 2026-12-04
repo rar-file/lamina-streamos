@@ -1,14 +1,14 @@
 #!/bin/bash
 # build_wpe.sh: the hotel/cafe login page's browser: our own minimal WPE WebKit + lamina-portal-wpe,
 # built in a debian:trixie container for this machine's architecture (amd64 or arm64), installed
-# under /opt/lamina-portal. Only what a login page needs: HTML, CSS, JavaScript, forms, cookies,
+# under /usr/lib/lamina-portal. Only what a login page needs: HTML, CSS, JavaScript, forms, cookies,
 # TLS. Left out: video/audio (GStreamer), WebRTC, WebGL/WebXR, speech synthesis (flite), AVIF,
 # JPEG XL, colour management, WOFF2, XSLT, PDF.js, spell checking, accessibility (ATK), gamepads,
 # WebDriver, the remote inspector, the GPU process, the Wayland/headless/legacy (libwpe) platforms,
 # docs, introspection. (JavaScriptCore is left as WebKit builds it: turning off its top JIT tier or
 # WebAssembly does not compile in 2.54.)
 #
-# Output: work/wpe/lamina-portal-wpe-<arch>.tar.xz (the /opt/lamina-portal tree), work/wpe/size.txt
+# Output: work/wpe/lamina-portal-wpe-<arch>.tar.xz (the /usr/lib/lamina-portal tree), work/wpe/size.txt
 #         (its size, and the Debian packages it needs that the base does not have, with their size)
 # Pinned: WPE WebKit $WPE_VER (SHA-256 below). A security release = new version + hash here, then
 # run the "wpe" workflow (docs/portal-browser.md).
@@ -22,7 +22,7 @@ echo "$WPE_SHA256  dl/wpewebkit-$WPE_VER.tar.xz" | sha256sum -c -
 # Our own slim ICU (Debian's libicu76 is 37.5 MB, mostly data for every language): ICU 76.1 with
 # portal/icu-filter.json (English locales; no CJK/Thai dictionaries, legacy converters, names,
 # transliteration...), and libxml2 + HarfBuzz built against it (Debian's both pull in libicu76).
-# All three live in /opt/lamina-portal/lib beside WebKit.
+# All three live in /usr/lib/lamina-portal/lib beside WebKit.
 get() { [ -f "dl/$2" ] || curl -fsSL --retry 3 -o "dl/$2" "$1"; echo "$3  dl/$2" | sha256sum -c -; }
 get https://github.com/unicode-org/icu/releases/download/release-76-1/icu4c-76_1-src.tgz icu4c-76_1-src.tgz dfacb46bfe4747410472ce3e1144bf28a102feeaa4e3875bac9b4c6cf30f4f3e
 get https://github.com/unicode-org/icu/releases/download/release-76-1/icu4c-76_1-data.zip icu4c-76_1-data.zip 133ae58a67d68b46f7296822904cd3c30126a0b4b2f65f0f905e7f47c0ef9e47
@@ -38,7 +38,7 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
     libdrm-dev libegl-dev libgles-dev libinput-dev libudev-dev libxkbcommon-dev libseccomp-dev libgcrypt20-dev \
     libtasn1-6-dev libatomic1 bubblewrap xdg-dbus-proxy >/dev/null
   export CCACHE_DIR=/ccache CCACHE_MAXSIZE=4G
-  P=/opt/lamina-portal
+  P=/usr/lib/lamina-portal
   export PKG_CONFIG_PATH=$P/lib/pkgconfig LDFLAGS="-Wl,-rpath,$P/lib"
   # slim ICU: the full data sources, then only what icu-filter.json keeps
   mkdir -p /src/icu && tar -C /src/icu -xzf dl/icu4c-76_1-src.tgz
@@ -57,8 +57,8 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
   pkg-config --modversion icu-uc libxml-2.0 harfbuzz harfbuzz-icu
   mkdir -p /src && tar -C /src -xJf dl/wpewebkit-$WPE_VER.tar.xz
   cd /src/wpewebkit-$WPE_VER
-  cmake -S . -B build -GNinja -DPORT=WPE -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX=/opt/lamina-portal \
-    -DCMAKE_INSTALL_RPATH=/opt/lamina-portal/lib -DCMAKE_PREFIX_PATH=/opt/lamina-portal -DICU_ROOT=/opt/lamina-portal \
+  cmake -S . -B build -GNinja -DPORT=WPE -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX=/usr/lib/lamina-portal \
+    -DCMAKE_INSTALL_RPATH=/usr/lib/lamina-portal/lib -DCMAKE_PREFIX_PATH=/usr/lib/lamina-portal -DICU_ROOT=/usr/lib/lamina-portal \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,-O1" -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections" \
@@ -76,28 +76,28 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
   DESTDIR=/out cmake --install build --strip
   # our ICU, libxml2 and HarfBuzz go beside WebKit (libraries only)
   for l in libicuuc libicui18n libicudata libxml2 libharfbuzz libharfbuzz-icu; do
-    cp -a $P/lib/$l.so* /out/opt/lamina-portal/lib/
+    cp -a $P/lib/$l.so* /out/usr/lib/lamina-portal/lib/
   done
-  strip --strip-unneeded /out/opt/lamina-portal/lib/libicu*.so.* /out/opt/lamina-portal/lib/libxml2.so.* /out/opt/lamina-portal/lib/libharfbuzz*.so.* 2>/dev/null || true
+  strip --strip-unneeded /out/usr/lib/lamina-portal/lib/libicu*.so.* /out/usr/lib/lamina-portal/lib/libxml2.so.* /out/usr/lib/lamina-portal/lib/libharfbuzz*.so.* 2>/dev/null || true
   # the launcher, against what was just installed under /out: copies of its .pc files pointed at
-  # /out/opt/lamina-portal (a pkg-config sysroot would move the system ones, glib, too); then the
+  # /out/usr/lib/lamina-portal (a pkg-config sysroot would move the system ones, glib, too); then the
   # headers and .pc files go
   mkdir -p /tmp/pc
-  for f in /out/opt/lamina-portal/lib/pkgconfig/*.pc; do
-    sed "s|/opt/lamina-portal|/out/opt/lamina-portal|g" "$f" > "/tmp/pc/$(basename "$f")"
+  for f in /out/usr/lib/lamina-portal/lib/pkgconfig/*.pc; do
+    sed "s|/usr/lib/lamina-portal|/out/usr/lib/lamina-portal|g" "$f" > "/tmp/pc/$(basename "$f")"
   done
-  export PKG_CONFIG_PATH=/tmp/pc:/opt/lamina-portal/lib/pkgconfig
+  export PKG_CONFIG_PATH=/tmp/pc:/usr/lib/lamina-portal/lib/pkgconfig
   pkg-config --list-all | grep -i wpe
-  mkdir -p /out/opt/lamina-portal/bin
-  gcc -Os -o /out/opt/lamina-portal/bin/lamina-portal-wpe /repo/portal/lamina-portal-wpe.c \
-    $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-drm-2.0) -Wl,-rpath,/opt/lamina-portal/lib
-  strip /out/opt/lamina-portal/bin/lamina-portal-wpe
-  rm -rf /out/opt/lamina-portal/include /out/opt/lamina-portal/lib/pkgconfig /out/opt/lamina-portal/share/doc
+  mkdir -p /out/usr/lib/lamina-portal/bin
+  gcc -Os -o /out/usr/lib/lamina-portal/bin/lamina-portal-wpe /repo/portal/lamina-portal-wpe.c \
+    $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-drm-2.0) -Wl,-rpath,/usr/lib/lamina-portal/lib
+  strip /out/usr/lib/lamina-portal/bin/lamina-portal-wpe
+  rm -rf /out/usr/lib/lamina-portal/include /out/usr/lib/lamina-portal/lib/pkgconfig /out/usr/lib/lamina-portal/share/doc
   # the size, honestly: the tree + the Debian packages it needs that the base image does not have
-  cd /out/opt/lamina-portal
+  cd /out/usr/lib/lamina-portal
   du -sh . ; du -ah . | sort -h | tail -15
   for f in $(find . -type f -perm -u+x) $(find . -name "*.so*" -type f); do ldd "$f" 2>/dev/null; done \
-    | awk "/=> \//{print \$3}" | sort -u | grep -v /opt/lamina-portal | xargs -r readlink -f | xargs -r dpkg -S 2>/dev/null \
+    | awk "/=> \//{print \$3}" | sort -u | grep -v /usr/lib/lamina-portal | xargs -r readlink -f | xargs -r dpkg -S 2>/dev/null \
     | cut -d: -f1 | sort -u > /repo/work/wpe/runtime-packages.txt
   # programs WebKit runs (not linked, so ldd misses them): its sandbox; without bwrap the browser
   # stops at once (feat CI run 18)
@@ -106,7 +106,7 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
   { echo "tree: $(du -sk . | cut -f1) KB"; echo "runtime packages:"; for p in $(cat /repo/work/wpe/runtime-packages.txt); do
       echo "  $p $(dpkg-query -W -f "\${Installed-Size}" "$p") KB"; done; } > /repo/work/wpe/size.txt
   cat /repo/work/wpe/size.txt
-  tar -C /out -cJf /repo/work/wpe/lamina-portal-wpe-$(dpkg --print-architecture).tar.xz opt/lamina-portal
+  tar -C /out -cJf /repo/work/wpe/lamina-portal-wpe-$(dpkg --print-architecture).tar.xz usr/lib/lamina-portal
   chmod -R a+rwX /repo/work/wpe /ccache
 '
 ls -la work/wpe

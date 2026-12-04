@@ -32,9 +32,10 @@ away from Lamina Link and the PC). The browser it uses is ours: a **minimal WPE 
 - **Its own slim ICU** (ICU 76.1, `portal/icu-filter.json`: English locales, no CJK/Thai dictionaries,
   legacy converters, character names or transliteration), with libxml2 and HarfBuzz built against
   it. Debian's libicu76 alone is 37.5 MB, and Debian's libxml2 and HarfBuzz would pull it in. All
-  three sit in `/opt/lamina-portal/lib`. Their versions and SHA-256 are pinned in
+  three sit in `/usr/lib/lamina-portal/lib`. Their versions and SHA-256 are pinned in
   `portal/build_wpe.sh`.
-- **Installed as** `/opt/lamina-portal`: `lib/`, `libexec/`, and `bin/lamina-portal-wpe`, which
+- **Installed as** `/usr/lib/lamina-portal` (it comes as the `lamina-web` extra, a systemd-sysext
+  image on `/usr`): `lib/`, `libexec/`, and `bin/lamina-portal-wpe`, which
   `lamina-portal-kiosk.service` starts.
 
 ## A WebKit security release: rebuild
