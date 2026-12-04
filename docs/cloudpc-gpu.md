@@ -15,6 +15,29 @@ so only the PC's own time, the frame rate and stability are meaningful here, not
   container toolkit.
 - Sunshine captures the screen with X11 and encodes with NVENC.
 
+## What the internal cloud PC runs now (owner decision, 4 Dec 2026)
+
+> **The NvFBC variant, by the owner's decision on 4 Dec 2026, for internal use on `ai` only.**
+> It is **not** for any sold or commercial service. The commercial path is data-centre GPUs (with
+> NVIDIA's licences) or AMD/Intel (open drivers, KMS capture, no datacenter clause).
+
+**Guardrails:**
+- The patched library is a copy inside the `lamina-cloudpc:mint22-fbc-experiment` image only. The
+  server's driver files stay untouched (`dpkg -V libnvidia-fbc1-595` clean).
+- **One command back to the legal image:** `lamina-cloudpc-docker variant 1 legal`. Its counterpart
+  is `variant 1 fbc`. The choice is kept in `/opt/lamina-cloudpc/pcs/1/variant`.
+- **Automatic fallback when the driver changes:**
+  - **The tool:** at every start it compares the server's driver with the version the patched copy
+    was made from (`image-fbc/driver-version`). If they differ, it runs the legal image instead
+    and writes `/opt/lamina-cloudpc/FBC-FALLBACK.txt`.
+  - **The container (e.g. after a reboot):** it compares the kernel driver with its patched copy.
+    If they differ, it captures with X11 instead and notes it in
+    `/var/lib/lamina-id/fbc-fallback.log`.
+  - To use NvFBC again after a driver update: `build-fbc`, then `variant 1 fbc`. This needs a
+    published patch-fbc.sh that supports the new driver version.
+- **Unchanged:** the screen-size hook (`/v1/mode` and the do/undo commands), the HTTPS watchdog,
+  lock on leave (off for this cloud PC) and the robot's pairing all work the same with NvFBC.
+
 ## The NvFBC experiment: INTERNAL ONLY
 
 > **Not for any commercial or sold service, and never shipped.** On a GeForce card, NvFBC needs
