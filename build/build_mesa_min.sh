@@ -47,7 +47,7 @@ docker run --rm "${DRI[@]}" -e PREFIX="$PREFIX" -v "$OUT:/out" -v "$PWD/build:/b
   cat /out/smoke.txt
   # EGL on GBM on each DRM device here: the way WPE draws on a Lamina (display-only devices such as
   # bochs, vkms or hyperv_drm must fall back to software rendering)
-  gcc -O2 -o /tmp/gbmtest /b/mesa_min_gbm_test.c -I"$P/include" -L"$P/lib" -lEGL -lGLESv2 -lgbm
+  gcc -O2 -o /tmp/gbmtest /b/mesa_min_gbm_test.c -I"$P/include" -L"$P/lib" -lEGL -lGLESv2 -lgbm -Wl,-rpath-link,"$P/lib"
   : > /out/gbm.txt
   for card in /dev/dri/card*; do
     [ -e "$card" ] || { echo "no DRM device in this container" >> /out/gbm.txt; break; }
