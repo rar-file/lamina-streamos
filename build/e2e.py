@@ -144,17 +144,19 @@ for ph in phases:
                  "buffer_ms_max": mx("buffer"), "jitter_p95_avg": round(avg("jitter_p95"), 1), "fps_avg": round(avg("fps"), 1),
                  "late": tot("late"), "gaps": tot("gaps"), "loss_pct_max": mx("loss_pct"), "fec_recovered": tot("fec_recovered"),
                  "frames_lost": tot("frames_lost"), "withheld_corrupt": tot("withheld"), "idr_requests": tot("idr_requests"),
-                 "decode_errors": tot("decode_errors"), "total_est_avg": round(avg("total_est"), 1)})
+                 "decode_errors": tot("decode_errors"), "total_est_avg": round(avg("total_est"), 1),
+                 "rx_kbps_avg": round(avg("rx_kbps"), 0), "udp_drops": tot("udp_drops"),
+                 "render_ms_avg": round(avg("render"), 1)})
 result = {"phases": rows, "bitrate_steps": [{"host_s": round(t, 1), "text": s} for t, s in steps],
           "stream_reached": bool(phases)}
 json.dump(result, open(P("e2e-result.json"), "w"), indent=1)
 with open(P("e2e-summary.txt"), "w") as f:
-    f.write("phase   what                           s  win  bitrate (kbps, per 5 s)          rtt avg/max/base  buffer avg/max  jit95  late gaps  loss%max fec lost withheld idr\n")
+    f.write("phase   what                           s  win  bitrate (kbps, per 5 s)          rtt avg/max/base  buffer avg/max  jit95  late gaps  loss%max fec lost withheld idr  rx_kbps udp_drops render\n")
     for r in rows:
         f.write(f"{r['phase']:7} {r['what'][:30]:30} {r['seconds']:3} {r['windows']:3}  {str(r['bitrate_kbps'])[:32]:32} "
                 f"{r['rtt_ms_avg']:5}/{r['rtt_ms_max']}/{r['rtt_base_ms']}  {r['buffer_ms_avg']}/{r['buffer_ms_max']}  "
                 f"{r['jitter_p95_avg']}  {r['late']:.0f} {r['gaps']:.0f}  {r['loss_pct_max']} {r['fec_recovered']:.0f} "
-                f"{r['frames_lost']:.0f} {r['withheld_corrupt']:.0f} {r['idr_requests']:.0f}\n")
+                f"{r['frames_lost']:.0f} {r['withheld_corrupt']:.0f} {r['idr_requests']:.0f}  {r['rx_kbps_avg']} {r['udp_drops']:.0f} {r['render_ms_avg']}\n")
     f.write("\nbitrate steps:\n" + "".join(f"  host+{s['host_s']}s {s['text']}\n" for s in result["bitrate_steps"]))
 print(open(P("e2e-summary.txt")).read(), flush=True)
 sys.exit(0 if phases else 1)
