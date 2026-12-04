@@ -338,16 +338,16 @@ image build.
   - idle on battery for `LAMINA_DIM_AFTER` (60 s), the screen dims to `LAMINA_DIM_LEVEL` (30 %),
     and a key brings it back;
   - labels "Battery saver on" and "Battery 10%. Plug in soon." / "... 5% ...".
-- **Hotel/cafe Wi-Fi login page** (`guest/lamina-portal`, `guest/lamina-portal-browser`, patch
-  0009). A plain-HTTP probe (`LAMINA_PORTAL_PROBE`, default Debian's
-  `http://network-test.debian.org/nm`) finds a login page in the way. It then opens by itself in
-  the approved frame: GTK 4 + WebKit under cage, as the user `lamina-portal` in its own session
-  on tty2. While it is open:
+- **Hotel/cafe Wi-Fi login page** (`guest/lamina-portal`, `portal/`, patch 0009). A plain-HTTP
+  probe (`LAMINA_PORTAL_PROBE`, default Debian's `http://network-test.debian.org/nm`) finds a login
+  page in the way. It then opens by itself in the approved frame, as the user `lamina-portal` in
+  its own session on tty2. While it is open:
   - nftables keeps that user from tailscale0, 100.64.0.0/10, fd7a:115c:a1e0::/48, LAMINA_HOST
     and loopback;
   - the unit hides our state.
-  It closes once the probe gets its answer (or with Esc). Cost: about +350 MB installed
-  (python3-gi + gir1.2-webkit-6.0). This belongs in the base image, not the updatable layer.
+  It closes once the probe gets its answer (or with Esc). The browser is our own minimal WPE
+  WebKit + `lamina-portal-wpe` (`docs/portal-browser.md`, built by `wpe.yml`). CI test images use
+  WebKitGTK instead (`guest/packages-portal-webkitgtk.txt`); it is not for the base.
 - **The 2-second labels** are thinner (owner, 4 Dec): 20 px pixel text on a 32 px plate at 1080p
   (30 px from 1600p), Fast/Smooth/Auto included.
 - **Second screen**: see `docs/second-screen.md` (client part built, PC side not).
