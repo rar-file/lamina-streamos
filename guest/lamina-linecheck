@@ -16,7 +16,7 @@ bitrate already keeps per network (/var/lib/lamina/state/abr-<gateway MAC>: "<st
 and writes the numbers to /var/lib/lamina/state/linecheck-<gateway MAC>.json (for the result line).
 Exit 0 = done; 1 = the PC's Lamina Host does not answer (an older PC side): nothing written.
 """
-import json, os, re, socket, statistics, struct, sys, threading, time, urllib.request
+import json, os, re, socket, statistics, struct, sys, threading, time, urllib.error, urllib.request
 
 STATE = os.environ.get("LAMINA_STATE_DIR", "/var/lib/lamina/state")
 PORT_HTTP, PORT_ECHO, STREAMS = 47903, 47904, 4
@@ -175,9 +175,20 @@ def main():
     c = conf()
     max_kbps = int(c.get("LAMINA_BITRATE", "10000") or 10000)
     floor = int(c.get("LAMINA_ABR_FLOOR", "3000") or 3000)
-    try:                                                    # is a Lamina Host there at all?
-        urllib.request.urlopen(f"http://{ip}:{PORT_HTTP}/v1/line/down?seconds=1", timeout=3).read(1)
-    except Exception as e:  # noqa: BLE001
+    err = None                                              # is a Lamina Host there at all? (the
+    for _ in range(4):                                      # first seconds after joining Lamina Link
+        try:                                                # the path may not carry yet: CI run 14)
+            urllib.request.urlopen(f"http://{ip}:{PORT_HTTP}/v1/line/down?seconds=1", timeout=3).read(1)
+            err = None
+            break
+        except urllib.error.HTTPError as e:                  # it answered: an older Lamina Host
+            err = e
+            break
+        except Exception as e:  # noqa: BLE001
+            err = e
+            time.sleep(2)
+    if err is not None:
+        e = err
         mark(f"linecheck: no Lamina Host line check on the PC ({type(e).__name__}); skipped")
         return 1
     t0 = time.monotonic()

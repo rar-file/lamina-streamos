@@ -175,10 +175,28 @@ def nudge_link():
     except (OSError, IndexError):
         return
 
+    def handshake():
+        """seconds since the last WireGuard handshake with the PC (tailscale status), or None"""
+        try:
+            st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True,
+                                           timeout=5).stdout)
+            for p in (st.get("Peer") or {}).values():
+                if ip in (p.get("TailscaleIPs") or []):
+                    hs = p.get("LastHandshake") or ""
+                    if hs.startswith("0001"):
+                        return None
+                    import datetime
+                    t = datetime.datetime.fromisoformat(hs.replace("Z", "+00:00"))
+                    return round((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds(), 1)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        return None
+
     def ping():
         t = time.monotonic()
+        mark(f"link: at the wake, last WireGuard handshake with the PC {handshake()} s ago")
         try:
-            r = subprocess.run(["tailscale", "ping", "-c", "5", "--until-direct=false", "--timeout", "2s", ip],
+            r = subprocess.run(["tailscale", "ping", "-c", "1", "--until-direct=false", "--timeout", "3s", ip],
                                capture_output=True, text=True, timeout=12)
             first = next((l for l in r.stdout.splitlines() if l.startswith("pong")), "")
             mark(f"link: after the wake, the PC answered a Lamina Link ping in {(time.monotonic() - t) * 1000:.0f} ms"
@@ -186,6 +204,9 @@ def nudge_link():
                     else f" (no answer: {(r.stdout + r.stderr).strip().splitlines()[-1][:80] if (r.stdout + r.stderr).strip() else 'nothing'})"))
         except (OSError, subprocess.TimeoutExpired) as e:
             mark(f"link: after the wake, no Lamina Link ping answer ({type(e).__name__})")
+        for after in (3, 8):                               # does a new handshake come, and when
+            time.sleep(after - (3 if after == 8 else 0))
+            mark(f"link: {after} s after the wake, last WireGuard handshake with the PC {handshake()} s ago")
     threading.Thread(target=ping, daemon=True).start()
 
 

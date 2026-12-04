@@ -4,4 +4,7 @@
 Description=StreamOS test journal export (QEMU virtio port)
 
 [Service]
-ExecStart=/bin/sh -c 'exec journalctl -b -f -o short-monotonic --no-pager > /dev/virtio-ports/lamina.journal'
+# a suspend breaks the port's write (journalctl ends): start again where it stopped (cursor file)
+ExecStart=/bin/sh -c 'exec journalctl -b -f -o short-monotonic --no-pager --cursor-file=/run/lamina-journal.cursor > /dev/virtio-ports/lamina.journal'
+Restart=always
+RestartSec=1
