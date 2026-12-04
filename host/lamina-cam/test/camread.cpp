@@ -56,7 +56,7 @@ int wmain(int argc, wchar_t **argv) {
     MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h);
   printf("Lamina Cam opened: %ux%u NV12 (0x%08lX)\n", w, h, hr);
   if (FAILED(hr) || !w || !h) return 4;
-  std::vector<uint8_t> prev, small((size_t)32 * 18);
+  std::vector<uint8_t> prev, grid((size_t)32 * 18);
   int frames = 0, graphite = 0;
   double sum_mean = 0, sum_change = 0;
   ULONGLONG t0 = GetTickCount64();
@@ -74,19 +74,19 @@ int wmain(int argc, wchar_t **argv) {
       for (int gy = 0; gy < 18; gy++)
         for (int gx = 0; gx < 32; gx++) {
           uint8_t v = p[(size_t)(gy * h / 18 + h / 36) * w + gx * w / 32 + w / 64];
-          small[(size_t)gy * 32 + gx] = v;
+          grid[(size_t)gy * 32 + gx] = v;
           mean += v;
         }
       mean /= 32 * 18;
       int flat = 1;
-      for (auto v : small) if (v < 40 || v > 50) { flat = 0; break; }
+      for (auto v : grid) if (v < 40 || v > 50) { flat = 0; break; }
       graphite += flat;
       if (!prev.empty()) {
         double d = 0;
-        for (size_t k = 0; k < small.size(); k++) d += abs((int)small[k] - (int)prev[k]);
-        sum_change += d / small.size();
+        for (size_t k = 0; k < grid.size(); k++) d += abs((int)grid[k] - (int)prev[k]);
+        sum_change += d / grid.size();
       }
-      prev = small;
+      prev = grid;
       sum_mean += mean;
       frames++;
       b->Unlock();

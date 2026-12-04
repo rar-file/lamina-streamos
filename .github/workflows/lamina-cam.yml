@@ -27,16 +27,16 @@ jobs:
         continue-on-error: true
         run: |
           (Get-CimInstance Win32_OperatingSystem) | Select-Object Caption, Version, BuildNumber
-          Get-Service FrameServer, FrameServerMonitor -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType
-          Get-WindowsFeature *Media* -ErrorAction SilentlyContinue | Select-Object Name, InstallState
+          Get-Service | Where-Object { $_.Name -like '*Frame*' -or $_.DisplayName -like '*Camera*' } | Format-Table -AutoSize Name, DisplayName, Status, StartType | Out-String -Width 200
+          Get-WindowsFeature *Media* -ErrorAction SilentlyContinue | Format-Table -AutoSize Name, InstallState | Out-String -Width 200
           Test-Path "$env:windir\System32\mfsensorgroup.dll"
 
       - name: "Media Foundation (a Windows Server feature; Windows 11 has it built in)"
         continue-on-error: true
         run: |
           $f = Get-WindowsFeature Server-Media-Foundation -ErrorAction SilentlyContinue
-          if ($f -and -not $f.Installed) { Install-WindowsFeature Server-Media-Foundation | Select-Object Success, RestartNeeded, ExitCode }
-          Get-Service FrameServer, FrameServerMonitor -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType
+          if ($f -and -not $f.Installed) { Install-WindowsFeature Server-Media-Foundation | Format-Table -AutoSize Success, RestartNeeded, ExitCode | Out-String -Width 200 }
+          Get-Service | Where-Object { $_.Name -like '*Frame*' } | Format-Table -AutoSize Name, Status, StartType | Out-String -Width 200
 
       - uses: microsoft/setup-msbuild@v2
 

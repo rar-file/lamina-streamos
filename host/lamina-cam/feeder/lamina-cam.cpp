@@ -36,7 +36,7 @@
 #pragma comment(lib, "advapi32.lib")
 
 static const wchar_t *CLSID_LAMINA_CAM = L"{273CF838-EA69-41B6-8ECF-73D08467AEB1}";
-static FILE *logf;
+static FILE *g_log;
 static volatile LONG stopping;
 static SERVICE_STATUS_HANDLE svc_handle;
 static SERVICE_STATUS svc_status;
@@ -53,7 +53,7 @@ static void logp(const char *fmt, ...) {
   snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d:%02d lamina-cam: %s\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, msg);
   fputs(line, stdout);
   fflush(stdout);
-  if (logf) { fputs(line, logf); fflush(logf); }
+  if (g_log) { fputs(line, g_log); fflush(g_log); }
 }
 
 // ------------------------------------------------------------------ JPEG -> 1280x720 NV12
@@ -251,7 +251,7 @@ int wmain(int argc, wchar_t **argv) {
   bool service = false;
   for (int i = 1; i < argc; i++) {
     if (!wcscmp(argv[i], L"--port") && i + 1 < argc) g_port = _wtoi(argv[++i]);
-    else if (!wcscmp(argv[i], L"--log") && i + 1 < argc) logf = _wfopen(argv[++i], L"a");
+    else if (!wcscmp(argv[i], L"--log") && i + 1 < argc) g_log = _wfopen(argv[++i], L"a");
     else if (!wcscmp(argv[i], L"--no-camera")) g_camera = false;
     else if (!wcscmp(argv[i], L"--service")) service = true;
   }
