@@ -91,6 +91,9 @@ jobs:
               rm -rf "build/extras/$name/usr/lib/lamina-portal" work/wpe-art && mkdir -p "build/extras/$name" work/wpe-art
               gh run download "$wpe" -R "${{ github.repository }}" -D work/wpe-art
               tar -xJf "$(ls work/wpe-art/*/*.tar.xz | head -1)" -C "build/extras/$name"
+              # and every Debian package the browser itself links to (its build lists them): the
+              # ones the bases lack go in too (client CI: today's base has no libepoxy0)
+              pkgs="$pkgs $(xargs < "$(ls work/wpe-art/*/runtime-packages.txt | head -1)")"
             fi
             BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
           done
