@@ -1,0 +1,23 @@
+# Lamina's update feed: the node "update-feed" on Lamina Link (our Headscale). Serves
+# /opt/lamina-feed/www (signed Lamina layers) only on its Lamina Link address.
+[Unit]
+Description=Lamina update feed (node update-feed on Lamina Link)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/lamina-feed/update-feed -dir /opt/lamina-feed/www -state /var/lib/lamina-feed -control http://127.0.0.1:8085
+EnvironmentFile=-/opt/lamina-feed/authkey.env
+DynamicUser=yes
+StateDirectory=lamina-feed
+ReadOnlyPaths=/opt/lamina-feed
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=256M
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -37,9 +37,13 @@ import (
 // Sunshine's ports (base 47989): HTTPS 47984, HTTP 47989, RTSP 48010 (TCP);
 // video 47998, control 47999, audio 48000, mic 48002 (UDP). 48010/udp is harmless if unused.
 var tcpPorts = []int{47984, 47989, 48010}
-var udpPorts = []int{47998, 47999, 48000, 48002, 48010}
+var udpPorts = []int{47998, 47999, 48000, 48002, 48010, 47910} // + 47910: the Lamina's mic and camera (lamina-calls -> lamina-cam.exe)
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "-pair-window" {
+		pairWindowChild(os.Args[2:]) // the pairing window, started by the service in the user's session
+		return
+	}
 	host, _ := os.Hostname()
 	dir := flag.String("dir", "D:/lamina_tools/streamos/link/state", "state directory (node key etc.)")
 	name := flag.String("hostname", "lamina-host-"+strings.ToLower(host), "node name on Lamina Link")
@@ -72,143 +76,150 @@ func main() {
 		fmt.Println("window result:", res)
 		return
 	}
-	// Lamina Link sits behind Cloudflare, which only passes WebSocket upgrades: speak the
-	// control protocol over a WebSocket (our patched tailscale.com, see link/patches).
-	if os.Getenv("TS_CONTROL_WEBSOCKET") == "" {
-		os.Setenv("TS_CONTROL_WEBSOCKET", "1")
-	}
-
-	if err := os.MkdirAll(*dir, 0o700); err != nil {
-		log.Fatal(err)
-	}
-	lf := *logFile
-	if lf == "" {
-		lf = filepath.Join(filepath.Dir(*dir), "hostlink.log")
-	}
-	f, err := os.OpenFile(lf, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err == nil {
-		log.SetOutput(io.MultiWriter(os.Stderr, f))
-	}
-	log.SetFlags(log.LstdFlags)
-
-	s := &tsnet.Server{
-		Dir:        *dir,
-		Hostname:   *name,
-		ControlURL: *server,
-		AuthKey:    readKey(*keyFile),
-		Port:       uint16(*udpPort),
-		Logf:       func(string, ...any) {}, // tsnet's own chatter stays out of our log (see -verbose)
-		UserLogf:   log.Printf,
-	}
-	defer s.Close()
-	if *verbose != "" {
-		if vf, err := os.OpenFile(*verbose, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			vl := log.New(vf, "", log.LstdFlags)
-			s.Logf = vl.Printf
+	// As a Windows service (Lamina Host installed), the same work runs under the service manager.
+	run := func() {
+		// Lamina Link sits behind Cloudflare, which only passes WebSocket upgrades: speak the
+		// control protocol over a WebSocket (our patched tailscale.com, see link/patches).
+		if os.Getenv("TS_CONTROL_WEBSOCKET") == "" {
+			os.Setenv("TS_CONTROL_WEBSOCKET", "1")
 		}
-	}
 
-	ctx := context.Background()
-	st, err := s.Up(ctx)
-	if err != nil {
-		log.Fatalf("could not join Lamina Link: %v", err)
-	}
-	var ip4 netip.Addr
-	for _, a := range st.TailscaleIPs {
-		if a.Is4() {
-			ip4 = a
+		if err := os.MkdirAll(*dir, 0o700); err != nil {
+			log.Fatal(err)
 		}
-	}
-	log.Printf("on Lamina Link as %s (%s)", *name, ip4)
-	lc, err := s.LocalClient()
-	if err != nil {
-		log.Fatal(err)
-	}
-	// lock on leave: this PC locks when its Lamina's lid closes or the Lamina vanishes
-	pres := newPresence(*lockOn, *lockAfter, lockScreen(*lockCmd))
-	pres.nameOf = func(ip string) string {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if who, err := lc.WhoIs(ctx, ip); err == nil && who.Node != nil {
-			return who.Node.Hostinfo.Hostname()
+		lf := *logFile
+		if lf == "" {
+			lf = filepath.Join(filepath.Dir(*dir), "hostlink.log")
 		}
-		return ""
-	}
-	go pres.run()
-	go watchPeers(lc)
-	log.Printf("lock: %s", pres.mode())
+		f, err := os.OpenFile(lf, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			log.SetOutput(io.MultiWriter(f, os.Stderr)) // the file first: a service has no stderr, and MultiWriter stops at the first error
+		}
+		log.SetFlags(log.LstdFlags)
 
-	// With a port offset (a second Sunshine), listen on the standard ports (the first request
-	// always goes to 47989) AND on that Sunshine's own ports, which it hands out itself (HTTPS
-	// in serverinfo, RTSP in the launch reply, the stream ports in the RTSP replies).
-	type fwd struct{ listen, to int } // listen on port+listen, forward to port+to
-	offsets := []fwd{{0, *portOffset}}
-	if *portOffset != 0 {
-		offsets = append(offsets, fwd{*portOffset, *portOffset})
-	}
-	if *alsoOffset != 0 { // the second screen's Sunshine (docs/second-screen.md)
-		offsets = append(offsets, fwd{*alsoOffset, *alsoOffset})
-	}
-	for _, o := range offsets {
-		off := o.listen
-		for _, p := range tcpPorts {
-			ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p+off))
-			if err != nil {
-				log.Fatalf("tcp %d: %v", p+off, err)
+		s := &tsnet.Server{
+			Dir:        *dir,
+			Hostname:   *name,
+			ControlURL: *server,
+			AuthKey:    readKey(*keyFile),
+			Port:       uint16(*udpPort),
+			Logf:       func(string, ...any) {}, // tsnet's own chatter stays out of our log (see -verbose)
+			UserLogf:   log.Printf,
+		}
+		defer s.Close()
+		if *verbose != "" {
+			if vf, err := os.OpenFile(*verbose, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				vl := log.New(vf, "", log.LstdFlags)
+				s.Logf = vl.Printf
 			}
-			go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+o.to)), idleFor(p))
 		}
-		for _, p := range udpPorts {
-			pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p+off)))
-			if err != nil {
-				log.Fatalf("udp %d: %v", p+off, err)
-			}
-			go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + o.to}, pres.packet)
-		}
-	}
-	if *stats != "" {
-		ln, err := s.Listen("tcp", ":47901")
+
+		ctx := context.Background()
+		st, err := s.Up(ctx)
 		if err != nil {
-			log.Fatalf("tcp 47901: %v", err)
+			log.Fatalf("could not join Lamina Link: %v", err)
 		}
-		go serveTCP(ln, *stats, idleFor(47901))
-	}
-	log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
+		var ip4 netip.Addr
+		for _, a := range st.TailscaleIPs {
+			if a.Is4() {
+				ip4 = a
+			}
+		}
+		log.Printf("on Lamina Link as %s (%s)", *name, ip4)
 
-	// Lamina Host on tcp 47903 (Lamina Link only): /v1/lock (lid closed), /v1/pair (copy the pattern)
-	mux := http.NewServeMux()
-	mux.Handle("/v1/lock", &lockHandler{pres: pres, caller: func(ctx context.Context, remote string) (string, bool) {
-		return laminaCaller(ctx, lc, remote)
-	}})
-	isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
-	mux.Handle("/v1/line/", &lineHandler{caller: isLamina}) // line check: throughput
-	if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
-		log.Printf("line check: udp %d: %v", linePort, err)
-	} else { // line check: round trips
-		go serveEcho(epc, func(ip string) bool {
+		lc, err := s.LocalClient()
+		if err != nil {
+			log.Fatal(err)
+		}
+		// lock on leave: this PC locks when its Lamina's lid closes or the Lamina vanishes
+		pres := newPresence(*lockOn, *lockAfter, lockScreen(*lockCmd))
+		pres.nameOf = func(ip string) string {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_, ok := isLamina(ctx, ip)
-			return ok
-		})
-	}
-	if *sunCreds != "" {
-		sun, err := newSunshine(*sunCreds, *sunCA)
+			if who, err := lc.WhoIs(ctx, ip); err == nil && who.Node != nil {
+				return who.Node.Hostinfo.Hostname()
+			}
+			return ""
+		}
+		go pres.run()
+		go watchPeers(lc)
+		log.Printf("lock: %s", pres.mode())
+
+		// With a port offset (a second Sunshine), listen on the standard ports (the first request
+		// always goes to 47989) AND on that Sunshine's own ports, which it hands out itself (HTTPS
+		// in serverinfo, RTSP in the launch reply, the stream ports in the RTSP replies).
+		type fwd struct{ listen, to int } // listen on port+listen, forward to port+to
+		offsets := []fwd{{0, *portOffset}}
+		if *portOffset != 0 {
+			offsets = append(offsets, fwd{*portOffset, *portOffset})
+		}
+		if *alsoOffset != 0 { // the second screen's Sunshine (docs/second-screen.md)
+			offsets = append(offsets, fwd{*alsoOffset, *alsoOffset})
+		}
+		for _, o := range offsets {
+			off := o.listen
+			for _, p := range tcpPorts {
+				ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p+off))
+				if err != nil {
+					log.Fatalf("tcp %d: %v", p+off, err)
+				}
+				go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+o.to)), idleFor(p))
+			}
+			for _, p := range udpPorts {
+				pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p+off)))
+				if err != nil {
+					log.Fatalf("udp %d: %v", p+off, err)
+				}
+				go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + o.to}, pres.packet)
+			}
+		}
+		if *stats != "" {
+			ln, err := s.Listen("tcp", ":47901")
+			if err != nil {
+				log.Fatalf("tcp 47901: %v", err)
+			}
+			go serveTCP(ln, *stats, idleFor(47901))
+		}
+		log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
+
+		// Lamina Host on tcp 47903 (Lamina Link only): /v1/lock (lid closed), /v1/pair (copy the pattern)
+		mux := http.NewServeMux()
+		mux.Handle("/v1/lock", &lockHandler{pres: pres, caller: func(ctx context.Context, remote string) (string, bool) {
+			return laminaCaller(ctx, lc, remote)
+		}})
+		isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
+		mux.Handle("/v1/line/", &lineHandler{caller: isLamina}) // line check: throughput
+		if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
+			log.Printf("line check: udp %d: %v", linePort, err)
+		} else { // line check: round trips
+			go serveEcho(epc, func(ip string) bool {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, ok := isLamina(ctx, ip)
+				return ok
+			})
+		}
+		if *sunCreds != "" {
+			sun, err := newSunshine(*sunCreds, *sunCA)
+			if err != nil {
+				log.Printf("pairing off: %v", err)
+			} else {
+				mux.Handle("/v1/pair", &pairer{lc: lc, sun: sun})
+				log.Printf("pairing: Lamina Host answers on tcp %d (Lamina Link only; copy the pattern)", pairPort)
+			}
+		}
+		hln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
 		if err != nil {
-			log.Printf("pairing off: %v", err)
-		} else {
-			mux.Handle("/v1/pair", &pairer{lc: lc, sun: sun})
-			log.Printf("pairing: Lamina Host answers on tcp %d (Lamina Link only; copy the pattern)", pairPort)
+			log.Fatalf("tcp %d: %v", pairPort, err)
+		}
+		go http.Serve(hln, mux)
+		for {
+			report(ctx, lc)
+			time.Sleep(30 * time.Second)
 		}
 	}
-	hln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
-	if err != nil {
-		log.Fatalf("tcp %d: %v", pairPort, err)
-	}
-	go http.Serve(hln, mux)
-	for {
-		report(ctx, lc)
-		time.Sleep(30 * time.Second)
+	if !runAsService(run) {
+		run()
 	}
 }
 

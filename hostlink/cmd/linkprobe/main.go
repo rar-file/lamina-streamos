@@ -25,6 +25,7 @@ func main() {
 	keyName := flag.String("key-name", "LAMINA_LINK_CI_KEY", "which key to use (an ephemeral one)")
 	host := flag.String("host", "100.64.0.1", "the PC's Lamina Link address")
 	dir := flag.String("dir", os.TempDir()+"/linkprobe", "state dir (thrown away)")
+	get := flag.String("get", "", "instead: fetch this http:// URL through the link (e.g. the update feed) and print its size")
 	flag.Parse()
 	os.Setenv("TS_CONTROL_WEBSOCKET", "1")
 	os.RemoveAll(*dir)
@@ -40,6 +41,20 @@ func main() {
 	fmt.Println("probe joined as", st.TailscaleIPs)
 	c := s.HTTPClient()
 	c.Timeout = 15 * time.Second
+	if *get != "" {
+		t0 := time.Now()
+		r, err := c.Get(*get)
+		if err != nil {
+			log.Fatalf("get: %v", err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		fmt.Printf("GET %s: HTTP %d, %d bytes, %d ms\n", *get, r.StatusCode, len(b), time.Since(t0).Milliseconds())
+		if len(b) < 2048 {
+			fmt.Println(string(b))
+		}
+		return
+	}
 	t0 := time.Now()
 	r, err := c.Get("http://" + *host + ":47989/serverinfo")
 	if err != nil {
