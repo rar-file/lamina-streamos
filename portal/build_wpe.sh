@@ -19,19 +19,46 @@ WPE_SHA256=${WPE_SHA256:-1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af64481
 mkdir -p dl work/wpe
 [ -f "dl/wpewebkit-$WPE_VER.tar.xz" ] || curl -fsSL --retry 3 -o "dl/wpewebkit-$WPE_VER.tar.xz" "https://wpewebkit.org/releases/wpewebkit-$WPE_VER.tar.xz"
 echo "$WPE_SHA256  dl/wpewebkit-$WPE_VER.tar.xz" | sha256sum -c -
+# Our own slim ICU (Debian's libicu76 is 37.5 MB, mostly data for every language): ICU 76.1 with
+# portal/icu-filter.json (English locales; no CJK/Thai dictionaries, legacy converters, names,
+# transliteration...), and libxml2 + HarfBuzz built against it (Debian's both pull in libicu76).
+# All three live in /opt/lamina-portal/lib beside WebKit.
+get() { [ -f "dl/$2" ] || curl -fsSL --retry 3 -o "dl/$2" "$1"; echo "$3  dl/$2" | sha256sum -c -; }
+get https://github.com/unicode-org/icu/releases/download/release-76-1/icu4c-76_1-src.tgz icu4c-76_1-src.tgz dfacb46bfe4747410472ce3e1144bf28a102feeaa4e3875bac9b4c6cf30f4f3e
+get https://github.com/unicode-org/icu/releases/download/release-76-1/icu4c-76_1-data.zip icu4c-76_1-data.zip 133ae58a67d68b46f7296822904cd3c30126a0b4b2f65f0f905e7f47c0ef9e47
+get https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.5.tar.xz libxml2-2.13.5.tar.xz 74fc163217a3964257d3be39af943e08861263c4231f9ef5b496b6f6d4c7b2b6
+get https://github.com/harfbuzz/harfbuzz/releases/download/10.2.0/harfbuzz-10.2.0.tar.xz harfbuzz-10.2.0.tar.xz 620e3468faec2ea8685d32c46a58469b850ef63040b3565cde05959825b48227
 CCACHE=${CCACHE_DIR:-$PWD/dl/ccache}
 mkdir -p "$CCACHE"
 docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo" -v "$CCACHE:/ccache" -w /repo debian:trixie bash -euxo pipefail -c '
   apt-get -o Acquire::Retries=3 update -qq
   apt-get install -y -qq --no-install-recommends build-essential cmake ninja-build ccache gperf ruby perl python3 unifdef \
-    pkg-config xz-utils ca-certificates file libglib2.0-dev libsoup-3.0-dev libicu-dev libharfbuzz-dev libfreetype-dev \
-    libfontconfig-dev libjpeg62-turbo-dev libpng-dev libwebp-dev libxml2-dev libsqlite3-dev libepoxy-dev libgbm-dev \
+    pkg-config xz-utils ca-certificates file unzip meson libglib2.0-dev libsoup-3.0-dev libfreetype-dev \
+    libfontconfig-dev libjpeg62-turbo-dev libpng-dev libwebp-dev libsqlite3-dev libepoxy-dev libgbm-dev \
     libdrm-dev libegl-dev libgles-dev libinput-dev libudev-dev libxkbcommon-dev libseccomp-dev libgcrypt20-dev \
     libtasn1-6-dev libatomic1 bubblewrap xdg-dbus-proxy >/dev/null
   export CCACHE_DIR=/ccache CCACHE_MAXSIZE=4G
+  P=/opt/lamina-portal
+  export PKG_CONFIG_PATH=$P/lib/pkgconfig LDFLAGS="-Wl,-rpath,$P/lib"
+  # slim ICU: the full data sources, then only what icu-filter.json keeps
+  mkdir -p /src/icu && tar -C /src/icu -xzf dl/icu4c-76_1-src.tgz
+  rm -rf /src/icu/icu/source/data && unzip -q dl/icu4c-76_1-data.zip -d /src/icu/icu/source
+  (cd /src/icu/icu/source && ICU_DATA_FILTER_FILE=/repo/portal/icu-filter.json ./runConfigureICU Linux --prefix=$P \
+     --disable-samples --disable-tests --disable-extras --disable-icuio --disable-layoutex --disable-static >/dev/null \
+   && make -j"$JOBS" >/dev/null && make install >/dev/null)
+  ls -la $P/lib/libicudata.so.76*
+  (mkdir -p /src/xml && tar -C /src/xml -xJf dl/libxml2-2.13.5.tar.xz && cd /src/xml/libxml2-2.13.5 \
+   && ./configure --prefix=$P --without-python --without-icu --without-lzma --without-http --without-ftp \
+        --without-debug --disable-static >/dev/null && make -j"$JOBS" >/dev/null && make install >/dev/null)
+  (mkdir -p /src/hb && tar -C /src/hb -xJf dl/harfbuzz-10.2.0.tar.xz && cd /src/hb/harfbuzz-10.2.0 \
+   && meson setup build --prefix=$P --libdir=lib --buildtype=minsize -Dicu=enabled -Dglib=enabled -Dfreetype=enabled \
+        -Dgobject=disabled -Dcairo=disabled -Dchafa=disabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled \
+        -Dintrospection=disabled -Dbenchmark=disabled >/dev/null && ninja -C build >/dev/null && ninja -C build install >/dev/null)
+  pkg-config --modversion icu-uc libxml-2.0 harfbuzz harfbuzz-icu
   mkdir -p /src && tar -C /src -xJf dl/wpewebkit-$WPE_VER.tar.xz
   cd /src/wpewebkit-$WPE_VER
   cmake -S . -B build -GNinja -DPORT=WPE -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX=/opt/lamina-portal \
+    -DCMAKE_INSTALL_RPATH=/opt/lamina-portal/lib -DCMAKE_PREFIX_PATH=/opt/lamina-portal -DICU_ROOT=/opt/lamina-portal \
     -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,-O1" -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections" \
@@ -47,6 +74,11 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
     -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_REMOTE_INSPECTOR=OFF -DENABLE_GPU_PROCESS=OFF
   cmake --build build -j"$JOBS"
   DESTDIR=/out cmake --install build --strip
+  # our ICU, libxml2 and HarfBuzz go beside WebKit (libraries only)
+  for l in libicuuc libicui18n libicudata libxml2 libharfbuzz libharfbuzz-icu; do
+    cp -a $P/lib/$l.so* /out/opt/lamina-portal/lib/
+  done
+  strip --strip-unneeded /out/opt/lamina-portal/lib/libicu*.so.* /out/opt/lamina-portal/lib/libxml2.so.* /out/opt/lamina-portal/lib/libharfbuzz*.so.* 2>/dev/null || true
   # the launcher, against what was just installed under /out: copies of its .pc files pointed at
   # /out/opt/lamina-portal (a pkg-config sysroot would move the system ones, glib, too); then the
   # headers and .pc files go
@@ -54,7 +86,7 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
   for f in /out/opt/lamina-portal/lib/pkgconfig/*.pc; do
     sed "s|/opt/lamina-portal|/out/opt/lamina-portal|g" "$f" > "/tmp/pc/$(basename "$f")"
   done
-  export PKG_CONFIG_PATH=/tmp/pc
+  export PKG_CONFIG_PATH=/tmp/pc:/opt/lamina-portal/lib/pkgconfig
   pkg-config --list-all | grep -i wpe
   mkdir -p /out/opt/lamina-portal/bin
   gcc -Os -o /out/opt/lamina-portal/bin/lamina-portal-wpe /repo/portal/lamina-portal-wpe.c \
