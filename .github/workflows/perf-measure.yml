@@ -79,8 +79,12 @@ jobs:
             rm -f "$img"
           done
 
+      - name: "Tripwire (this repo is public): no key or secret in anything uploaded"
+        run: |
+          rm -rf usb ovr-*.conf probe-selftest.sh
+          python3 build/no_secrets.py out
+
       - name: Upload results
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: perf
