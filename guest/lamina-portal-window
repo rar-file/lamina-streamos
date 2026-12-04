@@ -19,8 +19,11 @@ export LD_LIBRARY_PATH=/usr/lib/lamina-portal/lib
 virt=$(systemd-detect-virt 2>/dev/null || echo none)
 drm=$(basename "$(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null)" 2>/dev/null)
 if [ "$virt" != none ]; then
-    export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
-    how="software (kms_swrast: a $virt VM)"
+    # (LIBGL_ALWAYS_SOFTWARE: Mesa's own software path, softpipe on the display. Not
+    # MESA_LOADER_DRIVER_OVERRIDE=kms_swrast: this Mesa loads its drivers from one library, and with
+    # that override GBM's EGL display did not come up, client CI 47441992943)
+    export LIBGL_ALWAYS_SOFTWARE=1
+    how="software (softpipe: a $virt VM)"
 else
     how="Mesa's choice for this GPU"
 fi
