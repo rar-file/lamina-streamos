@@ -52,7 +52,7 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   echo "tsnet programs build tags: $HL_TAGS"
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
-  go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules
+  go test -count=1 -run "Commitment|Pattern|Request|VddMode" .     # Lamina Host pairing rules
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink .
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
