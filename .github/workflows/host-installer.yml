@@ -375,7 +375,10 @@ jobs:
         run: |
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           $dest = "$env:ProgramFiles\Lamina Host"
-          "installed: v$((Get-Content "$dest\VERSION").Trim())"
+          $v0 = (Get-Content "$dest\VERSION").Trim()
+          function Next-Version($v) { $a = $v.Split('.'); $a[2] = [string]([int]$a[2] + 1); $a -join '.' }
+          $v1 = Next-Version $v0; $v2 = Next-Version $v1
+          "installed: v$v0; the test publishes v$v1 (good), then v$v2 (broken)"
           # the test feed (plain http on this PC; the real one is the update feed on Lamina Link)
           $feed = "$env:RUNNER_TEMP\hostfeed"; $ch = "$feed\host-test"
           New-Item -ItemType Directory -Force $ch | Out-Null
@@ -399,7 +402,7 @@ jobs:
             Move-Item -Force "$ch\manifest.json.new" "$ch\manifest.json"
             "published v$ver ($([int]((Get-Item $zip).Length / 1MB)) MB)"
           }
-          Publish '0.2.1' $null
+          Publish $v1 $null
           $srv = Start-Process python -ArgumentList '-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
           # Lamina Link looks at the test feed every 20 s (the real one: the update feed, every 4 h)
           $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\LaminaLink'
@@ -411,20 +414,25 @@ jobs:
             while (-not (Select-String -Path $hl -Pattern $pattern -Quiet) -and ((Get-Date) - $t).TotalMinutes -lt $minutes) { Start-Sleep 3 }
             return (Select-String -Path $hl -Pattern $pattern -Quiet)
           }
-          $ok1 = Wait-Log 'host update: v0.2.1 confirmed \(was v0.2.0\)' 6
+          $ok1 = Wait-Log "host update: v$v1 confirmed \(was v$v0\)" 6
           Select-String -Path $hl -Pattern 'host update' | Select-Object -Last 8 | ForEach-Object Line
-          if (-not $ok1) { throw '0.2.1 was not put in place and kept' }
-          "after 0.2.1: VERSION $((Get-Content "$dest\VERSION").Trim()); Sunshine: $((Get-Service LaminaHost).Status)"
+          if (-not $ok1) { throw "$v1 was not put in place and kept" }
+          "after ${v1}: VERSION $((Get-Content "$dest\VERSION").Trim()); Sunshine: $((Get-Service LaminaHost).Status)"
           # a broken 0.2.2: its Sunshine exits at once
-          Publish '0.2.2' { param($t) Copy-Item -Force "$env:SystemRoot\System32\whoami.exe" "$t\sunshine\sunshine.exe" }
-          $ok2 = Wait-Log 'host update: back on v0.2.1; v0.2.2 will not be tried again' 8
+          Publish $v2 { param($t) Copy-Item -Force "$env:SystemRoot\System32\whoami.exe" "$t\sunshine\sunshine.exe" }
+          $ok2 = Wait-Log "host update: back on v$v1; v$v2 will not be tried again" 8
           Start-Sleep 60
           Select-String -Path $hl -Pattern 'host update' | Select-Object -Last 10 | ForEach-Object Line
-          if (-not $ok2) { throw 'the broken 0.2.2 was not put back' }
+          if (-not $ok2) { throw "the broken $v2 was not put back" }
+          # one try: the previous update's guard may still run from lamina-hostlink.exe.old; the
+          # update must not stop Sunshine and give up because that name is busy (Windows CI 47433580158)
+          $tries = @(Select-String -Path $hl -Pattern "installing v$v2 over").Count
+          "installing v$v2 took $tries try"
+          if ($tries -ne 1) { throw "v$v2 needed $tries tries" }
           $v = (Get-Content "$dest\VERSION").Trim()
           $r = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:47989/serverinfo).StatusCode } catch { 0 }
-          "after 0.2.2: VERSION $v; Sunshine answers: $r; skipped since: $(@(Select-String -Path $hl -Pattern 'v0.2.2 skipped').Count) times"
-          if ($v -ne '0.2.1' -or $r -ne 200) { throw 'not back on a working 0.2.1' }
+          "after ${v2}: VERSION $v; Sunshine answers: $r; skipped since: $(@(Select-String -Path $hl -Pattern "v$v2 skipped").Count) times"
+          if ($v -ne $v1 -or $r -ne 200) { throw "not back on a working $v1" }
           Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           Remove-Item -Force $key
 
@@ -457,6 +465,40 @@ jobs:
         run: |
           Remove-Item -Force ci.key, "$env:RUNNER_TEMP\hk.pem" -ErrorAction SilentlyContinue
           if (Test-Path sunshine-ci.log) { python streamos/build/no_secrets.py sunshine-ci.log } else { 'no log' }
+
+      - name: "Signed Lamina Host update for the host-stable channel (made only when every step above passed; publish_host.sh puts it on the update feed)"
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_HOST_SIGNING_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_HOST_SIGNING_KEY: ${{ secrets.LAMINA_HOST_SIGNING_KEY }}
+        run: |
+          $ver = (Get-Content LaminaHost/VERSION).Trim()
+          $o = 'host-update'
+          New-Item -ItemType Directory -Force $o | Out-Null
+          $zip = "$o/lamina-host-$ver.zip"
+          Compress-Archive -Path 'LaminaHost/*' -DestinationPath $zip
+          $m = [ordered]@{ format = 1; channel = 'host-stable'; version = $ver; file = "lamina-host-$ver.zip";
+                           size = (Get-Item $zip).Length; sha256 = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower();
+                           min_installer = '0.2.0'; built = "run ${{ github.run_id }} ($((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')))" }
+          [IO.File]::WriteAllText("$PWD/$o/manifest.json", ($m | ConvertTo-Json))
+          $key = "$env:RUNNER_TEMP\hk2.pem"
+          [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:LAMINA_HOST_SIGNING_KEY))
+          & openssl pkeyutl -sign -inkey $key -rawin -in "$o/manifest.json" -out "$o/manifest.json.sig"
+          $signed = $LASTEXITCODE
+          Remove-Item -Force $key
+          if ($signed) { throw 'signing failed' }
+          # checked against the public key Lamina Host carries, not the one used to sign
+          & openssl pkeyutl -verify -pubin -inkey streamos/hostlink/host-update.pub.pem -rawin -in "$o/manifest.json" -sigfile "$o/manifest.json.sig"
+          if ($LASTEXITCODE) { throw 'the signature does not match the key in lamina-hostlink' }
+          python streamos/build/no_secrets.py $o
+          Get-Content "$o/manifest.json"
+
+      - name: Upload the signed host update
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-update
+          path: host-update/
+          retention-days: 30
 
       - name: Upload Lamina Host's log (text only)
         if: always() && steps.nosecrets.outcome == 'success'
