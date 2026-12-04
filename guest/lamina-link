@@ -27,8 +27,35 @@ NAME_FILE=/var/lib/lamina/node-name
 [ -s "$NAME_FILE" ] || echo "lamina-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$NAME_FILE"
 NAME=$(cat "$NAME_FILE")
 
-json() { python3 -c "$1" 2>/dev/null; }
-state() { tailscale status --json 2>/dev/null | json 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))'; }
+# One look at Tailscale per round: its state, our address and the PC's node (address, name, path),
+# from one "tailscale status" and one python run (before: two and three, every 10 s).
+look() {
+    tailscale status --json 2>/dev/null | python3 -c '
+import json, os, sys
+try:
+    s = json.load(sys.stdin)
+except Exception:
+    print("||")
+    sys.exit()
+want = os.environ.get("LAMINA_LINK_PC", "")            # a chosen PC (several on one Lamina Link)
+host = ""
+for p in (s.get("Peer") or {}).values():
+    name = p.get("HostName", "")
+    if (name == want if want else name.startswith("lamina-host")) and p.get("Online") and p.get("TailscaleIPs"):
+        v4 = [a for a in p["TailscaleIPs"] if ":" not in a]
+        if not v4:
+            continue
+        path = ("direct " + p["CurAddr"]) if p.get("CurAddr") else ("relay " + (p.get("Relay") or "?"))
+        host = " ".join([v4[0], p["HostName"], path])
+        break
+print("|".join([s.get("BackendState", ""), " ".join(s.get("TailscaleIPs") or []), host]))' 2>/dev/null
+}
+state=""; me=""; host=""
+look_now() {
+    IFS='|' read -r state me host <<EOF
+$(look)
+EOF
+}
 
 for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
 join() {
@@ -37,15 +64,18 @@ join() {
     tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
         --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s
 }
-if [ "$(state)" != Running ] && [ ! -s "$KEY" ]; then
+look_now
+if [ "$state" != Running ] && [ ! -s "$KEY" ]; then
     mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity
 fi
 last=""
+prev=""
 tries=0
 next_try=0
 while true; do
+    look_now
     # not joined yet (no network at boot, e.g. Wi-Fi still to be set up): try again every 30 s
-    if [ "$(state)" != Running ] && [ "$(date +%s)" -ge "$next_try" ]; then
+    if [ "$state" != Running ] && [ "$(date +%s)" -ge "$next_try" ]; then
         tries=$((tries + 1))
         [ "$tries" -le 1 ] && mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
         if join; then
@@ -54,27 +84,18 @@ while true; do
             [ "$tries" -le 1 ] && mark "link: could not join yet (no network, or key expired); using LAMINA_HOST, retrying every 30 s"
             next_try=$(( $(date +%s) + 30 ))
         fi
+        look_now
     fi
-    st=$(tailscale status --json 2>/dev/null)
-    me=$(printf '%s' "$st" | json 'import json,sys; s=json.load(sys.stdin); print(" ".join(s.get("TailscaleIPs") or []))')
-    host=$(printf '%s' "$st" | json '
-import json, os, sys
-s = json.load(sys.stdin)
-for p in (s.get("Peer") or {}).values():
-    name = p.get("HostName", "")
-    want = os.environ.get("LAMINA_LINK_PC", "")            # a chosen PC (several on one Lamina Link)
-    if (name == want if want else name.startswith("lamina-host")) and p.get("Online") and p.get("TailscaleIPs"):
-        ip = [a for a in p["TailscaleIPs"] if ":" not in a][0]
-        path = ("direct " + p["CurAddr"]) if p.get("CurAddr") else ("relay " + (p.get("Relay") or "?"))
-        print(ip, p["HostName"], path)
-        break')
     ip=${host%% *}
     if [ -n "$ip" ] && [ "$host" != "$last" ]; then
-        printf '%s\n' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
+        printf '%s
+' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
         mark "link: up as ${me%% *}; PC node $host"
         last=$host
     elif [ -z "$ip" ] && [ -n "$last" ]; then
         rm -f "$OUT"; mark "link: PC node offline"; last=""
     fi
-    sleep 10
+    # every 10 s while looking for the PC or just after a change; every 30 s while all is steady
+    if [ -n "$ip" ] && [ "$host" = "$prev" ]; then sleep 30; else sleep 10; fi
+    prev=$host
 done
