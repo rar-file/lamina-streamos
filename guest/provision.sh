@@ -72,6 +72,18 @@ install -m 0755 "$G/base/lamina-layer" "$G/base/lamina-guard" /usr/lib/lamina-ba
 install -m 0644 "$G/base/lamina-update.pub.pem" /usr/share/lamina-base/update.pub.pem
 install -m 0644 "$G/base/BASE_VERSION" /usr/share/lamina-base/BASE_VERSION
 install -m 0644 /root/layer/selftest-1080p60.h264 /usr/share/lamina-base/selftest-1080p60.h264
+# the extras this layer lists come with a new image too (Laminas already out there fetch them with
+# the update): /var/lib/lamina/extras/<sha256>.raw, where lamina-extras looks; checked against the
+# layer's signed list (etc/extras.list) here and again at every start
+install -d -m 0755 /var/lib/lamina/extras
+while read -r xn xs xz _; do
+    [ -n "$xn" ] || continue
+    test -f "/root/layer/extras/$xs.raw" || { echo "FATAL: extra $xn is not in the layer package"; exit 1; }
+    test "$(sha256sum "/root/layer/extras/$xs.raw" | cut -d' ' -f1)" = "$xs"
+    test "$(stat -c %s "/root/layer/extras/$xs.raw")" = "$xz"
+    install -m 0644 "/root/layer/extras/$xs.raw" "/var/lib/lamina/extras/$xs.raw"
+    echo "extra $xn: $((xz / 1024)) KB"
+done < <(cat "/var/lib/lamina/layers/$LV/etc/extras.list" 2>/dev/null)
 rm -rf /root/layer
 openssl pkey -pubin -in /usr/share/lamina-base/update.pub.pem -noout
 /usr/lib/lamina-base/lamina-layer --check "/var/lib/lamina/layers/$LV"

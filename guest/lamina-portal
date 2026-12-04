@@ -1,0 +1,238 @@
+#!/usr/bin/python3 -I
+"""lamina-portal (root): hotel and cafe Wi-Fi that wants a login page first (a captive portal).
+
+Whenever there is a network but no Lamina Link stream, it asks a plain-HTTP address whose answer
+it knows (LAMINA_PORTAL_PROBE, answer LAMINA_PORTAL_EXPECT). A different answer or a redirect
+means a login page is in the way. Then, and only then:
+  1. lamina-stream gives up the screen (it sees /run/lamina/portal and steps aside),
+  2. the login page opens in a small browser window in the approved Lamina frame
+     (lamina-portal-wpe: our minimal WPE WebKit from the lamina-web extra, as the user
+     lamina-portal, in its own session on tty2),
+  3. while it is open, that user can reach nothing on Lamina Link, the PC or this laptop
+     (nftables: no tailscale0, 100.64.0.0/10, fd7a:115c:a1e0::/48, LAMINA_HOST, loopback;
+     the unit hides /var/lib/lamina, /etc/lamina and Tailscale's state and socket),
+  4. it closes by itself as soon as the probe gets its answer (or with Esc), and lamina-stream
+     takes the screen back.
+"""
+import fcntl, glob, http.client, os, re, subprocess, time, urllib.parse
+
+RUN = "/run/lamina"
+FLAG = RUN + "/portal"
+UNIT = "lamina-portal-kiosk.service"
+
+
+def conf():
+    out = {}
+    for path in ("/opt/lamina/etc/defaults.conf", "/etc/lamina/stream.conf", RUN + "/override.conf"):
+        try:
+            for line in open(path, encoding="utf-8", errors="replace"):
+                m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip().strip('"')
+        except OSError:
+            pass
+    return out
+
+
+def mark(text):
+    print(text, flush=True)
+    try:
+        up = open("/proc/uptime").read().split()[0]
+        with open("/dev/virtio-ports/lamina.markers", "w") as m:
+            m.write(f"LAMINA {up} {text}\n")
+    except OSError:
+        pass
+
+
+def sh(*argv, timeout=10):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                              env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def default_gateway():
+    try:
+        for line in open("/proc/net/route").read().splitlines()[1:]:
+            f = line.split()
+            if len(f) > 2 and f[1] == "00000000":
+                return f[0] + ":" + f[2]
+    except OSError:
+        pass
+    return ""
+
+
+def vt_switch(n):
+    """make virtual terminal n the one on screen (what chvt does; the image has no chvt)"""
+    try:
+        fd = os.open("/dev/tty0", os.O_RDWR | os.O_NOCTTY)
+        try:
+            fcntl.ioctl(fd, 0x5606, n)                     # VT_ACTIVATE
+        finally:
+            os.close(fd)
+        for _ in range(40):                                # (never block: no VT_WAITACTIVE)
+            if open("/sys/class/tty/tty0/active").read().strip() == f"tty{n}":
+                return
+            time.sleep(0.05)
+        mark(f"portal: tty{n} did not become the active one")
+    except OSError as e:
+        mark(f"portal: could not switch to tty{n}: {e}")
+
+
+def session():
+    for p in glob.glob("/run/user/*/lamina/session"):
+        try:
+            return open(p).read().strip()
+        except OSError:
+            pass
+    return ""
+
+
+def probe(url, expect):
+    """'online', ('portal', login_url) or 'offline'"""
+    u = urllib.parse.urlsplit(url)
+    try:
+        c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=4)
+        c.request("GET", (u.path or "/") + (("?" + u.query) if u.query else ""),
+                  headers={"User-Agent": "Lamina", "Cache-Control": "no-cache", "Connection": "close"})
+        r = c.getresponse()
+        body = r.read(4096).decode("utf-8", "replace")
+        loc = r.getheader("Location") or ""
+        c.close()
+    except (OSError, http.client.HTTPException):
+        return "offline"
+    if r.status == 200 and body.strip() == expect:
+        return "online"
+    if 300 <= r.status < 400 and loc:
+        return ("portal", urllib.parse.urljoin(url, loc))
+    m = re.search(r'http-equiv=["\']?refresh["\']?[^>]*url=([^"\'>\s]+)', body, re.I)
+    return ("portal", urllib.parse.urljoin(url, m.group(1)) if m else url)
+
+
+def network_name():
+    r = sh("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active")
+    for line in (r.stdout if r else "").splitlines():
+        name, _, typ = line.rpartition(":")
+        if typ in ("802-11-wireless", "802-3-ethernet") and name:
+            return name.replace("\\:", ":")
+    return "this network"
+
+
+def sandbox(on, c):
+    """while the browser is open, its user reaches nothing of ours"""
+    if not on:
+        sh("nft", "delete", "table", "inet", "lamina_portal")
+        return
+    extra = ""
+    host = c.get("LAMINA_HOST", "")
+    if re.match(r"^\d+\.\d+\.\d+\.\d+$", host):
+        extra = f"\n    meta skuid lamina-portal ip daddr {host} reject"
+    rules = f"""table inet lamina_portal {{
+  chain out {{
+    type filter hook output priority 0; policy accept;
+    meta skuid lamina-portal oifname "tailscale0" reject
+    meta skuid lamina-portal ip daddr {{ 100.64.0.0/10, 127.0.0.0/8 }} reject
+    meta skuid lamina-portal ip6 daddr {{ fd7a:115c:a1e0::/48, ::1 }} reject{extra}
+  }}
+}}
+"""
+    sh("nft", "delete", "table", "inet", "lamina_portal")
+    p = subprocess.run(["nft", "-f", "-"], input=rules, text=True, capture_output=True)
+    if p.returncode:
+        mark(f"portal: sandbox rules failed: {p.stderr.strip()[:200]}")
+        return False
+    # prove it: Lamina Link must be out of reach from the browser's user
+    ts = sh("tailscale", "ip", "-4")
+    tip = (ts.stdout.split() or [""])[0] if ts else ""
+    target = tip or "100.100.100.100"
+    t = sh("runuser", "-u", "lamina-portal", "--", "python3", "-I", "-c",
+           f"import socket; s=socket.socket(); s.settimeout(2); s.connect(('{target}', 47989))", timeout=8)
+    blocked = t is not None and t.returncode != 0
+    mark(f"portal: sandbox on; Lamina Link from the browser: {'unreachable' if blocked else 'REACHABLE'}")
+    return True
+
+
+def open_browser(url, name, c):
+    if not os.access("/usr/lib/lamina-portal/bin/lamina-portal-wpe", os.X_OK):     # the lamina-web extra
+        mark("portal: a login page is in the way, but this image has no browser for it")
+        return False
+    with open(FLAG, "w") as f:
+        f.write(f"open {url}\n")
+    for _ in range(300):                                  # lamina-stream steps aside (once the Wi-Fi screen closed)
+        r = sh("pgrep", "-x", "lamina-stream")
+        if r is not None and r.returncode != 0:
+            break
+        time.sleep(0.1)
+    sandbox(True, c)
+    with open(RUN + "/portal.env", "w") as f:
+        f.write(f"PORTAL_URL={url}\nPORTAL_NAME={name}\n")
+    vt_switch(2)                                          # its session on tty2 must be the active one
+    sh("systemctl", "reset-failed", UNIT)
+    sh("systemctl", "start", UNIT)
+    mark(f"portal: browser open ({name})")
+    return True
+
+
+def close_browser(why):
+    sh("systemctl", "stop", UNIT, timeout=20)
+    vt_switch(1)
+    sandbox(False, None)
+    for p in (FLAG, RUN + "/portal.env"):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    mark(f"portal: login page closed ({why})")
+
+
+def main():
+    c = conf()
+    if c.get("LAMINA_PORTAL", "on") == "off":
+        mark("portal: off")
+        while True:
+            time.sleep(3600)
+    url = c.get("LAMINA_PORTAL_PROBE", "http://network-test.debian.org/nm")
+    expect = c.get("LAMINA_PORTAL_EXPECT", "NetworkManager is online")
+    if os.path.exists(FLAG):
+        close_browser("start")
+    gw, state, last, dismissed = "", "", 0.0, {}
+    is_open = False
+    while True:
+        time.sleep(1)
+        g = default_gateway()
+        if not g:
+            if is_open:
+                close_browser("network gone"); is_open = False
+            gw, state = "", ""
+            continue
+        now = time.monotonic()
+        changed = g != gw
+        gw = g
+        if not is_open and session() == "streaming":
+            state = "online"
+            continue
+        every = 2 if is_open else (3 if state != "online" else 60)
+        if not changed and now - last < every:
+            continue
+        last = now
+        r = probe(url, expect)
+        kind = r if isinstance(r, str) else r[0]
+        if kind != state:
+            mark(f"portal: {kind}" + (f", login page at {r[1]}" if kind == "portal" else ""))
+        state = kind
+        if is_open:
+            if kind == "online":
+                close_browser("online"); is_open = False
+            elif sh("systemctl", "is-active", "-q", UNIT).returncode != 0:
+                close_browser("closed with Esc"); is_open = False
+                dismissed[gw] = now
+            continue
+        if kind == "portal" and now - dismissed.get(gw, -1e9) > 600:
+            is_open = open_browser(r[1], network_name(), c)
+            if not is_open:
+                dismissed[gw] = now
+
+
+if __name__ == "__main__":
+    main()

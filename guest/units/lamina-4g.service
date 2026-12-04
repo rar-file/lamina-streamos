@@ -1,0 +1,12 @@
+# The "Lamina 4G" NetworkManager profile, in /run, once the lamina-modem extra (ModemManager) is in
+# use: at boot (units/start.list) and when the extra arrives (its units column in extras.conf).
+# A unit of the Lamina layer (layer-boot links it).
+[Unit]
+Description=StreamOS: the 4G backup's NetworkManager profile
+After=NetworkManager.service ModemManager.service
+ConditionPathExists=/usr/sbin/ModemManager
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/lamina/libexec/lamina-4g

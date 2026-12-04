@@ -1,0 +1,39 @@
+#!/bin/bash
+# lamina-4g (root, once per start): with the lamina-modem extra in use (ModemManager), the
+# "Lamina 4G" NetworkManager profile: any modem connects by itself (its APN from
+# mobile-broadband-provider-info); Wi-Fi stays preferred (mobile broadband's route metric 700, Wi-Fi's
+# 600); NetworkManager calls it metered, so lamina-stream keeps under LAMINA_METERED_BITRATE there.
+# Written to /run (the base's /etc stays as it was delivered); NetworkManager reads both.
+set -u
+mark() {
+    logger -t lamina-4g -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+[ -x /usr/sbin/ModemManager ] || { mark "4g: no ModemManager here (the lamina-modem extra is not in use)"; exit 0; }
+D=/run/NetworkManager/system-connections
+mkdir -p "$D"
+umask 077
+cat > "$D/.lamina-4g.tmp" <<'NM'
+[connection]
+id=Lamina 4G
+type=gsm
+autoconnect=true
+metered=1
+
+[gsm]
+auto-config=true
+
+[ipv4]
+method=auto
+route-metric=700
+
+[ipv6]
+method=auto
+route-metric=700
+NM
+mv -f "$D/.lamina-4g.tmp" "$D/lamina-4g.nmconnection"
+for _ in $(seq 30); do nmcli -t general status >/dev/null 2>&1 && break; sleep 1; done
+nmcli connection reload 2>/dev/null || true
+mm=$(systemctl is-active ModemManager.service 2>/dev/null)
+mark "4g: the Lamina 4G profile is in place ($(nmcli -t -f NAME connection show 2>/dev/null | grep -c '^Lamina 4G$') in NetworkManager; ModemManager $mm)"

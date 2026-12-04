@@ -1,7 +1,8 @@
 name: features
 
-# The client features on v0.7 (v0.7.4: lid, switched off, line check, battery saver; the features
-# agent's branch feat/client-v07). Started by a push to that branch only.
+# The client features on v0.7 (v0.7.4: lid, switched off, line check, battery saver; v0.7.5: the
+# extras for 4G and the hotel login page). The features agent's branches feat/client-v07 and
+# feat/client-v075; started by a push to them only.
 #   image                the StreamOS disk built from this branch (build.sh) WITHOUT any Lamina Link
 #                        key; kept in the Actions cache (never uploaded), rebuilt only when the
 #                        OS, engine or link sources change
@@ -17,10 +18,11 @@ name: features
 #                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
 on:
   push:
-    branches: [feat/client-v07]
+    branches: [feat/client-v07, feat/client-v075]
 
 permissions:
   contents: read
+  actions: read        # the extras: the delivered v0.7.0's package list and the WPE build (other runs' artifacts)
 
 jobs:
   image:
@@ -31,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh', 'build/build_extras.sh', 'build/extras/**') }}" >> "$GITHUB_OUTPUT"
       - id: have
         uses: actions/cache/restore@v4
         with:
@@ -63,6 +65,31 @@ jobs:
           path: dl/gocache
           key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
           restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: "Extras (guest/extras.conf), as the release build makes them: minus the delivered v0.7.0's packages"
+        if: steps.have.outputs.cache-hit != 'true' && hashFiles('guest/extras.conf') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V070_RUN: "47323132278"   # the oldest base in the field: nothing it has goes into an extra
+        run: |
+          set -euo pipefail
+          mkdir -p work/extras work/v070base
+          gh run download "$V070_RUN" -R "${{ github.repository }}" -n usb -D work/v070base
+          xz -d -T0 work/v070base/*.img.xz
+          sudo virt-cat -a work/v070base/*.img /var/lib/dpkg/status \
+            | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
+          wc -l work/extras/base-packages.txt
+          rm -rf work/v070base
+          grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
+            name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
+            if [ -n "$wpe" ]; then
+              rm -rf "build/extras/$name/usr/lib/lamina-portal" work/wpe-art && mkdir -p "build/extras/$name" work/wpe-art
+              gh run download "$wpe" -R "${{ github.repository }}" -n lamina-portal-wpe-amd64 -D work/wpe-art
+              tar -xJf "$(ls work/wpe-art/*.tar.xz | head -1)" -C "build/extras/$name"
+            fi
+            BASE_PACKAGES=work/extras/base-packages.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+          done
+          cat work/extras/extras.list
+          ls -la work/extras
       - name: Build the image (no Lamina Link key inside)
         if: steps.have.outputs.cache-hit != 'true'
         env:
@@ -74,7 +101,7 @@ jobs:
           GO_CACHE: dl/gocache
         run: |
           bash build/build.sh
-          grep -E "WARN" work/provision.log | head -20 || true
+          grep -E "WARN|^extra " work/provision.log | head -20 || true
           ls -la work/lamina.qcow2 work/link/out/
           python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
       - if: steps.have.outputs.cache-hit != 'true'
@@ -213,6 +240,9 @@ jobs:
           (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
           (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
           sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf --pcap work/ctl.pcap
+      - name: "Feature test: the extras merged, the 4G profile, and the hotel Wi-Fi login page (simulated Wi-Fi with a captive portal)"
+        if: (success() || failure()) && hashFiles('guest/extras.conf') != ''
+        run: sudo python3 build/feattest_portal.py work/lamina.qcow2 out/feat
       - name: Logs
         if: always()
         run: |

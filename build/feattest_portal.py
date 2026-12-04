@@ -35,6 +35,15 @@ def press(vm, k, shift=False):
 
 vm = VM(disk, out, "portal", conf, "build/portal_test_root.sh", nics=[])
 try:
+    # v0.7.5: the browser and ModemManager come as extras (systemd-sysext on /usr), merged at boot
+    inuse = vm.wait("extras: in use:", 0, 90)
+    line = vm.last("extras: in use:")
+    check("extras merged at boot: lamina-web and lamina-modem", inuse is not None and "lamina-web" in line and "lamina-modem" in line,
+          line.split("extras: ", 1)[-1] if line else "")
+    g4 = vm.wait("4g: the Lamina 4G profile is in place", 0, 60)
+    check("4G: the Lamina 4G profile is in NetworkManager, ModemManager running",
+          g4 is not None and "(1 in NetworkManager; ModemManager active)" in vm.last("4g: the Lamina 4G profile"),
+          vm.last("4g: ").split("4g: ", 1)[-1])
     shown = vm.wait("wifi screen shown (no network)", 0, 120)
     check("no network: the Wi-Fi screen came up", shown is not None)
     t = time.monotonic()

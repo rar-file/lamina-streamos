@@ -1,0 +1,11 @@
+#!/bin/sh
+# lamina-portal-window: what lamina-portal-kiosk.service runs on tty2 (as the user lamina-portal):
+# our minimal WPE WebKit browser straight on the screen. It comes as the lamina-web extra
+# (/usr/lib/lamina-portal, portal/build_wpe.sh on feat/wpe).
+# The session's runtime folder (/run/user/<uid>) is mounted by logind after this unit's sandbox (its
+# own mount namespace) exists, so inside it the folder is an empty, unreadable directory: nothing may
+# point there. WebKit's own sandbox (bubblewrap) binds the session bus socket if one is named
+# ("Can't find source path /run/user/999", CI run 9); the login page needs no session bus.
+unset DBUS_SESSION_BUS_ADDRESS
+export XDG_RUNTIME_DIR=/run/lamina-portal
+exec /usr/lib/lamina-portal/bin/lamina-portal-wpe
