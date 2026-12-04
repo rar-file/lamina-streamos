@@ -12,6 +12,10 @@ Description=StreamOS kiosk (lamina-stream on tty1)
 DefaultDependencies=no
 After=systemd-remount-fs.service local-fs.target systemd-tmpfiles-setup.service systemd-journald.socket
 After=systemd-udev-trigger.service systemd-sysctl.service lamina-override.service
+# the Lamina layer (lamina-start, lamina-stream) must be in place first: lamina-guard counts the
+# kiosk's restarts to judge a new layer, so it must never start early and fail
+After=lamina-layer.service
+Wants=lamina-layer.service
 Wants=systemd-udev-trigger.service
 Conflicts=shutdown.target getty@tty1.service
 Before=shutdown.target
