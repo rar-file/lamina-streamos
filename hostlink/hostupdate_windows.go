@@ -101,6 +101,11 @@ func (u *hostUpdater) once(format string, a ...any) {
 // run: settle a version on trial, then look for updates now and every u.every
 func (u *hostUpdater) run() {
 	os.MkdirAll(u.dir(), 0o700)
+	if m, _ := filepath.Glob(filepath.Join(u.install, "link", "lamina-hostlink.exe.old-*")); len(m) > 0 {
+		for _, f := range m {
+			os.Remove(f) // fails while a guard still runs from it: then next time
+		}
+	}
 	u.settle()
 	time.Sleep(20 * time.Second)
 	for {
@@ -238,7 +243,7 @@ func unzip(zp, dst string) error {
 func keepOut(rel string) bool {
 	r := strings.ToLower(rel)
 	return r == `sunshine\config` || strings.HasPrefix(r, `sunshine\config\`) ||
-		strings.HasSuffix(r, ".old") || strings.HasSuffix(r, ".bad")
+		strings.HasSuffix(r, ".old") || strings.Contains(r, ".old-") || strings.HasSuffix(r, ".bad")
 }
 
 func copyTree(src, dst string) error {
@@ -361,14 +366,19 @@ func (u *hostUpdater) apply(m *hostManifest, zp string) error {
 	if err := copyTree(u.install, prev); err != nil {
 		return fmt.Errorf("could not keep v%s: %v", cur, err)
 	}
-	log.Printf("host update: installing v%s over v%s (no Lamina is streaming)", m.Version, cur)
-	u.stopHost()
+	// this program moves aside first (Windows lets a running program be renamed): if that fails,
+	// nothing has been stopped yet. The previous update's guard may still run from ".old" (it
+	// waits 150 s), so that name may be taken: then a name of its own.
 	self := filepath.Join(u.install, "link", "lamina-hostlink.exe")
-	os.Remove(self + ".old")
-	if err := os.Rename(self, self+".old"); err != nil {
-		u.startHost()
+	old := self + ".old"
+	if os.Remove(old) != nil && fileExists(old) {
+		old = fmt.Sprintf("%s.old-%d", self, time.Now().Unix())
+	}
+	if err := os.Rename(self, old); err != nil {
 		return fmt.Errorf("could not move this program aside: %v", err)
 	}
+	log.Printf("host update: installing v%s over v%s (no Lamina is streaming)", m.Version, cur)
+	u.stopHost()
 	if err := copyTree(nd, u.install); err != nil {
 		log.Printf("host update: copying v%s failed (%v); putting v%s back", m.Version, err, cur)
 		os.Rename(self, self+".bad")
@@ -382,7 +392,7 @@ func (u *hostUpdater) apply(m *hostManifest, zp string) error {
 		log.Printf("host update: update.ps1: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	u.writeState(hostUpdateState{Trying: m.Version, Previous: cur, Since: time.Now().Unix()})
-	if err := startDetached(self+".old", "-host-guard", u.data, u.install); err != nil {
+	if err := startDetached(old, "-host-guard", u.data, u.install); err != nil {
 		log.Printf("host update: no guard (%v)", err)
 	}
 	u.startHost()
