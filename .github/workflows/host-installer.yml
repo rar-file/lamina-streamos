@@ -287,7 +287,10 @@ jobs:
             Start-Sleep 5
           } while (((Get-Date) - $t0).TotalMinutes -lt 14)
           Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 10 | ForEach-Object Line
-          Select-String -Path $hl -Pattern 'lock' | Select-Object -Last 6 | ForEach-Object Line   # lock on leave (info)
+          Select-String -Path $hl -Pattern 'lock' | Select-Object -Last 8 | ForEach-Object Line   # lock on leave
+          if (-not (Select-String -Path $hl -Pattern 'lock: locked session \d+ \(its own lock screen' -Quiet)) {
+            throw "lock on leave did not lock the user's own session (see the lines above)"
+          }
           "captured sizes: $(($seen.Keys | Sort-Object) -join ', '); with refresh: $(($rates.Keys | Sort-Object) -join ', ')"
           foreach ($r in $want) {
             $asked = Select-String -Path $hl -Pattern "asks $r@\d+: ok" -Quiet
@@ -421,6 +424,12 @@ jobs:
           done
           grep -h "screen: \|video: the PC sends" out/ci-host-markers.log | cut -c1-160
           rm -f override-size.conf
+          # each size is a Lamina coming back after lock on leave locked the PC: it must connect at
+          # its first launch (before v0.7.4 the PC's session was disconnected, Sunshine restarted
+          # and the first launch failed: ~25 s more)
+          fails=$(cat out/size-*-markers.log | grep -c "stream: launch failed" || true)
+          echo "launches that failed after the PC had locked itself: $fails"
+          [ "$fails" -eq 0 ] || rc=1
           exit $rc
 
       - name: "No secrets in the client's results"
