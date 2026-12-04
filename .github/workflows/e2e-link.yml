@@ -1,0 +1,172 @@
+name: e2e-link
+
+# The stream over Lamina Link, end to end on ONE runner, measured. Numbers only: no pictures.
+#   the "PC"      Sunshine (Linux build, software x264) on a virtual screen with a moving test
+#                 picture, behind lamina-hostlink (Linux build of the PC's side)
+#   Lamina Link   a THROWAWAY Headscale in a container (the production version; never production,
+#                 never its keys), Tailscale's public DERP relays as in production
+#   the Lamina    a StreamOS VM built from this branch, in its own network namespace, so loss and
+#                 blocked UDP hit only its line
+# Measures: time to a direct path; video packet sizes against the tunnel's 1280-byte MTU (IP
+# fragments counted in the VM and on the wire); FEC against 0-5 % loss; direct vs relay-only
+# round trips and the switch between them (build/e2e_link.py).
+# Started by a push to perf2/link (the image is cached, rebuilt only when the OS, engine or link
+# sources change).
+on:
+  push:
+    branches: [perf2/link]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner
+        run: nproc; free -m; df -h / | tail -1
+
+      - id: key
+        run: echo "key=e2elink-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/lamina.qcow2
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install tools
+        timeout-minutes: 12
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          PKGS="qemu-system-x86 qemu-utils ffmpeg"
+          [ "${{ steps.cache.outputs.cache-hit }}" = true ] || PKGS="$PKGS libguestfs-tools squashfs-tools python3 apt-utils xz-utils"
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get $APT update && timeout 480 sudo apt-get $APT install -y --no-install-recommends $PKGS && break
+            sleep 5
+          done
+          sudo apt-get remove -y passt || true
+
+      - name: Build the image (no Lamina Link key inside)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LAMINA_HOST: 192.0.2.1
+          LAMINA_LABEL: your PC
+          LAMINA_RES: 1280x720
+          LAMINA_FPS: "60"
+          LAMINA_BITRATE: "10000"
+        run: |
+          bash build/build.sh
+          python3 build/no_secrets.py work/lamina.qcow2 work/provision.log   # the cache holds no key either
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/lamina.qcow2
+          key: ${{ steps.key.outputs.key }}
+
+      - name: lamina-hostlink for Linux (only the features it uses, and every feature to compare)
+        run: bash build/e2e_link_hostlink.sh
+
+      - name: Throwaway Lamina Link (Headscale, production version)
+        run: bash build/ci_headscale.sh start
+
+      - name: Sunshine on the runner (the PC; the owner's release)
+        run: |
+          bash build/ci_sunshine.sh install
+          P=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
+          echo "::add-mask::$P"
+          echo "SUN_PASS=$P" >> "$GITHUB_ENV"
+
+      - name: The Lamina's own line (network namespace; before the PC side starts, so it sees 10.200.0.1)
+        run: sudo bash build/e2e_link_netns.sh
+
+      - name: "The PC side: Sunshine with a moving picture, lamina-hostlink on the throwaway Lamina Link"
+        run: |
+          mkdir -p out/e2e-link work/hl
+          bash build/ci_sunshine.sh start
+          # a moving, noisy test picture over the whole screen: every frame is full of data, so
+          # video packets are full size and loss hits real frames (a still desktop sends almost nothing)
+          (DISPLAY=:99 SDL_AUDIODRIVER=dummy nohup ffplay -hide_banner -loglevel error -an -noborder -left 0 -top 0 \
+             -x 1280 -y 720 -f lavfi -i "testsrc2=size=1280x720:rate=60,noise=alls=14:allf=t" > work/ffplay.log 2>&1 &)
+          # idle cost, joined and nobody streaming: first lamina-hostlink with every Tailscale feature
+          # (as shipped before; named so no Lamina picks it), then the trimmed one the test uses
+          K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
+          (umask 077; mkdir -p work/hlfull; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$K" > work/hlfull/key)
+          nohup work/link/out/lamina-hostlink-full -dir work/hlfull/state -hostname measure-full -login-server http://127.0.0.1:8080 \
+            -authkey-file work/hlfull/key -stats "" -target 127.0.0.1 -log "$PWD/out/e2e-link/hostlink-full.log" \
+            > out/e2e-link/hostlink-full.stderr 2>&1 &
+          for i in $(seq 60); do grep -q "on Lamina Link as" out/e2e-link/hostlink-full.log 2>/dev/null && break; sleep 1; done
+          rm -f work/hlfull/key
+          sleep 20
+          sudo python3 build/e2e_link_idle.py 120 hostlink-every-feature out/e2e-link lamina-hostlink sunshine
+          echo "state folder (every feature):"; sudo ls -la work/hlfull/state || true
+          pkill -f lamina-hostlink-full || true
+          sleep 2
+          K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
+          (umask 077; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$K" > work/hl/key)
+          # TS_DEBUG_DISCO + -verbose: every disco ping/pong in hostlink-tsnet.log (why a path is direct or relayed)
+          TS_DEBUG_DISCO=true nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
+            -authkey-file work/hl/key -stats "" -target 127.0.0.1 -log "$PWD/out/e2e-link/hostlink.log" \
+            -verbose "$PWD/out/e2e-link/hostlink-tsnet.log" \
+            > out/e2e-link/hostlink.stderr 2>&1 &
+          for i in $(seq 60); do grep -q "on Lamina Link as" out/e2e-link/hostlink.log 2>/dev/null && break; sleep 1; done
+          rm -f work/hl/key
+          cat out/e2e-link/hostlink.log
+          sleep 20
+          sudo python3 build/e2e_link_idle.py 120 hostlink-trimmed out/e2e-link lamina-hostlink sunshine
+          echo "state folder (trimmed):"; sudo ls -la work/hl/state || true
+          sudo chown -R "$(id -u)" out/e2e-link
+          (bash build/ci_sunshine.sh pin 4242 3000 > out/e2e-link/acceptpin.log 2>&1 &)
+          sleep 3; pgrep -a ffplay || { cat work/ffplay.log; echo "no test picture"; exit 1; }
+
+      - name: "Stream over Lamina Link: connect, packet sizes, loss, direct vs relay"
+        run: |
+          K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
+          (umask 077; printf '%s\n' LAMINA_LINK=on LAMINA_LINK_SERVER=http://10.200.0.1:8080 "LAMINA_LINK_KEY=$K" \
+            LAMINA_HOST=192.0.2.1 LAMINA_PC_LABEL= LAMINA_PIN=4242 LAMINA_RES=1280x720 LAMINA_SCREEN=1280x720 \
+            LAMINA_FPS=60 LAMINA_BITRATE=10000 LAMINA_ABR=off LAMINA_STATS_REPORT=off LAMINA_UPDATE=off \
+            LAMINA_LAGMETER=0 > work/override-e2e.conf)
+          sudo python3 build/e2e_link.py work/lamina.qcow2 out/e2e-link --override work/override-e2e.conf --res 1280x720 \
+            || { rm -f work/override-e2e.conf; sudo chown -R "$(id -u)" out/e2e-link; exit 1; }
+          rm -f work/override-e2e.conf
+          sudo chown -R "$(id -u)" out/e2e-link
+
+      - name: The PC side's view
+        if: always()
+        run: |
+          tail -n 80 out/e2e-link/hostlink.log || true
+          cat out/e2e-link/acceptpin.log || true
+          pgrep -a sunshine || echo "Sunshine is not running"
+
+      - name: "No secrets in the results (the repo is public)"
+        id: nosecrets
+        if: always()
+        env:
+          NO_SECRETS_VARS: SUN_PASS
+        run: |
+          rm -f work/override-e2e.conf work/hl/key out/e2e-link/ctl.sock
+          python3 build/no_secrets.py out/e2e-link
+
+      - name: Upload numbers and text logs (no pictures)
+        if: always() && steps.nosecrets.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-link
+          path: |
+            out/e2e-link/*.log
+            out/e2e-link/*.txt
+            out/e2e-link/*.json
+          if-no-files-found: warn
+          retention-days: 14

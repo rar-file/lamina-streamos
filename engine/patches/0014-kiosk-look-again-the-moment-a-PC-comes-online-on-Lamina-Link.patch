@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] kiosk: look again the moment a PC comes online on Lamina Link
+
+The kiosk naps 3 s between looks for a PC; the nap now ends as soon as
+lamina-link rewrites /run/lamina/link-hosts (Lamina Link came up with a PC,
+a PC came or went), so the first look at a PC on Lamina Link is at once.
+---
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 2412c8d..c81178c 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -85,6 +85,24 @@ static void nap_ms(int ms) {
+   for (int i = 0; i < ms / 100 && !lm_switch_pc; i++) usleep(100000);
+ }
+ 
++/* Lamina Link's list of PCs (/run/lamina/link-hosts, or an older lamina-link's link-host) as it is
++ * now: lamina-link rewrites it (a new file renamed over: a new inode every time) the moment
++ * Lamina Link comes up or a PC comes or goes. */
++static long long link_sig(void) {
++  struct stat st;
++  long long s = 0;
++  if (stat("/run/lamina/link-hosts", &st) == 0)
++    s += (long long)st.st_ino * 1000003LL + (long long)st.st_mtime + st.st_size + 1;
++  if (stat("/run/lamina/link-host", &st) == 0)
++    s += ((long long)st.st_ino * 1000003LL + (long long)st.st_mtime + st.st_size + 1) * 3;
++  return s;
++}
++
++/* nap, but wake at once when that list changed since `sig` (a PC just came online on Link) */
++static void nap_link(int ms, long long sig) {
++  for (int i = 0; i < ms / 100 && !lm_switch_pc && link_sig() == sig; i++) usleep(100000);
++}
++
+ /* ------------------------------------------------------------------ which PC
+  * lamina-link lists every PC that is online on Lamina Link in /run/lamina/link-hosts, one
+  * "address node-name" per line (sorted). The PC chosen with Ctrl+Alt+Shift+N is remembered in
+@@ -1128,6 +1146,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   for (;;) {
+     char hn[128];
+     if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
++    long long sig = link_sig();                       /* Lamina Link's PCs, as we look now */
+     /* sound cards can finish probing a little after we start: look again twice */
+     if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
+       audio_tries++;
+@@ -1183,7 +1202,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+     }
+     if (!via) {
+       status("Connecting to %s...", !strncmp(node, "lamina-host-cloud", 17) ? "Cloud PC" : *label_cfg ? label_cfg : "your PC");
+-      nap_ms(3000);
++      nap_link(3000, sig);                            /* at once when a PC comes online on Lamina Link */
+       continue;
+     }
+     /* a cloud PC is "Cloud PC" everywhere; any other PC as before (this laptop's label, else its name) */

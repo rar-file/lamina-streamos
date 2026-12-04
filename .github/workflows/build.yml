@@ -93,6 +93,15 @@ jobs:
           assert rows and all(isinstance(r["decode_ms"], (int, float)) for r in rows), "bad stats report"
           PYCHK
 
+      - name: "Test boot 2b: adaptive sound delay: low latency that can't hold up switches to classic by itself, and the next session starts in classic"
+        run: |
+          printf 'LAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=20\nLAMINA_SELFTEST_AUDIO_GAP_MS=60\nLAMINA_LINK=off\n' > work/override-audio.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 150 --res "$LAMINA_RES" --override work/override-audio.conf \
+            --tag audio --root-script build/audio_test_root.sh \
+            --expect "audio: low latency on " --expect "underruns within 30 s at low latency: classic for " \
+            --expect "audio_mode=classic audio_fallbacks=1" --expect "lamina-test: restarting the kiosk" \
+            --expect "low latency did not hold up there"
+
       - name: USB stick image (raw, BIOS + UEFI)
         run: |
           mkdir -p out/usb

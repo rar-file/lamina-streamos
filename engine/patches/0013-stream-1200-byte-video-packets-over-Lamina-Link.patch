@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] stream: 1200-byte video packets over Lamina Link
+
+Lamina Link is a WireGuard tunnel with a 1280-byte MTU. moonlight-common-c
+counts its 100.64/10 addresses as the open internet and caps video packets at
+1024 bytes: no fragmentation, but ~15% more packets than needed. 1200 still
+fits (1200 + 16 + 8 + 20/40 <= 1280). LAMINA_LINK_PACKET_SIZE overrides it
+(up to 1392 for tests: above 1232 it fragments inside the tunnel). A LAN keeps
+1392, other addresses keep moonlight-common-c's cap.
+---
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index d700f92..2412c8d 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -31,6 +31,7 @@
+ #include <alsa/asoundlib.h>
+ #endif
+ 
++#include <arpa/inet.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <linux/kd.h>
+@@ -858,8 +859,46 @@ static void on_stage_failed(int stage, int err) {
+ 
+ static void on_started(void) { lm_mark("stream: connection started"); }
+ 
++/* Lamina Link: 100.64.0.0/10, or Tailscale's IPv6 fd7a:115c:a1e0::/48 */
++static bool on_link(const char *a) {
++  struct in_addr v4;
++  struct in6_addr v6;
++  static const unsigned char ts6[6] = { 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0 };
++  if (a && inet_pton(AF_INET, a, &v4) == 1) return (ntohl(v4.s_addr) & 0xFFC00000u) == 0x64400000u;
++  if (a && inet_pton(AF_INET6, a, &v6) == 1) return memcmp(v6.s6_addr, ts6, sizeof(ts6)) == 0;
++  return false;
++}
++
++/* Video packet size. Lamina Link is a WireGuard tunnel with a 1280-byte MTU; moonlight-common-c
++ * counts it as the open internet and caps video packets at 1024 bytes. That never fragments, but
++ * 1200 still fits (1200 + 16 video headers + 8 UDP + 20 IPv4 or 40 IPv6 <= 1280) and needs ~15%
++ * fewer packets for the same picture (less per-packet work on both ends, less tunnel overhead).
++ * LAMINA_LINK_PACKET_SIZE overrides it (multiple of 16; above 1232 it fragments: tests only). A LAN keeps 1392; any
++ * other address is left to moonlight-common-c (1024 over IPv4). */
++static void packet_size(PCONFIGURATION cfg, const char *addr) {
++  static int shown = -1;
++  int ps = 0;
++  if (on_link(addr)) {
++    ps = lm_env_int("LAMINA_LINK_PACKET_SIZE", 1200);
++    ps -= ps % 16;
++    if (ps > 1392) ps = 1392;
++    if (ps < 512) ps = 1024;
++    cfg->stream.streamingRemotely = STREAM_CFG_REMOTE;   /* what moonlight-common-c decides for 100.64/10 anyway */
++    cfg->stream.packetSize = ps;
++  } else {
++    cfg->stream.streamingRemotely = STREAM_CFG_AUTO;
++    cfg->stream.packetSize = 1392;                       /* moonlight's own default (capped for remote) */
++  }
++  if (ps != shown) {
++    if (ps) lm_mark("stream: video packets of %d bytes over Lamina Link (1280-byte tunnel)%s", ps,
++                    ps > 1232 ? ": TOO BIG, they will be fragmented inside the tunnel (a test setting)" : "");
++    shown = ps;
++  }
++}
++
+ static int start_connection(PSERVER_DATA server, PCONFIGURATION cfg) {
+   terminated = 0;
++  packet_size(cfg, server->serverInfo.address);
+ #ifdef HAVE_ALSA
+   lamina_audio_peer(server->serverInfo.address);   /* the remembered audio mode is per PC */
+ #endif
