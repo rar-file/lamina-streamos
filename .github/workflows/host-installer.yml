@@ -185,7 +185,9 @@ jobs:
           # "Display device configuration API is temporarily unavailable"), so 60 s while testing
           $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\LaminaLink'
           $p = (Get-ItemProperty $k).ImagePath
-          Set-ItemProperty $k -Name ImagePath -Value "$p -lock-after 60s"
+          # and no updates of its own from the real host-stable channel in the middle of a test (the
+          # self-update step points it at a test feed)
+          Set-ItemProperty $k -Name ImagePath -Value "$p -lock-after 60s -host-update off"
           Restart-Service LaminaLink
           Start-Sleep 5
           (Get-Service LaminaLink).Status
@@ -464,6 +466,90 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'uninstall left things behind' }
           } else { 'nothing installed' }
           Get-PnpDevice -Class Display | Select-Object FriendlyName, Status
+
+      - name: "Upgrade over Lamina Host 0.1.0 (as on a PC that has it): no new Link key, the same node, Sunshine's pairings and certificate kept, the same virtual display, every service running"
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          $Data = "$env:ProgramData\Lamina Host"; $Dest = "$env:ProgramFiles\Lamina Host"; $hl = "$Data\hostlink.log"
+          $name = "$env:LINK_NAME-up"
+          gh run download $env:UPGRADE_FROM_RUN -R ${{ github.repository }} -n lamina-host-setup -D old-pkg
+          if ($LASTEXITCODE) { throw "the package from run $env:UPGRADE_FROM_RUN is not there" }
+          # 1. the old Lamina Host, installed fresh with a Link key (as the owner's PC got it)
+          Set-Content -Path ci.key -Value $env:CI_KEY -NoNewline
+          ./old-pkg/install.ps1 -Package (Resolve-Path old-pkg) -LinkKeyFile (Resolve-Path ci.key) -LinkName $name -Force
+          Remove-Item ci.key
+          $u = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LaminaHost'
+          $v0 = (Get-ItemProperty $u).DisplayVersion
+          function Link-Ip($from) {
+            if (-not (Test-Path $hl)) { return $null }
+            $f = [IO.File]::Open($hl, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $t = (New-Object IO.StreamReader($f)).ReadToEnd() } finally { $f.Dispose() }
+            $t = $t.Substring([Math]::Min($from, $t.Length))
+            $m = [regex]::Matches($t, "on Lamina Link as $([regex]::Escape($name)) \(([0-9.]+)\)")
+            if ($m.Count) { $m[$m.Count - 1].Groups[1].Value } else { $null }
+          }
+          $t = Get-Date; while (-not (Link-Ip 0) -and ((Get-Date) - $t).TotalSeconds -lt 90) { Start-Sleep 3 }
+          $ip0 = Link-Ip 0
+          if (-not $ip0) { throw "$v0 did not come up on Lamina Link" }
+          # 2. a paired Lamina in its Sunshine (a test certificate, as a real pairing leaves it)
+          Stop-Service LaminaHost -Force
+          $st = (Get-ChildItem -Recurse "$Dest\sunshine" -Filter sunshine_state.json | Select-Object -First 1).FullName
+          if (-not $st) { throw 'no sunshine_state.json' }
+          & openssl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\pk.pem" -out "$env:RUNNER_TEMP\pc.pem" -days 2 -subj '/CN=ci-paired-lamina' 2>$null
+          Remove-Item -Force "$env:RUNNER_TEMP\pk.pem"
+          $j = Get-Content $st -Raw | ConvertFrom-Json
+          if (-not $j.root.uniqueid) { $j.root | Add-Member -Force uniqueid ([guid]::NewGuid().ToString().ToUpper()) }
+          $uuid = [guid]::NewGuid().ToString().ToUpper()
+          $pair = [pscustomobject]@{ name = 'ci-paired-lamina'; cert = (Get-Content "$env:RUNNER_TEMP\pc.pem" -Raw).Replace("`r`n", "`n"); uuid = $uuid; enabled = $true }
+          $j.root | Add-Member -Force named_devices @($pair)
+          $j | ConvertTo-Json -Depth 8 | Set-Content -Encoding ascii $st
+          Start-Service LaminaHost
+          $c = @{}; Get-Content "$Data\sunshine-creds.txt" | ForEach-Object { $k, $v = $_ -split '=', 2; $c[$k] = $v }
+          $auth = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($c['SUNSHINE_USER']):$($c['SUNSHINE_PASS'])")) }
+          $c = $null
+          function Paired {
+            $t = Get-Date
+            while (((Get-Date) - $t).TotalSeconds -lt 90) {
+              try { $l = (Invoke-RestMethod -SkipCertificateCheck -Headers $auth -TimeoutSec 5 https://localhost:47990/api/clients/list).named_certs; return @($l | Where-Object uuid -eq $uuid).Count } catch { Start-Sleep 3 }
+            }
+            return -1
+          }
+          $p0 = Paired
+          if ($p0 -ne 1) { throw "the test pairing is not in $v0's Sunshine ($p0)" }
+          $uid0 = (Get-Content $st -Raw | ConvertFrom-Json).root.uniqueid
+          $cert0 = (Get-FileHash "$Data\sunshine-credentials\cacert.pem").Hash
+          $vdd0 = @(Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' })
+          $cam0 = "$((Get-Service LaminaCam -ErrorAction SilentlyContinue).Status)"
+          "before: Lamina Host $v0; Lamina Link $name at $ip0; 1 paired Lamina; virtual displays $($vdd0.Count)"
+          # 3. the upgrade, as the owner runs it: no key, no -Force (the port check sees its own Sunshine)
+          $from = (Get-Item $hl).Length
+          ./LaminaHost/install.ps1 -Package (Resolve-Path LaminaHost) -LinkName $name
+          $v1 = (Get-ItemProperty $u).DisplayVersion
+          $t = Get-Date; while (-not (Link-Ip $from) -and ((Get-Date) - $t).TotalSeconds -lt 90) { Start-Sleep 3 }
+          $ip1 = Link-Ip $from
+          $p1 = Paired
+          $vdd1 = @(Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' })
+          $svc = Get-Service LaminaHost, LaminaLink -ErrorAction SilentlyContinue
+          $cam1 = "$((Get-Service LaminaCam -ErrorAction SilentlyContinue).Status)"
+          $bin = (& sc.exe qc LaminaLink | Select-String BINARY_PATH_NAME).Line
+          $r = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:47989/serverinfo).StatusCode } catch { 0 }
+          $checks = [ordered]@{
+            "version $v0 -> $v1" = ($v1 -eq (Get-Content LaminaHost/VERSION).Trim() -and $v1 -ne $v0)
+            "the same Lamina Link node, no new key ($ip0 -> $ip1)" = ($ip1 -eq $ip0 -and $bin -notmatch 'authkey' -and -not (Test-Path "$Data\link.key"))
+            "Sunshine's pairing kept ($p1 of 1)" = ($p1 -eq 1)
+            "Sunshine's identity and certificate kept" = ((Get-Content $st -Raw | ConvertFrom-Json).root.uniqueid -eq $uid0 -and (Get-FileHash "$Data\sunshine-credentials\cacert.pem").Hash -eq $cert0)
+            "the same virtual display ($($vdd1.Count))" = ($vdd1.Count -eq 1 -and $vdd1[0].InstanceId -eq $vdd0[0].InstanceId -and $vdd1[0].Status -eq 'OK')
+            "services running ($(($svc | ForEach-Object { "$($_.Name) $($_.Status)" }) -join ', '); LaminaCam $cam0 -> $cam1)" = (@($svc | Where-Object Status -ne 'Running').Count -eq 0 -and @($svc).Count -eq 2 -and $cam1 -eq $cam0)
+            "Sunshine answers ($r)" = ($r -eq 200)
+          }
+          $checks.GetEnumerator() | ForEach-Object { "$(if ($_.Value) { 'ok  ' } else { 'FAIL' }) $($_.Key)" }
+          $auth = $null
+          Remove-Item -Force "$env:RUNNER_TEMP\pc.pem" -ErrorAction SilentlyContinue
+          & "$Dest\uninstall.ps1"
+          if (@($checks.Values | Where-Object { -not $_ }).Count) { throw 'the upgrade over the old Lamina Host is not clean' }
 
       - name: "No secrets in the host's log"
         id: nosecrets

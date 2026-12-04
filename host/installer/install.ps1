@@ -15,6 +15,9 @@
      rules are added.
 
   Usage: install.ps1 -LinkKeyFile <file with the Lamina Link pre-auth key> [-LinkName lamina-host-office]
+  Over an installed Lamina Host (an upgrade): install.ps1 [-LinkName <its name>], no key: the PC keeps
+  its Lamina Link node and name, Sunshine's pairings and certificate, and the virtual display.
+  What it did is in %TEMP%\lamina-host-install.log.
 #>
 param(
     [string]$Package = $PSScriptRoot,
@@ -45,6 +48,10 @@ $Data = Join-Path $env:ProgramData 'Lamina Host'
 $Sun = Join-Path $Dest 'sunshine'
 . (Join-Path $Package 'vdd.ps1')
 function Step($t) { Write-Host "== $t" }
+# what this run did, for the person who ran it (the elevated window closes at the end); no keys or
+# passwords are ever written to the screen
+try { Start-Transcript -Path (Join-Path $env:TEMP 'lamina-host-install.log') -Force | Out-Null } catch {}
+Write-Host "Lamina Host $Version from $Package"
 
 # ---------------------------------------------------------------- checks
 $listen = Get-NetTCPConnection -LocalPort 47989 -State Listen -ErrorAction SilentlyContinue
@@ -59,9 +66,11 @@ if ($LinkName -notmatch '^[a-z0-9][a-z0-9-]{0,62}$') { throw "bad Lamina Link na
 
 # ---------------------------------------------------------------- files
 Step 'files'
-foreach ($s in 'LaminaLink', 'LaminaHost') {
+foreach ($s in 'LaminaLink', 'LaminaHost', 'LaminaCam', 'FrameServerMonitor', 'FrameServer') {
     if (Get-Service $s -ErrorAction SilentlyContinue) { Stop-Service $s -Force -ErrorAction SilentlyContinue }
 }
+$was = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LaminaHost' -ErrorAction SilentlyContinue
+if ($was) { Write-Host "upgrading Lamina Host $($was.DisplayVersion) (Lamina Link state, Sunshine's pairings and certificate stay)" }
 New-Item -ItemType Directory -Force -Path $Dest, $Data, (Join-Path $Data 'link'), $Sun, (Join-Path $Dest 'link'), (Join-Path $Dest 'licenses') | Out-Null
 & icacls.exe $Data /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null   # keys and passwords
 Copy-Item -Recurse -Force (Join-Path $Package 'sunshine\*') $Sun
@@ -198,14 +207,20 @@ Add-Content -Encoding ascii $conf "output_name = $($vdd.device_id)"
 Restart-Service LaminaHost
 for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $certDir 'cacert.pem')); $i++) { Start-Sleep 1 }
 if (-not (Test-Path (Join-Path $certDir 'cacert.pem'))) { Write-Warning 'Lamina Host has not made its certificate yet: pairing by pattern stays off until LaminaLink restarts' }
+$hl = Join-Path $Data 'hostlink.log'
+$hlFrom = if (Test-Path $hl) { (Get-Item $hl).Length } else { 0 }
 Start-Service LaminaLink
 if (Get-Service LaminaCam -ErrorAction SilentlyContinue) { Start-Service LaminaCam }
-$hl = Join-Path $Data 'hostlink.log'
 $deadline = (Get-Date).AddSeconds(90)
 $up = $false
 while ((Get-Date) -lt $deadline -and -not $up) {
     Start-Sleep 2
-    $up = (Test-Path $hl) -and (Select-String -Path $hl -Pattern 'on Lamina Link as' -Quiet)
+    if (Test-Path $hl) {
+        $f = [IO.File]::Open($hl, 'Open', 'Read', 'ReadWrite, Delete')   # Lamina Link has it open
+        try { $t = (New-Object IO.StreamReader($f)).ReadToEnd() } finally { $f.Dispose() }
+        if ($t.Length -lt $hlFrom) { $hlFrom = 0 }
+        $up = $t.Substring([Math]::Min($hlFrom, $t.Length)).Contains('on Lamina Link as')
+    }
 }
 if ($up) {
     Remove-Item -Force (Join-Path $Data 'link.key') -ErrorAction SilentlyContinue   # joined: the key is not needed again
@@ -226,3 +241,4 @@ Set-ItemProperty $u UninstallString "`"$ps`" -NoProfile -ExecutionPolicy Bypass 
 Set-ItemProperty $u NoModify 1
 Set-ItemProperty $u NoRepair 1
 Write-Host "Lamina Host $Version installed."
+try { Stop-Transcript | Out-Null } catch {}
