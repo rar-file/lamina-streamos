@@ -18,8 +18,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build engine (debian:trixie container)
         run: bash build/build_me.sh
-      - name: Upload engine
+      - name: "No secrets in the upload (the repo is public)"
+        id: nosecrets
         if: always()
+        run: python3 build/no_secrets.py work/me-root work/me-build.log work/me-runtime-packages.txt
+      - name: Upload engine
+        if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: engine
