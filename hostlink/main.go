@@ -51,11 +51,16 @@ func main() {
 	keyFile := flag.String("authkey-file", "", "file holding LAMINA_LINK_HOST_KEY=<pre-auth key> (only needed to join the first time)")
 	target := flag.String("target", "127.0.0.1", "where Sunshine listens")
 	portOffset := flag.Int("port-offset", 0, "Sunshine's ports are the standard ones plus this (a second Sunshine with a different base port)")
+	udpPort := flag.Int("link-port", 0, "the UDP port Lamina Link (WireGuard) uses on this machine; 0 = any. A fixed one can be forwarded by the router, so Laminas reach this PC directly instead of through a relay")
+	alsoOffset := flag.Int("also-offset", 0, "also forward a second Sunshine on the standard ports plus this (e.g. 100: the PC's second screen for a Lamina's monitor)")
 	logFile := flag.String("log", "", "log file (default: <dir>/../hostlink.log)")
 	verbose := flag.String("verbose", "", "also write tsnet's own log to this file")
 	stats := flag.String("stats", "100.73.177.8:47901", "where the stats receiver listens (Lamina's 5-second reports, tcp 47901); empty = off")
 	sunCreds := flag.String("sunshine-creds", "", "file with SUNSHINE_USER= / SUNSHINE_PASS= lines: lets Lamina Host accept pairings (copy the pattern); empty = off")
 	sunCA := flag.String("sunshine-ca", "", "Sunshine's config/credentials/cacert.pem, to pin its web API's TLS")
+	lockOn := flag.Bool("lock-on-leave", true, "lock this PC when its Lamina's lid closes, or when a Lamina that was streaming is gone for -lock-after")
+	lockAfter := flag.Duration("lock-after", 20*time.Second, "how long a streaming Lamina may be silent before this PC locks")
+	lockCmd := flag.String("lock-cmd", "", "lock with this command instead (no shell), e.g. \"loginctl lock-sessions\" on a Linux PC")
 	tryWindow := flag.Bool("try-window", false, "show the pairing window once with the demo pattern 101011100 (top row: left and right; middle: centre and right; bottom: left), print the result, exit")
 	flag.Parse()
 	if *tryWindow {
@@ -97,6 +102,7 @@ func main() {
 			Hostname:   *name,
 			ControlURL: *server,
 			AuthKey:    readKey(*keyFile),
+			Port:       uint16(*udpPort),
 			Logf:       func(string, ...any) {}, // tsnet's own chatter stays out of our log (see -verbose)
 			UserLogf:   log.Printf,
 		}
@@ -121,27 +127,50 @@ func main() {
 		}
 		log.Printf("on Lamina Link as %s (%s)", *name, ip4)
 
+		lc, err := s.LocalClient()
+		if err != nil {
+			log.Fatal(err)
+		}
+		// lock on leave: this PC locks when its Lamina's lid closes or the Lamina vanishes
+		pres := newPresence(*lockOn, *lockAfter, lockScreen(*lockCmd))
+		pres.nameOf = func(ip string) string {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if who, err := lc.WhoIs(ctx, ip); err == nil && who.Node != nil {
+				return who.Node.Hostinfo.Hostname()
+			}
+			return ""
+		}
+		go pres.run()
+		go watchPeers(lc)
+		log.Printf("lock: %s", pres.mode())
+
 		// With a port offset (a second Sunshine), listen on the standard ports (the first request
 		// always goes to 47989) AND on that Sunshine's own ports, which it hands out itself (HTTPS
 		// in serverinfo, RTSP in the launch reply, the stream ports in the RTSP replies).
-		offsets := []int{0}
+		type fwd struct{ listen, to int } // listen on port+listen, forward to port+to
+		offsets := []fwd{{0, *portOffset}}
 		if *portOffset != 0 {
-			offsets = append(offsets, *portOffset)
+			offsets = append(offsets, fwd{*portOffset, *portOffset})
 		}
-		for _, off := range offsets {
+		if *alsoOffset != 0 { // the second screen's Sunshine (docs/second-screen.md)
+			offsets = append(offsets, fwd{*alsoOffset, *alsoOffset})
+		}
+		for _, o := range offsets {
+			off := o.listen
 			for _, p := range tcpPorts {
 				ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p+off))
 				if err != nil {
 					log.Fatalf("tcp %d: %v", p+off, err)
 				}
-				go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+*portOffset)))
+				go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+o.to)), idleFor(p))
 			}
 			for _, p := range udpPorts {
 				pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p+off)))
 				if err != nil {
 					log.Fatalf("udp %d: %v", p+off, err)
 				}
-				go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset})
+				go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + o.to}, pres.packet)
 			}
 		}
 		if *stats != "" {
@@ -149,28 +178,41 @@ func main() {
 			if err != nil {
 				log.Fatalf("tcp 47901: %v", err)
 			}
-			go serveTCP(ln, *stats)
+			go serveTCP(ln, *stats, idleFor(47901))
 		}
 		log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
 
-		lc, err := s.LocalClient()
-		if err != nil {
-			log.Fatal(err)
+		// Lamina Host on tcp 47903 (Lamina Link only): /v1/lock (lid closed), /v1/pair (copy the pattern)
+		mux := http.NewServeMux()
+		mux.Handle("/v1/lock", &lockHandler{pres: pres, caller: func(ctx context.Context, remote string) (string, bool) {
+			return laminaCaller(ctx, lc, remote)
+		}})
+		isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
+		mux.Handle("/v1/line/", &lineHandler{caller: isLamina}) // line check: throughput
+		if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
+			log.Printf("line check: udp %d: %v", linePort, err)
+		} else { // line check: round trips
+			go serveEcho(epc, func(ip string) bool {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, ok := isLamina(ctx, ip)
+				return ok
+			})
 		}
-		// Lamina Host pairing (copy the pattern): on Lamina Link only, tcp 47903
 		if *sunCreds != "" {
 			sun, err := newSunshine(*sunCreds, *sunCA)
 			if err != nil {
 				log.Printf("pairing off: %v", err)
 			} else {
-				ln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
-				if err != nil {
-					log.Fatalf("tcp %d: %v", pairPort, err)
-				}
-				go http.Serve(ln, &pairer{lc: lc, sun: sun})
+				mux.Handle("/v1/pair", &pairer{lc: lc, sun: sun})
 				log.Printf("pairing: Lamina Host answers on tcp %d (Lamina Link only; copy the pattern)", pairPort)
 			}
 		}
+		hln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
+		if err != nil {
+			log.Fatalf("tcp %d: %v", pairPort, err)
+		}
+		go http.Serve(hln, mux)
 		for {
 			report(ctx, lc)
 			time.Sleep(30 * time.Second)
@@ -199,7 +241,7 @@ func readKey(path string) string {
 	return ""
 }
 
-func serveTCP(ln net.Listener, to string) {
+func serveTCP(ln net.Listener, to string, idle time.Duration) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -215,9 +257,12 @@ func serveTCP(ln net.Listener, to string) {
 				return
 			}
 			defer d.Close()
+			ip := remoteIP(c) // closed at once if this Lamina leaves Lamina Link (conntrack.go)
+			tracked.add(ip, c, d)
+			defer tracked.remove(ip, c, d)
 			done := make(chan error, 2)
-			go func() { err := pipe(d, c); closeWrite(d); done <- err }()
-			go func() { err := pipe(c, d); closeWrite(c); done <- err }()
+			go func() { err := pipe(d, c, idle); closeWrite(d); done <- err }()
+			go func() { err := pipe(c, d, idle); closeWrite(c); done <- err }()
 			if err := <-done; err != nil && !errors.Is(err, io.EOF) {
 				c.Close() // a stuck or idle side: end both, so nobody waits on it for ever
 				d.Close()
@@ -227,14 +272,26 @@ func serveTCP(ln net.Listener, to string) {
 	}
 }
 
+// idleFor: how long a relayed connection may carry no data. 6 min in general (a pairing request on
+// the HTTP port waits up to 5 min for its PIN); 30 s on Sunshine's HTTPS port, whose requests are
+// all short. Sunshine's HTTPS server has been seen waiting on one silent client connection (CI and
+// the cloud PC, 4 Dec 2026: 2 to 6 minutes in which no Lamina could connect, pair or resume); the
+// stall ended exactly when that connection was closed.
+func idleFor(basePort int) time.Duration {
+	if basePort == 47984 {
+		return 30 * time.Second
+	}
+	return 6 * time.Minute
+}
+
 // pipe copies src to dst. A write that cannot finish within 15 s (the Lamina vanished, so nothing
-// drains the connection) or 6 minutes without any data ends the connection. Without this, the
+// drains the connection) or idle without any data ends the connection. Without this, the
 // Sunshine thread writing a reply to a vanished Lamina blocks for ever: seen overnight 4 Dec, when
 // Sunshine's HTTPS server stopped answering everyone until it was restarted.
-func pipe(dst, src net.Conn) error {
+func pipe(dst, src net.Conn, idle time.Duration) error {
 	buf := make([]byte, 32<<10)
 	for {
-		src.SetReadDeadline(time.Now().Add(6 * time.Minute)) // a pairing request waits up to 5 min for its PIN
+		src.SetReadDeadline(time.Now().Add(idle))
 		n, err := src.Read(buf)
 		if n > 0 {
 			dst.SetWriteDeadline(time.Now().Add(15 * time.Second))
@@ -256,10 +313,11 @@ func closeWrite(c net.Conn) {
 
 // One local UDP socket per remote (Lamina) address, so Sunshine sees a stable peer per client
 // and its replies find their way back.
-func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
+func serveUDP(pc net.PacketConn, to *net.UDPAddr, seen func(ip string)) {
 	type sess struct {
 		local          *net.UDPConn
 		last           time.Time
+		lastSeen       time.Time     // last time the presence tracker heard of it
 		pkts, bytes    atomic.Uint64 // PC -> Lamina, since the last report
 		werr           atomic.Uint64 // sends into Lamina Link that failed
 		peakPkts, peak atomic.Uint64 // the busiest 100 ms in the report window
@@ -348,7 +406,16 @@ func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
 			}(s, raddr)
 		}
 		s.last = time.Now()
+		tell := s.last.Sub(s.lastSeen) > 500*time.Millisecond
+		if tell {
+			s.lastSeen = s.last
+		}
 		mu.Unlock()
+		if tell && seen != nil { // a Lamina is streaming (lock on leave)
+			if ua, ok := raddr.(*net.UDPAddr); ok {
+				seen(ua.IP.String())
+			}
+		}
 		s.local.Write(buf[:n])
 	}
 }
