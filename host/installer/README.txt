@@ -11,6 +11,9 @@ What it adds:
  - Service "Lamina Host": the streaming host (Sunshine with Lamina's patches). It runs from boot,
    so the lock screen and Windows' permission prompts can be streamed too.
  - Service "Lamina Link": this PC's node on Lamina Link. Only your Laminas can reach it.
+   It also locks this PC when you close your Lamina's lid, or when a Lamina that was streaming
+   has been gone for 20 seconds (so nobody walks up to an unlocked PC). To turn that off, add
+   -lock-on-leave=false to the "Lamina Link" service's command line.
  - A virtual display. While a Lamina streams, it is the PC's only screen, at the Lamina's own size
    (16:10, no black bars). Your monitor can be off, and it comes back when the stream ends.
  - Pairing a new Lamina: a window on this PC's screen asks you to tap the squares the Lamina
