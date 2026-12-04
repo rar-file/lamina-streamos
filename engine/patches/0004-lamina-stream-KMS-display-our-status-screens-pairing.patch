@@ -5,18 +5,19 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  lag meter, self-test
 
 ---
- CMakeLists.txt           |  16 +
- src/lamina/lamina.h      | 128 +++++++
- src/lamina/lm_display.c  | 470 +++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 739 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 219 ++++++++++++
- src/lamina/lm_selftest.c | 120 +++++++
- src/lamina/lm_stats.c    | 498 ++++++++++++++++++++++++++
- src/lamina/lm_text.c     | 227 ++++++++++++
+ CMakeLists.txt           |  17 +
+ src/lamina/lamina.h      | 148 ++++++++
+ src/lamina/lm_display.c  | 470 ++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 766 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 219 +++++++++++
+ src/lamina/lm_selftest.c | 120 ++++++
+ src/lamina/lm_stats.c    | 498 +++++++++++++++++++++++++
+ src/lamina/lm_text.c     | 386 ++++++++++++++++++++
  src/lamina/lm_util.c     |  68 ++++
- src/lamina/lm_video.c    | 415 ++++++++++++++++++++++
+ src/lamina/lm_video.c    | 415 +++++++++++++++++++++
+ src/lamina/lm_wifi.c     | 596 ++++++++++++++++++++++++++++++
  src/main.c               |  11 +
- 11 files changed, 2911 insertions(+)
+ 12 files changed, 3714 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -26,12 +27,13 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  create mode 100644 src/lamina/lm_text.c
  create mode 100644 src/lamina/lm_util.c
  create mode 100644 src/lamina/lm_video.c
+ create mode 100644 src/lamina/lm_wifi.c
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2be10fd..0ffd283 100644
+index 2be10fd..2864a27 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -195,6 +195,22 @@ if (SOFTWARE_FOUND)
+@@ -195,6 +195,23 @@ if (SOFTWARE_FOUND)
    endif()
  endif()
  
@@ -46,7 +48,8 @@ index 2be10fd..0ffd283 100644
 +  list(APPEND MOONLIGHT_DEFINITIONS HAVE_LAMINA)
 +  list(APPEND MOONLIGHT_OPTIONS LAMINA)
 +  target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
-+                 ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c)
++                 ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c
++                 ./src/lamina/lm_wifi.c)
 +  target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
 +  target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
 +endif()
@@ -56,10 +59,10 @@ index 2be10fd..0ffd283 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..07a494b
+index 0000000..e193357
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,148 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -129,6 +132,25 @@ index 0000000..07a494b
 +int  text_overlay_bottom(int screen_h);         /* last screen row the meter panel can cover */
 +int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row */
 +
++/* ------------------------------------------------------------------ lm_wifi.c */
++#define LM_WIFI_ROWS 4                          /* networks on screen at once (the list scrolls) */
++#define LM_WIFI_SSID 64
++enum { LM_WIFI_FIELD_NONE, LM_WIFI_FIELD_PASSWORD, LM_WIFI_FIELD_SAVED, LM_WIFI_FIELD_OPEN, LM_WIFI_FIELD_CONNECTED };
++typedef struct {
++  char title[96];                               /* "Choose your Wi-Fi", "Connecting to X...", ... */
++  int n;
++  struct { char ssid[LM_WIFI_SSID]; int bars; bool selected; } row[LM_WIFI_ROWS];
++  int field, pw_len;                            /* the password field: what it shows */
++  char hint[64];                                /* bottom line */
++} lm_wifi_view;
++void wifi_start(void);                          /* watcher: shows the screen when there is no network */
++void wifi_toggle(const char *why);              /* Ctrl+Alt+Shift+W */
++bool wifi_visible(void);
++uint64_t wifi_version(void);                    /* +1 on every change of the screen */
++void wifi_view(lm_wifi_view *v);
++bool wifi_key(int code, int value, int modifiers);   /* evdev key hook: true = the key was ours */
++void text_wifi_screen(lm_canvas *c, const lm_wifi_view *v);
++
 +/* ------------------------------------------------------------------ lm_stats.c */
 +#define LM_OVERLAY_LINES 15
 +#define LM_OVERLAY_CHARS 32
@@ -188,6 +210,7 @@ index 0000000..07a494b
 +/* hooks into upstream code (evdev.c / sdl input) */
 +extern bool evdev_kiosk_mode;                   /* never quit on Ctrl+Alt+Shift+Q; keep devices grabbed */
 +extern void (*evdev_hotkey_handler)(int key);   /* Ctrl+Alt+Shift+<key> */
++extern bool (*evdev_key_hook)(int code, int value, int modifiers);  /* keys for our own screens */
 diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
 new file mode 100644
 index 0000000..c65f9ac
@@ -666,10 +689,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..46ddee2
+index 0000000..a9ac754
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,766 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -762,7 +785,9 @@ index 0000000..46ddee2
 +static void *ui_main(void *arg) {
 +  (void)arg;
 +  uint64_t drawn_seq = UINT64_MAX, drawn_ver = 0;
-+  int drawn_ov = -1, drawn_label = -1;
++  int drawn_ov = -1, drawn_label = -1, drawn_wv = -1;
++  uint64_t drawn_wver = 0;
++  char drawn_wtitle[96] = "";
 +  for (;;) {
 +    char text[256];
 +    pthread_mutex_lock(&ui_mu);
@@ -779,15 +804,23 @@ index 0000000..46ddee2
 +    uint64_t seq = ui_seq;
 +    pthread_mutex_unlock(&ui_mu);
 +
-+    if (lm_video_live) { drawn_seq = UINT64_MAX; continue; }    /* the stream owns the screen */
++    int wv = wifi_visible();
++    if (lm_video_live && !wv) { drawn_seq = UINT64_MAX; drawn_wv = -1; continue; }   /* the stream owns the screen */
 +    int ov = lm_overlay_on;
-+    uint64_t ver = stats_overlay_version();
++    uint64_t ver = stats_overlay_version(), wver = wifi_version();
 +    int label = lm_now_us() < lm_label_until ? lm_pace_mode : -1;      /* "Fast"/"Smooth"/"Auto" */
-+    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label) continue;
++    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label &&
++        wv == drawn_wv && (!wv || wver == drawn_wver)) continue;
 +    uint64_t t_draw = lm_now_us();
 +    lm_canvas *c = disp_acquire();
 +    if (!c) continue;                                         /* try again next round */
-+    text_status_screen(c, text);
++    lm_wifi_view wview;
++    if (wv) {
++      wifi_view(&wview);
++      text_wifi_screen(c, &wview);
++    } else {
++      text_status_screen(c, text);
++    }
 +    if (ov) text_overlay(c);
 +    if (label >= 0) text_label(c, pacer_mode_name(label));
 +    lm_tag tag = { .video = false, .t_start = 0 };
@@ -795,7 +828,14 @@ index 0000000..46ddee2
 +    if (label >= 0 && label != drawn_label)
 +      lm_mark("label shown: %s (status screen redrawn in %.0f ms)", pacer_mode_name(label), (lm_now_us() - t_draw) / 1000.0);
 +    drawn_label = label;
-+    if (seq != drawn_seq) lm_mark("splash shown: %s", text);
++    if (wv && strcmp(wview.title, drawn_wtitle)) {
++      lm_mark("wifi drawn: %s", wview.title);
++      snprintf(drawn_wtitle, sizeof(drawn_wtitle), "%s", wview.title);
++    }
++    if (!wv) drawn_wtitle[0] = 0;
++    if (!wv && (seq != drawn_seq || drawn_wv == 1)) lm_mark("splash shown: %s", text);
++    drawn_wv = wv;
++    drawn_wver = wver;
 +    drawn_seq = seq;
 +    drawn_ov = ov;
 +    drawn_ver = ver;
@@ -826,6 +866,8 @@ index 0000000..46ddee2
 +  } else if (key == 'S') {
 +    pacer_cycle();          /* Fast -> Smooth -> Auto, label for a second */
 +    lamina_ui_kick();
++  } else if (key == 'W') {
++    wifi_toggle("hotkey");  /* the Wi-Fi screen; a running stream ends while it is up */
 +  }
 +}
 +
@@ -1216,6 +1258,10 @@ index 0000000..46ddee2
 +  while (!terminated) {
 +    usleep(100000);
 +    uint64_t now = lm_now_us();
++    if (wifi_visible()) {
++      lm_mark("stream: ending for the Wi-Fi screen");
++      break;
++    }
 +    if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
 +      lm_mark("stream: timeout (no video)");
 +      break;
@@ -1249,8 +1295,9 @@ index 0000000..46ddee2
 +  LiStopConnection();                /* safe even if a failed switch already stopped it */
 +  stats_stream_end();
 +  session_state("idle");
-+  lm_mark("stream: ended (%s %d)", terminated ? "code" : failed ? "switch" : "timeout", terminated ? term_code : 0);
-+  sleep(3);
++  lm_mark("stream: ended (%s %d)", terminated ? "code" : failed ? "switch" : wifi_visible() ? "wifi" : "timeout",
++          terminated ? term_code : 0);
++  for (int i = 0; i < 30 && !wifi_visible(); i++) usleep(100000);
 +}
 +
 +/* ------------------------------------------------------------------ main */
@@ -1266,6 +1313,7 @@ index 0000000..46ddee2
 +  lm_overlay_on = lm_env_int("LAMINA_LAGMETER", 0) != 0;
 +  evdev_kiosk_mode = true;
 +  evdev_hotkey_handler = hotkey;
++  evdev_key_hook = wifi_key;
 +
 +  const char *rt = lm_env("XDG_RUNTIME_DIR", "/tmp");
 +  char rundir[400];
@@ -1287,6 +1335,7 @@ index 0000000..46ddee2
 +  pthread_t ui;
 +  pthread_create(&ui, NULL, ui_main, NULL);
 +  status("Connecting...");
++  wifi_start();
 +  lm_mark("session started host=%s engine=lamina-stream", host);
 +  curl_global_init(CURL_GLOBAL_DEFAULT);
 +
@@ -1341,6 +1390,7 @@ index 0000000..46ddee2
 +  bool probe_only = lm_env_int("LAMINA_PROBE_ONLY", 0) != 0;     /* test hook: reach the PC, never pair */
 +  for (;;) {
 +    char hn[128];
++    if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
 +    /* sound cards can finish probing a little after we start: look again twice */
 +    if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
 +      audio_tries++;
@@ -2266,10 +2316,10 @@ index 0000000..5c53752
 +}
 diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
 new file mode 100644
-index 0000000..654a30e
+index 0000000..3af7f35
 --- /dev/null
 +++ b/src/lamina/lm_text.c
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,386 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -2288,6 +2338,7 @@ index 0000000..654a30e
 +#include <ft2build.h>
 +#include FT_FREETYPE_H
 +
++#include <math.h>
 +#include <pthread.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -2298,7 +2349,7 @@ index 0000000..654a30e
 +#define C_GREY 0x86868Bu
 +
 +static FT_Library lib;
-+static FT_Face f_word, f_text;
++static FT_Face f_word, f_text, f_more;      /* f_more: DejaVu Sans, for what the pixel fonts lack */
 +static bool ready;
 +static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 +
@@ -2316,6 +2367,8 @@ index 0000000..654a30e
 +    lm_mark("text: fonts missing in %s", dir);
 +    return -1;
 +  }
++  if (FT_New_Face(lib, lm_env("LAMINA_FONT_FALLBACK", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0, &f_more))
++    f_more = NULL;
 +  ready = true;
 +  return 0;
 +}
@@ -2415,6 +2468,162 @@ index 0000000..654a30e
 +  draw(c, f_text, text_px, x + pad, y + pad, word, C_FG, C_BG);
 +  pthread_mutex_unlock(&mu);
 +  return y + h;
++}
++
++/* ------------------------------------------------------------------ the Wi-Fi screen
++ * Design A as approved (16_software/streamos_v0/design/wifi_mock.py): the mock's 960x600 frame
++ * scaled to the screen, same positions, sizes and colours; everything in the pixel font. */
++#define C_PANEL 0x38393Du      /* (56,57,61)    selected row, password field */
++#define C_LINE  0x4A4B50u      /* (74,75,80)    outlines, empty signal bars */
++#define C_WGREY 0x96969Cu      /* (150,150,156) the mock's grey */
++#define C_DIM   0x64646Au      /* (100,100,106) the hint line */
++
++static unsigned u8_next(const unsigned char **p) {
++  const unsigned char *s = *p;
++  unsigned c = *s++;
++  int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
++  if (extra) c &= 0x3F >> extra;
++  while (extra-- > 0 && (*s & 0xC0) == 0x80) c = (c << 6) | (*s++ & 0x3F);
++  *p = s;
++  return c;
++}
++
++/* which face draws code point cp: the pixel font, else the solid pixel font, else DejaVu */
++static FT_Face face_for(FT_Face f, unsigned cp) {
++  if (FT_Get_Char_Index(f, cp)) return f;
++  if (FT_Get_Char_Index(f_text, cp)) return f_text;
++  if (f_more && FT_Get_Char_Index(f_more, cp)) return f_more;
++  return f;
++}
++
++static void sizes(FT_Face f, int px) {
++  FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px);
++  FT_Set_Pixel_Sizes(f_text, 0, (FT_UInt)px);
++  if (f_more) FT_Set_Pixel_Sizes(f_more, 0, (FT_UInt)px);
++}
++
++static double width_u8(FT_Face f, int px, const char *str) {
++  sizes(f, px);
++  long adv = 0;
++  for (const unsigned char *p = (const unsigned char *)str; *p;) {
++    unsigned cp = u8_next(&p);
++    FT_Face g = face_for(f, cp);
++    if (!FT_Load_Char(g, cp, FT_LOAD_DEFAULT)) adv += g->glyph->advance.x;
++  }
++  return adv / 64.0;
++}
++
++/* PIL's anchors: ha 'l' (left) or 'm' (centre), va 'm' (halfway between ascender and descender) */
++static void text_at(lm_canvas *c, FT_Face f, int px, double x, double y, char ha, const char *str, uint32_t fg, uint32_t bg) {
++  double w = ha == 'm' ? width_u8(f, px, str) : 0;
++  sizes(f, px);
++  double asc = f->size->metrics.ascender / 64.0, desc = f->size->metrics.descender / 64.0;
++  int base = (int)lround(y + (asc + desc) / 2);
++  long pen = lround((x - w / 2) * 64);
++  for (const unsigned char *p = (const unsigned char *)str; *p;) {
++    unsigned cp = u8_next(&p);
++    FT_Face g = face_for(f, cp);
++    if (FT_Load_Char(g, cp, FT_LOAD_RENDER)) continue;
++    FT_GlyphSlot gl = g->glyph;
++    blit(c, gl->bitmap.buffer, gl->bitmap.pitch, (int)gl->bitmap.width, (int)gl->bitmap.rows,
++         gl->bitmap.pixel_mode == FT_PIXEL_MODE_MONO, (int)(pen >> 6) + gl->bitmap_left, base - gl->bitmap_top, fg, bg);
++    pen += gl->advance.x;
++  }
++}
++
++/* shorten to max_w pixels with "..." */
++static void fit(FT_Face f, int px, char *str, size_t n, double max_w) {
++  (void)n;
++  if (width_u8(f, px, str) <= max_w) return;
++  size_t len = strlen(str);
++  while (len > 0) {
++    do { len--; } while (len > 0 && ((unsigned char)str[len] & 0xC0) == 0x80);   /* whole characters */
++    str[len] = 0;
++    char t[160];
++    snprintf(t, sizeof(t), "%s...", str);
++    if (width_u8(f, px, t) <= max_w) { snprintf(str, n, "%s", t); return; }
++  }
++}
++
++/* PIL's rounded_rectangle((x0, y0, x1, y1), r, fill, outline, width): inclusive corners */
++static void rrect(lm_canvas *c, int x0, int y0, int x1, int y1, int r, uint32_t fillc, uint32_t outc, int lw) {
++  for (int y = y0; y <= y1; y++) {
++    double py = y + 0.5;
++    int io = 0, ii = 0;
++    double dy = py < y0 + r ? y0 + r - py : py > y1 + 1 - r ? py - (y1 + 1 - r) : 0;
++    if (dy > 0) io = (int)lround(r - sqrt(fmax(0, (double)r * r - dy * dy)));
++    bool inner = y >= y0 + lw && y <= y1 - lw;
++    int ri = r - lw;
++    if (inner && ri > 0) {
++      double dyi = py < y0 + lw + ri ? y0 + lw + ri - py : py > y1 + 1 - lw - ri ? py - (y1 + 1 - lw - ri) : 0;
++      if (dyi > 0) ii = (int)lround(ri - sqrt(fmax(0, (double)ri * ri - dyi * dyi)));
++    }
++    int ox0 = x0 + io, ox1 = x1 - io;
++    if (!inner) { fill(c, ox0, y, ox1 - ox0 + 1, 1, outc); continue; }
++    int ix0 = x0 + lw + ii, ix1 = x1 - lw - ii;
++    if (ix0 > ox0) fill(c, ox0, y, ix0 - ox0, 1, outc);
++    if (ix1 >= ix0) fill(c, ix0, y, ix1 - ix0 + 1, 1, fillc);
++    if (ox1 > ix1) fill(c, ix1 + 1, y, ox1 - ix1, 1, outc);
++  }
++}
++
++void text_wifi_screen(lm_canvas *c, const lm_wifi_view *v) {
++  fill(c, 0, 0, c->w, c->h, C_BG);
++  if (!ready) return;
++  double s = fmin(c->w / 960.0, c->h / 600.0), ox = (c->w - 960 * s) / 2, oy = (c->h - 600 * s) / 2;
++#define X(a) (ox + (a) * s)
++#define Y(a) (oy + (a) * s)
++#define PX(a) ((int)lround((a) * s))
++#define IX(a) ((int)lround(X(a)))
++#define IY(a) ((int)lround(Y(a)))
++  int lw = PX(2) < 2 ? 2 : PX(2);
++  pthread_mutex_lock(&mu);
++  text_at(c, f_word, PX(44), X(480), Y(70), 'm', "lamina", C_FG, C_BG);
++  char t[128];
++  snprintf(t, sizeof(t), "%s", v->title);
++  fit(f_word, PX(22), t, sizeof(t), 900 * s);
++  text_at(c, f_word, PX(22), X(480), Y(125), 'm', t, C_WGREY, C_BG);
++
++  const int x0 = 250, x1 = 710;
++  int y = 165;
++  for (int i = 0; i < v->n; i++) {
++    bool sel = v->row[i].selected;
++    uint32_t bg = sel ? C_PANEL : C_BG;
++    rrect(c, IX(x0), IY(y), IX(x1), IY(y + 52), PX(10), bg, sel ? C_FG : C_LINE, lw);
++    char name[LM_WIFI_SSID + 8];
++    snprintf(name, sizeof(name), "%s", v->row[i].ssid);
++    fit(f_word, PX(20), name, sizeof(name), (x1 - 70 - 16 - (x0 + 22)) * s);
++    text_at(c, f_word, PX(20), X(x0 + 22), Y(y + 26), 'l', name, sel ? C_FG : C_WGREY, bg);
++    for (int b = 0; b < 4; b++) {                            /* signal: four pixel bars */
++      int h = 6 + b * 6, bx = x1 - 70 + b * 13;
++      uint32_t col = b < v->row[i].bars ? (sel ? C_FG : C_WGREY) : C_LINE;
++      int ax = IX(bx), bxe = IX(bx + 8), ay = IY(y + 38 - h), bye = IY(y + 38);
++      fill(c, ax, ay, bxe - ax + 1, bye - ay + 1, col);
++    }
++    y += 64;
++  }
++  if (v->field != LM_WIFI_FIELD_NONE) {                      /* the password row, under the list */
++    text_at(c, f_word, PX(18), X(x0), Y(y + 18), 'l', "Password", C_WGREY, C_BG);
++    rrect(c, IX(x0), IY(y + 36), IX(x1), IY(y + 84), PX(10), C_PANEL, C_LINE, lw);
++    const char *word = v->field == LM_WIFI_FIELD_SAVED ? "saved" : v->field == LM_WIFI_FIELD_OPEN ? "none needed"
++                     : v->field == LM_WIFI_FIELD_CONNECTED ? "connected" : NULL;
++    if (word) {
++      text_at(c, f_word, PX(20), X(x0 + 22), Y(y + 60), 'l', word, C_WGREY, C_PANEL);
++    } else {                                                 /* one pixel square per character */
++      int fit_n = (int)((x1 - x0 - 44) / 12.0), n = v->pw_len < fit_n ? v->pw_len : fit_n;
++      for (int k = 0; k < n; k++) {
++        int ax = IX(x0 + 22 + k * 12), ay = IY(y + 60 - 4);
++        fill(c, ax, ay, PX(7), PX(7) < 3 ? 3 : PX(7), C_FG);
++      }
++    }
++  }
++  text_at(c, f_word, PX(16), X(480), Y(560), 'm', v->hint, C_DIM, C_BG);
++  pthread_mutex_unlock(&mu);
++#undef X
++#undef Y
++#undef PX
++#undef IX
++#undef IY
 +}
 +
 +int text_overlay_bottom(int screen_h) {
@@ -2992,6 +3201,608 @@ index 0000000..273081b
 +  .capabilities = CAPABILITY_SLICES_PER_FRAME(SLICES_PER_FRAME) | CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
 +                  CAPABILITY_DIRECT_SUBMIT,
 +};
+diff --git a/src/lamina/lm_wifi.c b/src/lamina/lm_wifi.c
+new file mode 100644
+index 0000000..1da5df5
+--- /dev/null
++++ b/src/lamina/lm_wifi.c
+@@ -0,0 +1,596 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * The Wi-Fi screen (design A, approved 3 Dec 2026): the nearby networks with their signal as
++ * four bars, arrows to choose, type the password, Enter to connect. NetworkManager does the
++ * work (nmcli, never a shell); a network that connected once is saved by NetworkManager and
++ * joins by itself from then on.
++ *
++ * It shows by itself when there has been no network for LAMINA_WIFI_AUTO_SECONDS (12 s) and
++ * this computer has Wi-Fi, and goes away by itself if the network comes back before anything
++ * was typed. Ctrl+Alt+Shift+W opens or closes it at any time; Esc closes it. While it is up no
++ * stream runs (the kiosk ends a running one), so every key goes to this screen.
++ * Passwords are never logged. Network names are logged only in a VM (the CI test reads them).
++ */
++
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/input-event-codes.h>
++#include <poll.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++#define MAXNET 48
++struct net { char ssid[LM_WIFI_SSID]; int signal; bool secured, wep, known, current; };
++
++static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
++static struct net nets[MAXNET];
++static int nnet = -1;                     /* -1 = not looked yet */
++static int sel, top;
++static char pw[72];
++static int pwn;
++static volatile bool visible;
++static bool auto_opened, dismissed, has_wifi, caps, layout_gb = true, names_ok, enabled = true;
++static enum { W_LIST, W_CONNECTING, W_DONE } phase;
++static char title[96];                    /* "" = the normal title */
++static volatile uint64_t version;
++static int want_scan, want_connect, first_scan;
++static char c_ssid[LM_WIFI_SSID], c_pw[72], c_dev[32];
++static bool c_known;
++static uint64_t done_at;
++static char wdev[32];                     /* the Wi-Fi device NetworkManager manages */
++static int auto_s = 12;
++
++static void changed(void) { version++; lamina_ui_kick(); }       /* mu held or not */
++
++bool wifi_visible(void) { return visible; }
++uint64_t wifi_version(void) { return version; }
++
++/* ------------------------------------------------------------------ helpers */
++/* run argv (no shell, C locale); stdout+stderr into out; the exit status, or -1 */
++static int run(char *const argv[], char *out, size_t outn, int timeout_s) {
++  int p[2];
++  if (outn) out[0] = 0;
++  if (pipe2(p, O_CLOEXEC)) return -1;
++  pid_t pid = fork();
++  if (pid < 0) { close(p[0]); close(p[1]); return -1; }
++  if (pid == 0) {
++    int nul = open("/dev/null", O_RDONLY);
++    if (nul >= 0) dup2(nul, 0);
++    dup2(p[1], 1);
++    dup2(p[1], 2);
++    for (int fd = 3; fd < 1024; fd++) close(fd);         /* not our screen or keyboards */
++    char *envp[] = { "LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
++    signal(SIGPIPE, SIG_DFL);
++    execvpe(argv[0], argv, envp);
++    _exit(127);
++  }
++  close(p[1]);
++  size_t n = 0;
++  uint64_t end = lm_now_us() + (uint64_t)timeout_s * 1000000ull;
++  bool killed = false;
++  for (;;) {
++    uint64_t now = lm_now_us();
++    if (now >= end) { kill(pid, SIGKILL); killed = true; break; }
++    struct pollfd pf = { .fd = p[0], .events = POLLIN };
++    int r = poll(&pf, 1, (int)((end - now) / 1000) + 1);
++    if (r < 0 && errno == EINTR) continue;
++    if (r <= 0) continue;
++    char buf[4096];
++    ssize_t k = read(p[0], buf, sizeof(buf));
++    if (k < 0 && errno == EINTR) continue;
++    if (k <= 0) break;
++    if (outn && n + 1 < outn) {
++      size_t c = (size_t)k < outn - 1 - n ? (size_t)k : outn - 1 - n;
++      memcpy(out + n, buf, c);
++      n += c;
++      out[n] = 0;
++    }
++  }
++  close(p[0]);
++  int st = 0;
++  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
++  if (killed) return -1;
++  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
++}
++
++/* nmcli -t -e yes: fields split on ':', "\:" and "\\" unescaped; in place */
++static int split_terse(char *line, char **f, int maxf) {
++  int n = 0;
++  char *w = line;
++  f[n++] = w;
++  for (char *r = line; *r; r++) {
++    if (*r == '\\' && r[1]) { *w++ = *++r; continue; }
++    if (*r == ':' && n < maxf) { *w++ = 0; f[n++] = w; continue; }
++    *w++ = *r;
++  }
++  *w = 0;
++  return n;
++}
++
++/* a working network = an IPv4 default route that is not the Lamina Link / Tailscale tunnel */
++static bool default_route(void) {
++  FILE *f = fopen("/proc/net/route", "r");
++  if (!f) return false;
++  char line[256], ifc[32];
++  unsigned dst, gw, flags;
++  bool ok = false;
++  while (fgets(line, sizeof(line), f))
++    if (sscanf(line, "%31s %x %x %x", ifc, &dst, &gw, &flags) == 4 && dst == 0 && (flags & 1) &&
++        strncmp(ifc, "tailscale", 9) && strcmp(ifc, "lo")) { ok = true; break; }
++  fclose(f);
++  return ok;
++}
++
++static bool wifi_present(void) {
++  DIR *d = opendir("/sys/class/net");
++  if (!d) return false;
++  struct dirent *e;
++  bool ok = false;
++  while (!ok && (e = readdir(d))) {
++    if (e->d_name[0] == '.') continue;
++    char p[300];
++    struct stat st;
++    snprintf(p, sizeof(p), "/sys/class/net/%s/wireless", e->d_name);
++    if (!stat(p, &st)) ok = true;
++  }
++  closedir(d);
++  return ok;
++}
++
++/* the first Wi-Fi device NetworkManager manages ("" = none) */
++static void find_wdev(char *out, size_t n) {
++  static char buf[8192];
++  char *argv[] = { "nmcli", "-t", "-e", "yes", "-f", "DEVICE,TYPE,STATE", "device", NULL };
++  out[0] = 0;
++  if (run(argv, buf, sizeof(buf), 10) != 0) return;
++  char *save = NULL;
++  for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
++    char *f[3];
++    if (split_terse(l, f, 3) == 3 && !strcmp(f[1], "wifi") && strcmp(f[2], "unmanaged") && strcmp(f[2], "unavailable")) {
++      snprintf(out, n, "%s", f[0]);
++      return;
++    }
++  }
++}
++
++/* saved Wi-Fi profiles: SSID (and UUID) of each; -1 = NetworkManager did not answer */
++struct saved { char uuid[40], ssid[LM_WIFI_SSID]; };
++static int saved_list(struct saved *s, int max) {
++  static char buf[16384], one[512];
++  char *argv[] = { "nmcli", "-t", "-e", "yes", "-f", "UUID,TYPE", "connection", "show", NULL };
++  if (run(argv, buf, sizeof(buf), 10) != 0) return -1;
++  int n = 0;
++  char *save = NULL;
++  for (char *l = strtok_r(buf, "\n", &save); l && n < max; l = strtok_r(NULL, "\n", &save)) {
++    char *f[2];
++    if (split_terse(l, f, 2) != 2 || strcmp(f[1], "802-11-wireless")) continue;
++    snprintf(s[n].uuid, sizeof(s[n].uuid), "%s", f[0]);
++    char *a2[] = { "nmcli", "-t", "-e", "yes", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", s[n].uuid, NULL };
++    if (run(a2, one, sizeof(one), 10) != 0) continue;
++    one[strcspn(one, "\n")] = 0;
++    char *g[1];
++    split_terse(one, g, 1);
++    snprintf(s[n].ssid, sizeof(s[n].ssid), "%s", g[0]);
++    n++;
++  }
++  return n;
++}
++
++static void forget(const char *uuid) {
++  char *argv[] = { "nmcli", "connection", "delete", "uuid", (char *)uuid, NULL };
++  char out[256];
++  run(argv, out, sizeof(out), 15);
++}
++
++static int bars_of(int signal) { return signal > 80 ? 4 : signal > 55 ? 3 : signal > 30 ? 2 : signal > 5 ? 1 : 0; }
++
++static int cmp_net(const void *a, const void *b) {
++  const struct net *x = a, *y = b;
++  if (x->current != y->current) return x->current ? -1 : 1;
++  if (bars_of(x->signal) != bars_of(y->signal)) return bars_of(y->signal) - bars_of(x->signal);
++  return strcasecmp(x->ssid, y->ssid);
++}
++
++/* ------------------------------------------------------------------ scanning */
++static bool scan(bool rescan) {
++  static char buf[65536];
++  static struct saved sv[32];
++  static bool radio_tried;
++  find_wdev(wdev, sizeof(wdev));
++  if (!*wdev && has_wifi && !radio_tried) {        /* Wi-Fi switched off (rfkill)? switch it on once */
++    radio_tried = true;
++    char *on[] = { "nmcli", "radio", "wifi", "on", NULL };
++    char out[256];
++    int r = run(on, out, sizeof(out), 10);
++    lm_mark("wifi: radio was off: switching it on (%s)", r == 0 ? "ok" : "refused");
++    if (r == 0) { sleep(2); find_wdev(wdev, sizeof(wdev)); }
++  }
++  struct net tmp[MAXNET];
++  int n = 0;
++  if (*wdev) {
++    char *argv[] = { "nmcli", "-t", "-e", "yes", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "device", "wifi", "list",
++                     "ifname", wdev, "--rescan", rescan ? "yes" : "auto", NULL };
++    int r = run(argv, buf, sizeof(buf), 30);
++    if (r != 0) {
++      buf[strcspn(buf, "\n")] = 0;
++      lm_mark("wifi: scan refused (%d): %.120s", r, buf);
++      return false;                               /* try again in a moment, keep what is shown */
++    }
++    int ns = saved_list(sv, 32);
++    char *save = NULL;
++    for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
++      char *f[4];
++      if (split_terse(l, f, 4) != 4 || !*f[3]) continue;                 /* hidden networks: no name */
++      if (strstr(f[2], "802.1X") || strstr(f[2], "EAP")) continue;      /* work/uni logins: not here */
++      int k;
++      for (k = 0; k < n && strcmp(tmp[k].ssid, f[3]); k++) {}
++      if (k == n) {
++        if (n == MAXNET) continue;
++        memset(&tmp[n], 0, sizeof(tmp[n]));
++        snprintf(tmp[n].ssid, sizeof(tmp[n].ssid), "%s", f[3]);
++        tmp[n].signal = -1;
++        n++;
++      }
++      struct net *e = &tmp[k];
++      int sig = atoi(f[1]);
++      if (sig > e->signal) e->signal = sig;
++      if (f[0][0] == '*') e->current = true;
++      if (*f[2] && strcmp(f[2], "--")) e->secured = true;
++      if (strstr(f[2], "WEP")) e->wep = true;
++      for (int j = 0; j < ns; j++)
++        if (!strcmp(sv[j].ssid, e->ssid)) e->known = true;
++    }
++  }
++  qsort(tmp, (size_t)n, sizeof(tmp[0]), cmp_net);
++
++  pthread_mutex_lock(&mu);
++  char keep[LM_WIFI_SSID] = "";
++  if (nnet > 0 && sel < nnet) snprintf(keep, sizeof(keep), "%s", nets[sel].ssid);
++  memcpy(nets, tmp, sizeof(tmp[0]) * (size_t)n);
++  nnet = n;
++  sel = 0;
++  bool found = false;
++  for (int i = 0; i < n; i++)
++    if (*keep && !strcmp(nets[i].ssid, keep)) { sel = i; found = true; }
++  if (*keep && !found && pwn) {                    /* the network being typed for has gone */
++    explicit_bzero(pw, sizeof(pw));
++    pwn = 0;
++  }
++  if (sel < top) top = sel;
++  if (sel >= top + LM_WIFI_ROWS) top = sel - LM_WIFI_ROWS + 1;
++  if (top > n - LM_WIFI_ROWS) top = n - LM_WIFI_ROWS > 0 ? n - LM_WIFI_ROWS : 0;
++  /* the list, for the log: names only inside a VM (the CI test reads them) */
++  static char last[2048];
++  char line[2048];
++  int o = snprintf(line, sizeof(line), "%d networks", n);
++  for (int i = 0; i < n && o < (int)sizeof(line) - 100; i++) {
++    struct net *e = &nets[i];
++    o += snprintf(line + o, sizeof(line) - (size_t)o, "%s%s (%s, %d bars)", i ? " | " : ": ",
++                  names_ok ? e->ssid : "*", e->current ? "connected" : e->known ? "saved" : e->secured ? "secured" : "open",
++                  bars_of(e->signal));
++  }
++  bool log = strcmp(line, last) != 0;
++  if (log) snprintf(last, sizeof(last), "%s", line);
++  changed();
++  pthread_mutex_unlock(&mu);
++  if (log) lm_mark("wifi list: %s", line);
++  return true;
++}
++
++/* ------------------------------------------------------------------ open / close */
++static void close_locked(const char *why) {
++  if (!visible) return;
++  visible = false;
++  explicit_bzero(pw, sizeof(pw));
++  pwn = 0;
++  title[0] = 0;
++  phase = W_LIST;
++  changed();
++  lm_mark("wifi screen closed (%s)", why);
++}
++
++static void open_locked(const char *why, bool automatic) {
++  if (visible) return;
++  if (lm_video_live) lm_video_blocked = 1;       /* no more stream frames: the kiosk ends the stream */
++  visible = true;
++  auto_opened = automatic;
++  phase = W_LIST;
++  title[0] = 0;
++  pwn = 0;
++  sel = 0;
++  top = 0;
++  want_scan = 1;
++  first_scan = 1;
++  changed();
++  pthread_cond_signal(&cv);
++  lm_mark("wifi screen shown (%s)", why);
++}
++
++void wifi_toggle(const char *why) {
++  pthread_mutex_lock(&mu);
++  if (visible) { if (phase != W_CONNECTING) close_locked(why); }
++  else open_locked(why, false);
++  pthread_mutex_unlock(&mu);
++}
++
++/* ------------------------------------------------------------------ connecting */
++static void do_connect(void) {
++  static struct saved before[32], after[32];
++  char ssid[LM_WIFI_SSID], pass[72], dev[32];
++  bool known;
++  pthread_mutex_lock(&mu);
++  snprintf(ssid, sizeof(ssid), "%s", c_ssid);
++  memcpy(pass, c_pw, sizeof(pass));
++  explicit_bzero(c_pw, sizeof(c_pw));
++  snprintf(dev, sizeof(dev), "%s", c_dev);
++  known = c_known;
++  pthread_mutex_unlock(&mu);
++
++  const char *shown = names_ok ? ssid : "*";
++  lm_mark("wifi: connecting to %s (%s)", shown, *pass ? "with a password" : known ? "saved" : "open");
++  int nb = saved_list(before, 32);
++  char *argv[16];
++  int a = 0;
++  argv[a++] = "nmcli"; argv[a++] = "--wait"; argv[a++] = "45";
++  argv[a++] = "device"; argv[a++] = "wifi"; argv[a++] = "connect"; argv[a++] = ssid;
++  if (*pass) { argv[a++] = "password"; argv[a++] = pass; }
++  if (*dev) { argv[a++] = "ifname"; argv[a++] = dev; }
++  argv[a] = NULL;
++  static char out[4096];
++  uint64_t t0 = lm_now_us();
++  int r = run(argv, out, sizeof(out), 60);
++  explicit_bzero(pass, sizeof(pass));
++  double secs = (lm_now_us() - t0) / 1e6;
++  if (r == 0) {
++    lm_mark("wifi: connected to %s in %.1f s (saved: joins by itself from now on)", shown, secs);
++    pthread_mutex_lock(&mu);
++    phase = W_DONE;
++    snprintf(title, sizeof(title), "Connected to %s", ssid);
++    done_at = lm_now_us();
++    changed();
++    pthread_mutex_unlock(&mu);
++    return;
++  }
++  /* why: NetworkManager says "Secrets were required, but not provided" for a wrong password */
++  bool wrong = strstr(out, "Secrets were required") || strstr(out, "psk") || strstr(out, "password") ||
++               strstr(out, "802-11-wireless-security") || strstr(out, "key-mgmt");
++  out[strcspn(out, "\n")] = 0;
++  lm_mark("wifi: failed (%s) after %.1f s: %.160s", wrong ? "wrong password" : "no connection", secs, out);
++  /* never keep a profile that did not work: the new one, or a saved one whose password is wrong */
++  int na = saved_list(after, 32);
++  for (int i = 0; nb >= 0 && i < na; i++) {
++    bool old = false;
++    for (int j = 0; j < nb; j++) if (!strcmp(after[i].uuid, before[j].uuid)) old = true;
++    if (!old || (wrong && known && !strcmp(after[i].ssid, ssid))) forget(after[i].uuid);
++  }
++  pthread_mutex_lock(&mu);
++  phase = W_LIST;
++  pwn = 0;
++  explicit_bzero(pw, sizeof(pw));
++  snprintf(title, sizeof(title), "%s", wrong ? "Wrong password. Try again." : "Couldn't connect. Try again.");
++  for (int i = 0; i < nnet; i++)
++    if (wrong && !strcmp(nets[i].ssid, ssid)) nets[i].known = false;
++  changed();
++  pthread_mutex_unlock(&mu);
++}
++
++/* Enter (mu held) */
++static void enter_locked(void) {
++  if (nnet <= 0 || sel >= nnet) return;
++  struct net *e = &nets[sel];
++  if (e->current) {
++    phase = W_DONE;
++    snprintf(title, sizeof(title), "Connected to %s", e->ssid);
++    done_at = lm_now_us();
++    return;
++  }
++  bool needs_pw = e->secured && !e->known;
++  if (needs_pw && pwn < (e->wep ? 5 : 8)) {
++    snprintf(title, sizeof(title), "%s", pwn ? "That password is too short." : "Type the password first.");
++    return;
++  }
++  snprintf(c_ssid, sizeof(c_ssid), "%s", e->ssid);
++  memset(c_pw, 0, sizeof(c_pw));
++  if (needs_pw) memcpy(c_pw, pw, (size_t)pwn);
++  snprintf(c_dev, sizeof(c_dev), "%s", wdev);
++  c_known = e->known;
++  phase = W_CONNECTING;
++  snprintf(title, sizeof(title), "Connecting to %s...", e->ssid);
++  want_connect = 1;
++  pthread_cond_signal(&cv);
++}
++
++/* ------------------------------------------------------------------ keys */
++static char keychar(int code, bool shift, bool caps_on) {
++  static const char *row1 = "qwertyuiop", *row2 = "asdfghjkl", *row3 = "zxcvbnm";
++  char c = 0;
++  if (code >= KEY_Q && code <= KEY_P) c = row1[code - KEY_Q];
++  else if (code >= KEY_A && code <= KEY_L) c = row2[code - KEY_A];
++  else if (code >= KEY_Z && code <= KEY_M) c = row3[code - KEY_Z];
++  if (c) return (shift != caps_on) ? (char)(c - 32) : c;
++  if (code >= KEY_1 && code <= KEY_0) {
++    int i = code - KEY_1;
++    if (!shift) return "1234567890"[i];
++    return layout_gb ? "!\"\0$%^&*()"[i] : "!@#$%^&*()"[i];       /* UK Shift+3 is the pound sign */
++  }
++  switch (code) {
++  case KEY_MINUS:      return shift ? '_' : '-';
++  case KEY_EQUAL:      return shift ? '+' : '=';
++  case KEY_LEFTBRACE:  return shift ? '{' : '[';
++  case KEY_RIGHTBRACE: return shift ? '}' : ']';
++  case KEY_SEMICOLON:  return shift ? ':' : ';';
++  case KEY_APOSTROPHE: return shift ? (layout_gb ? '@' : '"') : '\'';
++  case KEY_GRAVE:      return shift ? (layout_gb ? 0 : '~') : '`';
++  case KEY_BACKSLASH:  return layout_gb ? (shift ? '~' : '#') : (shift ? '|' : '\\');
++  case KEY_102ND:      return layout_gb ? (shift ? '|' : '\\') : (shift ? '>' : '<');
++  case KEY_COMMA:      return shift ? '<' : ',';
++  case KEY_DOT:        return shift ? '>' : '.';
++  case KEY_SLASH:      return shift ? '?' : '/';
++  case KEY_SPACE:      return ' ';
++  case KEY_KP0: return '0'; case KEY_KP1: return '1'; case KEY_KP2: return '2'; case KEY_KP3: return '3';
++  case KEY_KP4: return '4'; case KEY_KP5: return '5'; case KEY_KP6: return '6'; case KEY_KP7: return '7';
++  case KEY_KP8: return '8'; case KEY_KP9: return '9';
++  case KEY_KPDOT: return '.'; case KEY_KPMINUS: return '-'; case KEY_KPPLUS: return '+';
++  case KEY_KPSLASH: return '/'; case KEY_KPASTERISK: return '*';
++  }
++  return 0;
++}
++
++static bool is_modifier(int code) {
++  return code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT || code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL ||
++         code == KEY_LEFTALT || code == KEY_RIGHTALT || code == KEY_LEFTMETA || code == KEY_RIGHTMETA;
++}
++
++/* evdev key hook (input thread): true = the key was ours */
++bool wifi_key(int code, int value, int modifiers) {
++  if (!visible || is_modifier(code)) return false;
++  if (value == 0) return true;
++  pthread_mutex_lock(&mu);
++  if (!visible || phase != W_LIST) { pthread_mutex_unlock(&mu); return true; }
++  bool shift = (modifiers & MODIFIER_SHIFT) != 0;
++  bool field = nnet > 0 && sel < nnet && nets[sel].secured && !nets[sel].known && !nets[sel].current;
++  switch (code) {
++  case KEY_ESC:
++    close_locked("Esc");
++    break;
++  case KEY_UP:
++  case KEY_DOWN: {
++    int s = sel + (code == KEY_UP ? -1 : 1);
++    if (nnet > 0 && s >= 0 && s < nnet && s != sel) {
++      sel = s;
++      if (sel < top) top = sel;
++      if (sel >= top + LM_WIFI_ROWS) top = sel - LM_WIFI_ROWS + 1;
++      explicit_bzero(pw, sizeof(pw));
++      pwn = 0;
++      title[0] = 0;
++    }
++    break;
++  }
++  case KEY_ENTER:
++  case KEY_KPENTER:
++    if (value == 1) enter_locked();
++    break;
++  case KEY_BACKSPACE:
++    if (pwn) pw[--pwn] = 0;
++    break;
++  case KEY_CAPSLOCK:
++    if (value == 1) caps = !caps;
++    break;
++  default: {
++    char ch = keychar(code, shift, caps);
++    if (ch && field && pwn < 63) {
++      pw[pwn++] = ch;
++      if (title[0] && strncmp(title, "Connect", 7)) title[0] = 0;    /* typing again clears "Wrong password" */
++    }
++  }
++  }
++  changed();
++  pthread_mutex_unlock(&mu);
++  return true;
++}
++
++/* ------------------------------------------------------------------ the screen's content */
++void wifi_view(lm_wifi_view *v) {
++  memset(v, 0, sizeof(*v));
++  pthread_mutex_lock(&mu);
++  if (title[0]) snprintf(v->title, sizeof(v->title), "%s", title);
++  else if (nnet < 0) snprintf(v->title, sizeof(v->title), "Looking for Wi-Fi...");
++  else if (nnet == 0) snprintf(v->title, sizeof(v->title), "%s", has_wifi ? "No Wi-Fi networks found" : "No Wi-Fi found");
++  else snprintf(v->title, sizeof(v->title), "Choose your Wi-Fi");
++  for (int i = top; i < nnet && v->n < LM_WIFI_ROWS; i++, v->n++) {
++    snprintf(v->row[v->n].ssid, sizeof(v->row[v->n].ssid), "%s", nets[i].ssid);
++    v->row[v->n].bars = bars_of(nets[i].signal);
++    v->row[v->n].selected = i == sel;
++  }
++  v->field = LM_WIFI_FIELD_NONE;
++  if (nnet > 0 && sel < nnet) {
++    struct net *e = &nets[sel];
++    v->field = e->current ? LM_WIFI_FIELD_CONNECTED : e->known ? LM_WIFI_FIELD_SAVED
++             : !e->secured ? LM_WIFI_FIELD_OPEN : LM_WIFI_FIELD_PASSWORD;
++    v->pw_len = pwn;
++  }
++  snprintf(v->hint, sizeof(v->hint), "%s", nnet > 0 ? "Enter to connect   \xC2\xB7   arrows to choose" : "Esc to go back");
++  pthread_mutex_unlock(&mu);
++}
++
++/* ------------------------------------------------------------------ the watcher */
++static void *wifi_main(void *arg) {
++  (void)arg;
++  uint64_t no_net_since = lm_now_us(), last_scan = 0, last_check = 0;
++  bool was_net = false;
++  for (;;) {
++    pthread_mutex_lock(&mu);
++    if (!want_scan && !want_connect) {
++      struct timespec ts;
++      clock_gettime(CLOCK_REALTIME, &ts);
++      ts.tv_nsec += 500000000L;
++      if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
++      pthread_cond_timedwait(&cv, &mu, &ts);
++    }
++    uint64_t now = lm_now_us();
++    if (want_connect) {
++      want_connect = 0;
++      pthread_mutex_unlock(&mu);
++      do_connect();
++      last_scan = 0;                           /* fresh list: what is saved and connected now */
++      continue;
++    }
++    if (now - last_check >= 1000000ull) {
++      last_check = now;
++      bool net = default_route();
++      has_wifi = wifi_present();
++      if (net) {
++        if (!was_net) lm_mark("wifi: network is up");
++        no_net_since = 0;
++        dismissed = false;
++        if (visible && auto_opened && phase == W_LIST && pwn == 0) close_locked("the network is back");
++      } else {
++        if (was_net) lm_mark("wifi: no network");
++        if (!no_net_since) no_net_since = now;
++        if (enabled && !visible && !dismissed && has_wifi && now - no_net_since >= (uint64_t)auto_s * 1000000ull) {
++          open_locked("no network", true);
++          dismissed = true;                    /* once per outage; Ctrl+Alt+Shift+W brings it back */
++        }
++      }
++      was_net = net;
++    }
++    if (visible && phase == W_DONE && now - done_at >= 1500000ull) close_locked("connected");
++    bool scan_now = visible && phase == W_LIST && (want_scan || now - last_scan >= 10000000ull);
++    bool rescan = first_scan;
++    want_scan = 0;
++    first_scan = 0;
++    pthread_mutex_unlock(&mu);
++    if (scan_now) {
++      bool ok = scan(rescan);
++      last_scan = lm_now_us() - (ok ? 0 : 8000000ull);
++    }
++  }
++  return NULL;
++}
++
++void wifi_start(void) {
++  enabled = strcmp(lm_env("LAMINA_WIFI", "on"), "off") != 0;
++  auto_s = lm_env_int("LAMINA_WIFI_AUTO_SECONDS", 12);
++  layout_gb = strcasecmp(lm_env("LAMINA_KEYBOARD", "gb"), "us") != 0;
++  const char *virt = lm_env("LAMINA_VIRT", "none");
++  names_ok = *virt && strcmp(virt, "none");
++  pthread_t t;
++  pthread_create(&t, NULL, wifi_main, NULL);
++  lm_mark("wifi: screen ready (by itself after %d s without a network: %s; Ctrl+Alt+Shift+W; keyboard %s)",
++          auto_s, enabled ? "on" : "off", layout_gb ? "UK" : "US");
++}
 diff --git a/src/main.c b/src/main.c
 index 8e9570d..c2dd1b0 100644
 --- a/src/main.c

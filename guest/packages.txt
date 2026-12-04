@@ -40,3 +40,4 @@ firmware-iwlwifi
 firmware-atheros
 firmware-mediatek
 firmware-brcm80211
+polkitd

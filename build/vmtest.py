@@ -4,6 +4,7 @@ take screenshots over QMP. Disks are opened with -snapshot, so the image is neve
 
 usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080] [--tag NAME]
                  [--uefi] [--secureboot] [--usb] [--expect TEXT ...] [--meter-test]
+                 [--no-net] [--root-script FILE] [--wifi-test]
 
   --override FILE   pass FILE as fw_cfg opt/lamina/stream.conf (the guest's test hook)
   --uefi            q35 + OVMF (UEFI) instead of pc + SeaBIOS
@@ -13,6 +14,11 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
   --meter-test      after the PIN screen: Ctrl+Alt+Shift+L -> the lag meter must appear;
                     again -> it must be gone; then Ctrl+Alt+Shift+S -> the pacing label must
                     show top centre, and be gone two seconds later
+  --no-net          no network card at all (a laptop with only Wi-Fi)
+  --root-script F   pass F as fw_cfg opt/lamina/test-root.sh (run as root early in the guest)
+  --wifi-test       the Wi-Fi screen with build/wifi_test_root.sh's simulated Wi-Fi: it must show
+                    by itself, list "Lamina Test", refuse a wrong password, join with the right
+                    one, come back on Ctrl+Alt+Shift+W and close on Esc
 
 Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
 be empty unless the meter was switched on (it is off by default). Screens taken while the
@@ -31,6 +37,9 @@ ap.add_argument("--usb", action="store_true")
 ap.add_argument("--expect", action="append", default=[])
 ap.add_argument("--meter-test", action="store_true")
 ap.add_argument("--min-ink-label", type=int, default=150)
+ap.add_argument("--no-net", action="store_true")
+ap.add_argument("--root-script")
+ap.add_argument("--wifi-test", action="store_true")
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -60,8 +69,8 @@ if a.usb:
             "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,removable=on"]
 else:
     cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}", "-snapshot"]
-cmd += ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
-        "-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
+cmd += ["-nic", "none"] if a.no_net else ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+cmd += ["-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
         "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
         "-display", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
         "-serial", f"file:{P('serial.log')}",
@@ -72,6 +81,8 @@ cmd += ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
         "-device", "virtserialport,chardev=jr,name=lamina.journal"]
 if a.override:
     cmd += ["-fw_cfg", f"name=opt/lamina/stream.conf,file={os.path.abspath(a.override)}"]
+if a.root_script:
+    cmd += ["-fw_cfg", f"name=opt/lamina/test-root.sh,file={os.path.abspath(a.root_script)}"]
 print(" ".join(cmd), flush=True)
 t0 = time.monotonic()
 vm = subprocess.Popen(cmd)
@@ -100,6 +111,7 @@ def qcmd(obj):
 
 
 exempt = set()     # screenshots that show our self-test video
+wifi_shots = set() # screenshots of the Wi-Fi screen (its wordmark sits where the meter/label are checked)
 
 
 def shot(name, video=False):
@@ -118,6 +130,90 @@ def hotkey(key):
 
 def hotkey_meter():
     hotkey("l")
+
+
+def key(qcode, shift=False):
+    keys = ([{"type": "qcode", "data": "shift"}] if shift else []) + [{"type": "qcode", "data": qcode}]
+    r = qcmd({"execute": "send-key", "arguments": {"keys": keys, "hold-time": 60}})
+    if "error" in r:
+        print(f"[{time.monotonic()-t0:6.1f}s] key {qcode}: {r['error']}", flush=True)
+    time.sleep(0.12)
+
+
+def type_text(text):
+    for ch in text:
+        if ch.isalpha():
+            key(ch.lower(), shift=ch.isupper())
+        elif ch.isdigit():
+            key(ch)
+        elif ch == "-":
+            key("minus")
+        else:
+            raise ValueError(ch)
+    print(f"[{time.monotonic()-t0:6.1f}s] typed {len(text)} characters", flush=True)
+
+
+def markers_text():
+    try:
+        return open(P("markers.log"), encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+
+
+def wait_marker(text, after=0, timeout=60.0):
+    """wait until TEXT has appeared more than AFTER times; True if it did"""
+    t = time.monotonic()
+    while time.monotonic() - t < timeout:
+        if markers_text().count(text) > after:
+            return True
+        time.sleep(0.2)
+    print(f"[{time.monotonic()-t0:6.1f}s] marker {text!r} not seen in {timeout:.0f} s", flush=True)
+    return False
+
+
+def wifi_shot(name):
+    shot(name)
+    wifi_shots.add(os.path.basename(P(name + ".png")))
+
+
+def last_list():
+    lines = [l for l in markers_text().splitlines() if "wifi list:" in l]
+    return lines[-1] if lines else ""
+
+
+def wifi_tests():
+    # 1. it came up by itself (no wired network); wait for the list to show our access point
+    t = time.monotonic()
+    while "Lamina Test" not in last_list() and time.monotonic() - t < 60:
+        time.sleep(0.25)
+    line = last_list()
+    names = [n.split(" (")[0].strip() for n in line.split(": ", 2)[-1].split(" | ")] if ":" in line else []
+    print(f"[{time.monotonic()-t0:6.1f}s] networks on screen: {names}", flush=True)
+    time.sleep(1.0); wifi_shot("list")
+    idx = names.index("Lamina Test") if "Lamina Test" in names else 0
+    for _ in range(idx):
+        key("down")
+    # 2. a wrong password: refused, and nothing is saved
+    n_fail = markers_text().count("wifi: failed")
+    type_text("wrongpass1"); time.sleep(0.8); wifi_shot("typing")
+    key("ret")
+    if wait_marker("wifi: failed", n_fail, 75):
+        wait_marker("wifi drawn: Wrong password", 0, 5); time.sleep(0.5); wifi_shot("wrong")
+    # 3. the right one: joins, says so, closes by itself
+    n_ok = markers_text().count("wifi: connected")
+    type_text("lamina-wifi-7"); time.sleep(0.5)
+    key("ret")
+    if wait_marker("wifi: connected", n_ok, 75):
+        wait_marker("wifi drawn: Connected", 0, 3); time.sleep(0.2); wifi_shot("connected")
+        wait_marker("wifi screen closed (connected)", 0, 10); time.sleep(1.5); shot("after-wifi")
+    # 4. Ctrl+Alt+Shift+W brings it back (the network now shows as connected); Esc closes it
+    n_shown = markers_text().count("wifi screen shown")
+    n_list = markers_text().count("wifi list:")
+    hotkey("w")
+    if wait_marker("wifi screen shown", n_shown, 10):
+        wait_marker("wifi list:", n_list, 30); time.sleep(1.0); wifi_shot("hotkey")
+        key("esc")
+        wait_marker("wifi screen closed (Esc)", 0, 10); time.sleep(1.5); shot("closed-wifi")
 
 
 timeline, seen, last_periodic = [], 0, 0.0
@@ -178,6 +274,9 @@ while time.monotonic() < end and vm.poll() is None:
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
                     pending += [[d + 0.2, hotkey_tests]]
+        if a.wifi_test and "wifi screen shown (no network)" in line and "wifi" not in taken:
+            taken.add("wifi")
+            pending.append([now + 0.5, wifi_tests])
     seen = len(lines)
     pending.sort(key=lambda p: p[0])
     now = time.monotonic() - t0
@@ -189,7 +288,7 @@ while time.monotonic() < end and vm.poll() is None:
     if selftest_shot_due is not None and now >= selftest_shot_due:
         selftest_shot_due = None
         shot("selftest-video", video=True)
-    if now - last_periodic >= 20:
+    if now - last_periodic >= 20 and not a.wifi_test:      # the Wi-Fi test takes its own pictures
         last_periodic = now
         video = in_selftest or now < selftest_grace
         shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
@@ -215,6 +314,15 @@ for f in sorted(glob.glob(P("*.png"))):
     n = img.width * img.height
     if base in exempt:
         print(f"vid {base}: self-test video (exempt)", flush=True)
+        continue
+    if base in wifi_shots:
+        colours = img.getcolors(maxcolors=1 << 22) or []
+        top_count, top_rgb = max(colours) if colours else (n, (0, 0, 0))
+        ink = n - top_count
+        ok = top_rgb == BG and ink > n * 0.01        # graphite, with the list drawn on it
+        print(f"{'ok ' if ok else 'BAD'} {base}: Wi-Fi screen, dominant #{'%02x%02x%02x' % top_rgb}, ink {ink}", flush=True)
+        if not ok:
+            bad.append(base + " (not our Wi-Fi screen)")
         continue
     colours = img.getcolors(maxcolors=1 << 22) or []
     top_count, top_rgb = max(colours) if colours else (n, (0, 0, 0))
@@ -245,10 +353,12 @@ for e in a.expect:
         bad.append(f"marker never seen: {e!r}")
 if a.meter_test and ("meter-on" not in meter_shots or "label" not in meter_shots):
     bad.append("lag meter / pacing label test never ran (no PIN screen)")
+if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
+    bad.append("Wi-Fi screen test never ran (the screen did not come up by itself)")
 if dead:
     bad.append("QEMU exited early")
 
-summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing"))]
+summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing", "wifi"))]
 open(P("summary.txt"), "w").write("\n".join(summary) + "\n")
 print("---- summary\n" + "\n".join(summary), flush=True)
 if bad:

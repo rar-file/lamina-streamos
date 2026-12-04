@@ -17,8 +17,9 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         threads), the first decoder that opens is used; corrupt frames and frames with missing
         references are never output (upstream showed them); the SDL path presents without a vsync
         queue and only the newest frame (older undisplayed frames are dropped).
-  0002  Input for a kiosk: no quit key combo, devices stay grabbed, Ctrl+Alt+Shift+L toggles
-        the lag meter (never sent to the PC), absolute pointers (VirtualBox/QEMU tablets).
+  0002  Input for a kiosk: no quit key combo, devices stay grabbed, Ctrl+Alt+Shift+L/S/W
+        hotkeys (never sent to the PC), a key hook so our Wi-Fi screen gets the keys while it
+        is up, absolute pointers (VirtualBox/QEMU tablets).
   0003  libgamestream for a long-running process: re-initialisable HTTP client, connect and
         request timeouts, no certificate leak on repeated init.
   0004  lamina-stream: one process that drives the display directly (KMS, no compositor),
@@ -27,7 +28,8 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         times); a self-test that plays a recorded stream through the same path; changed-bands
         drawing; frame pacing (Fast / Smooth / Auto jitter buffer, Ctrl+Alt+Shift+S); the
         optional 5-second stats report to the PC; adaptive bitrate (quick re-negotiation, so the
-        stream never clogs the user's line); the PC's Lamina Link address tried first.
+        stream never clogs the user's line); the PC's Lamina Link address tried first; the
+        Wi-Fi screen (NetworkManager through nmcli).
   0005  moonlight-common-c: DSCP marks on the video and audio sockets (AF41 / EF; the input
         stream was already marked EF upstream); video loss, FEC-recovered and lost-frame counters
         (LiGetVideoNetStats) for the lag meter.

@@ -1,14 +1,17 @@
-# Test hook only: a QEMU test run can pass settings via fw_cfg (opt/lamina/stream.conf).
-# On real hardware or VirtualBox there is no such entry and this does nothing.
+# Test hook only: a QEMU test run can pass settings via fw_cfg (opt/lamina/stream.conf), and a
+# setup script for the test machine (opt/lamina/test-root.sh, e.g. the simulated Wi-Fi of test 7).
+# fw_cfg exists only in QEMU: on real hardware or VirtualBox there is no such entry and this does
+# nothing.
 [Unit]
 Description=StreamOS test overrides (QEMU fw_cfg)
-Before=lamina-kiosk.service
+Before=lamina-kiosk.service NetworkManager.service
 DefaultDependencies=no
-After=systemd-udevd.service
+After=systemd-udevd.service local-fs.target systemd-modules-load.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'modprobe qemu_fw_cfg 2>/dev/null; f=/sys/firmware/qemu_fw_cfg/by_name/opt/lamina/stream.conf/raw; mkdir -p /run/lamina; if [ -r "$f" ]; then cp "$f" /run/lamina/override.conf; chmod 644 /run/lamina/override.conf; fi; true'
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'modprobe qemu_fw_cfg 2>/dev/null; f=/sys/firmware/qemu_fw_cfg/by_name/opt/lamina/stream.conf/raw; mkdir -p /run/lamina; if [ -r "$f" ]; then cp "$f" /run/lamina/override.conf; chmod 644 /run/lamina/override.conf; fi; t=/sys/firmware/qemu_fw_cfg/by_name/opt/lamina/test-root.sh/raw; if [ -r "$t" ]; then cp "$t" /run/lamina/test-root.sh; sh /run/lamina/test-root.sh; fi; true'
 
 [Install]
 WantedBy=multi-user.target

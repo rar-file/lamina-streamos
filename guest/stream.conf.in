@@ -73,3 +73,10 @@ LAMINA_CONNECT_TIMEOUT=120
 # This laptop's pairing identity (client key + certificate): made on the first boot of each
 # install and kept across boots, so the PC only needs the PIN once per install.
 LAMINA_KEYDIR=/var/lib/lamina/client
+
+# The Wi-Fi screen (Ctrl+Alt+Shift+W any time). With LAMINA_WIFI=on it also comes up by itself
+# when there has been no network for LAMINA_WIFI_AUTO_SECONDS and this computer has Wi-Fi.
+LAMINA_WIFI=on
+LAMINA_WIFI_AUTO_SECONDS=12
+# Keyboard layout for typing Wi-Fi passwords: gb (UK) or us. (The PC uses its own layout.)
+LAMINA_KEYBOARD=gb

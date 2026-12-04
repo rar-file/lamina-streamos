@@ -112,7 +112,7 @@ mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\n' > /etc/systemd/logind.conf.d/90-lamina.conf
 printf 'kernel.sysrq = 0\nkernel.printk = 3 3 3 3\n' > /etc/sysctl.d/90-lamina.conf
 
-echo "== network: NetworkManager (wired DHCP now; nmcli ready for a Wi-Fi screen later)"
+echo "== network: NetworkManager (wired DHCP by itself; Wi-Fi through our Wi-Fi screen)"
 # Wired NICs (VirtualBox NAT, QEMU user-net, Ethernet, USB tethering) come up by themselves with
 # DHCP; the DHCP client id is the NIC's MAC, so copies of this image never share a lease.
 mkdir -p /etc/NetworkManager/conf.d
@@ -136,6 +136,23 @@ systemctl disable systemd-networkd.service systemd-networkd.socket systemd-netwo
 systemctl enable NetworkManager.service
 systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
 command -v nmcli
+# The Wi-Fi screen runs as the kiosk user: it may scan, join and save Wi-Fi networks (and
+# nothing else NetworkManager guards). Saved networks join by themselves at the next boot.
+mkdir -p /etc/polkit-1/rules.d
+cat > /etc/polkit-1/rules.d/50-lamina-wifi.rules <<'PKRULE'
+// StreamOS: the kiosk user ("lamina") may scan for, join and save Wi-Fi networks.
+polkit.addRule(function(action, subject) {
+    var wifi = ["org.freedesktop.NetworkManager.network-control",
+                "org.freedesktop.NetworkManager.wifi.scan",
+                "org.freedesktop.NetworkManager.enable-disable-wifi",
+                "org.freedesktop.NetworkManager.settings.modify.own",
+                "org.freedesktop.NetworkManager.settings.modify.system"];
+    if (subject.user == "lamina" && wifi.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+PKRULE
+command -v pkcheck >/dev/null && echo "polkit rule for the Wi-Fi screen installed" || echo "WARN: polkitd missing: the Wi-Fi screen cannot join networks"
 
 echo "== Wi-Fi without spikes + DSCP on the tunnel (real laptops only; lamina-netd)"
 install -m 0755 "$G/lamina-netd" /usr/lib/lamina/

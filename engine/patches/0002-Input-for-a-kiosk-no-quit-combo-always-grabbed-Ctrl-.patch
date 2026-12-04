@@ -5,12 +5,12 @@ Subject: [PATCH] Input for a kiosk: no quit combo, always grabbed,
  Ctrl+Alt+Shift+L hotkey, absolute pointers
 
 ---
- src/input/evdev.c | 38 +++++++++++++++++++++++++++++++++++++-
+ src/input/evdev.c | 45 ++++++++++++++++++++++++++++++++++++++++++++-
  src/input/sdl.c   |  7 +++++++
- 2 files changed, 44 insertions(+), 1 deletion(-)
+ 2 files changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/src/input/evdev.c b/src/input/evdev.c
-index e938a8f..072e405 100644
+index e938a8f..3001274 100644
 --- a/src/input/evdev.c
 +++ b/src/input/evdev.c
 @@ -63,6 +63,9 @@ struct input_device {
@@ -23,7 +23,7 @@ index e938a8f..072e405 100644
    int rotate;
    struct mapping* map;
    int key_map[KEY_CNT];
-@@ -134,6 +137,11 @@ static bool waitingToExitOnModifiersUp = false;
+@@ -134,6 +137,12 @@ static bool waitingToExitOnModifiersUp = false;
  
  int evdev_gamepads = 0;
  
@@ -31,11 +31,12 @@ index e938a8f..072e405 100644
 +// Ctrl+Alt+Shift+<key> hotkeys (L = lag meter) instead of sending them to the PC.
 +bool evdev_kiosk_mode = false;
 +void (*evdev_hotkey_handler)(int key) = NULL;
++bool (*evdev_key_hook)(int code, int value, int modifiers) = NULL;   // Lamina: our Wi-Fi screen
 +
  #define ACTION_MODIFIERS (MODIFIER_SHIFT|MODIFIER_ALT|MODIFIER_CTRL)
  #define QUIT_KEY KEY_Q
  #define QUIT_BUTTONS (PLAY_FLAG|BACK_FLAG|LB_FLAG|RB_FLAG)
-@@ -327,6 +335,10 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -327,6 +336,10 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
  
    switch (ev->type) {
    case EV_SYN:
@@ -46,24 +47,30 @@ index e938a8f..072e405 100644
      if (dev->mouseDeltaX != 0 || dev->mouseDeltaY != 0) {
        switch (dev->rotate) {
        case 90:
-@@ -406,8 +418,15 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -406,8 +419,21 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
            dev->modifiers &= ~modifier;
        }
  
-+      // Lamina hotkeys (never sent to the PC): Ctrl+Alt+Shift+L lag meter, +S frame pacing mode
-+      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && (ev->code == KEY_L || ev->code == KEY_S)) {
+-      // After the quit key combo is pressed, quit once all keys are raised
++      // Lamina hotkeys (never sent to the PC): Ctrl+Alt+Shift+L lag meter, +S frame pacing mode,
++      // +W the Wi-Fi screen
+       if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
++          (ev->code == KEY_L || ev->code == KEY_S || ev->code == KEY_W)) {
 +        if (ev->value == 1 && evdev_hotkey_handler)
-+          evdev_hotkey_handler(ev->code == KEY_L ? 'L' : 'S');
++          evdev_hotkey_handler(ev->code == KEY_L ? 'L' : ev->code == KEY_S ? 'S' : 'W');
 +        return true;
 +      }
 +
-       // After the quit key combo is pressed, quit once all keys are raised
--      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
++      // Lamina: while one of our screens takes keys (the Wi-Fi screen), they are not the PC's
++      if (evdev_key_hook && evdev_key_hook(ev->code, ev->value, dev->modifiers))
++        return true;
++
++      // After the quit key combo is pressed, quit once all keys are raised
 +      if (!evdev_kiosk_mode && (dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
            ev->code == QUIT_KEY && ev->value != 0) {
          waitingToExitOnModifiersUp = true;
          return true;
-@@ -617,6 +636,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -617,6 +643,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
        break;
      }
  
@@ -76,7 +83,7 @@ index e938a8f..072e405 100644
      if (dev->map == NULL)
        break;
  
-@@ -905,6 +930,17 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+@@ -905,6 +937,17 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
    devices[dev].is_keyboard = is_keyboard;
    devices[dev].is_mouse = is_mouse;
    devices[dev].is_touchscreen = is_touchscreen;

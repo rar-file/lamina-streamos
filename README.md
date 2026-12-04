@@ -1,11 +1,12 @@
-# Lamina StreamOS v0.4
+# Lamina StreamOS v0.5
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
 
 On screen, ever: graphite `#2c2d30`, the pixel word "lamina", one grey status line
 (`Connecting to your PC...`, first time only `Pairing with <PC>. PIN 1234`, `Reconnecting...`),
-or the PC's desktop. The UI design is NOT approved yet, so these screens are deliberately plain.
+the Wi-Fi screen (below), or the PC's desktop. Only the Wi-Fi screen has an approved design
+(option A of `design/wifi_options.png`, 3 Dec 2026); everything else stays deliberately plain.
 
 ## What runs
 
@@ -16,7 +17,7 @@ or the PC's desktop. The UI design is NOT approved yet, so these screens are del
   lamina-stream keeps crashing) does it fall back to the v0 path: `cage` + `lamina-session` +
   `lamina-splash.py`, with the same patched engine (no vsync queue there either).
 - Sound: plain ALSA straight to the first sound card (no sound server adding latency).
-- Network: NetworkManager (wired DHCP by itself; `nmcli` is there for a future Wi-Fi screen).
+- Network: NetworkManager (wired DHCP by itself; Wi-Fi through our Wi-Fi screen).
 - **Lamina Link** (`guest/lamina-link`, see below): our own private network, so the laptop
   reaches its PC from any Wi-Fi or 4G without anyone's Tailscale account. In VMs too.
 - Real laptops only (never in a VM): `guest/lamina-netd` (Wi-Fi without latency spikes, see below).
@@ -94,6 +95,30 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
 - Test boot 6 joins Lamina Link from GitHub with an ephemeral key and must reach the PC's
   Sunshine through it (information only: it needs the PC's `lamina-hostlink` running).
 
+## The Wi-Fi screen
+
+Design A as approved: `lamina`, `Choose your Wi-Fi`, the nearby networks (strongest first, the
+connected one on top) each with its signal as four pixel bars, a password field, and
+`Enter to connect · arrows to choose`. Drawn by lamina-stream itself (KMS, the mock's layout
+scaled to the screen); NetworkManager does the work (`nmcli`, never through a shell).
+
+- **When**: by itself when there has been no network for 12 s (`LAMINA_WIFI_AUTO_SECONDS`) and
+  the computer has Wi-Fi (first boot, or a new place); it goes away again by itself if the
+  network comes back before anything was typed. **Ctrl+Alt+Shift+W** opens or closes it any time
+  (a running stream ends while it is up); **Esc** closes it.
+- **Keys**: arrows choose, type the password (UK keyboard by default, `LAMINA_KEYBOARD=us` for
+  US), Backspace, Enter. Saved and open networks need no password (the field says `saved` /
+  `none needed`; the connected one says `connected`).
+- **Remembers**: a network that connected once is saved by NetworkManager and joins by itself at
+  every boot. A wrong password says `Wrong password. Try again.` and nothing is saved; a saved
+  network whose password stopped working is forgotten so it can be typed again.
+- The kiosk user may only scan, join and save Wi-Fi (a polkit rule,
+  `/etc/polkit-1/rules.d/50-lamina-wifi.rules`). Passwords are never logged; network names
+  are logged only inside a VM (the CI test reads them).
+- Work and university logins (802.1X) and hidden networks are not offered.
+- Lamina Link keeps trying to join every 30 s until there is a network, so a laptop set up over
+  Wi-Fi joins as soon as the Wi-Fi screen has done its job.
+
 ## Wi-Fi and QoS (real laptops)
 
 - NetworkManager `wifi.powersave = 2` (off): a napping radio adds 50-200 ms spikes.
@@ -101,7 +126,7 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   100+ ms every 30-300 s. `lamina-netd` locks the Wi-Fi profile to the current access point once
   Wi-Fi is up and no stream is running (NetworkManager then disables background scans), with one
   short reconnect before any stream; the lock is lifted at the next boot or if that access point
-  is gone for 20 s. (Not testable in CI: there is no Wi-Fi in the test VM.)
+  is gone for 20 s. (Not tested in CI: lamina-netd runs on real laptops only.)
 - DSCP: moonlight-common-c already marks the input/control stream EF; v0.3 also marks the video
   and audio sockets (AF41/EF). Inside Tailscale those marks stay on the inner packets (WireGuard
   does not copy them out), so `lamina-netd` marks Tailscale's own outer UDP (port 41641) EF with
@@ -118,7 +143,8 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
 size; real laptops use the panel's own via `LAMINA_RES_ON_HARDWARE=auto`), `LAMINA_FPS`,
 `LAMINA_BITRATE`, `LAMINA_PACING` (auto/fast/smooth), `LAMINA_PRESENT` (immediate/mailbox),
 `LAMINA_LAGMETER`, `LAMINA_STATS_REPORT`/`LAMINA_STATS_PORT`, `LAMINA_SELFTEST`, `LAMINA_AUDIO`,
-`LAMINA_DISPLAY` (direct/cage). See `guest/stream.conf.in`.
+`LAMINA_DISPLAY` (direct/cage), `LAMINA_WIFI` (on/off: the Wi-Fi screen by itself),
+`LAMINA_WIFI_AUTO_SECONDS`, `LAMINA_KEYBOARD` (gb/us). See `guest/stream.conf.in`.
 
 **Pairing identity**: the client key + certificate are made on the first boot of each install in
 `/var/lib/lamina/client` and kept across boots, so Sunshine remembers this laptop/VM. A fresh
@@ -129,7 +155,7 @@ contains a key (the build fails if one is there).
 
 Inputs: host, PC label, resolution, fps, bitrate. Steps: engine in a `debian:trixie` container ->
 offline apt repo -> Debian 13 generic cloud image (4 GiB) + virt-customize (no network) ->
-six test boots under KVM -> `lamina_streamos_v0_4.img.xz` (artifact `usb`) and
+seven test boots under KVM -> `lamina_streamos_v0_5.img.xz` (artifact `usb`) and
 `lamina-hostlink.exe` (artifact `link`).
 
 Test boots (each one fails the run if any screenshot is not our screen, or if the lag meter or
@@ -142,9 +168,14 @@ the pacing label shows when it should not):
 3. compositor fallback path (`LAMINA_DISPLAY=cage`) still reaches the PIN screen;
 4. the USB image booted as a USB stick under UEFI;
 5. (information only) the same with Secure Boot on;
-6. (information only) over Lamina Link from GitHub to the PC's Sunshine (probe only, no pairing).
+6. (information only) over Lamina Link from GitHub to the PC's Sunshine (probe only, no pairing);
+7. the Wi-Fi screen on a simulated Wi-Fi (`mac80211_hwsim`, two access points made by
+   `build/wifi_test_root.sh`, a test-only script passed in through QEMU fw_cfg) in a VM with no
+   wired network: the screen comes up by itself and lists `Lamina Test`; a wrong password is
+   refused; the right one joins (`Connected to Lamina Test`, then the screen closes by itself);
+   Ctrl+Alt+Shift+W brings it back with the network shown as connected; Esc closes it.
 
-Tests 1-5 run with `LAMINA_LINK=off`, so they never join Lamina Link with the image's key.
+Tests 1-5 and 7 run with `LAMINA_LINK=off`, so they never join Lamina Link with the image's key.
 
 Timing numbers from CI are information only; no test fails on them. In CI the self-test's
 `render` comes out at ~40 ms per frame, while the same code takes 0.5 ms to convert a frame
@@ -158,7 +189,7 @@ image build.
 
 ## The images
 
-- **USB stick** (`lamina_streamos_v0_4.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
+- **USB stick** (`lamina_streamos_v0_5.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
   partition + EFI system partition with the removable-media loader; shim + signed GRUB + signed
   kernel). It never writes boot entries into the laptop's firmware. Flash with Rufus or
   balenaEtcher (they take the `.img.xz` as is), boot from the stick.

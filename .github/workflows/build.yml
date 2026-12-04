@@ -37,7 +37,7 @@ jobs:
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
-      IMG: lamina_streamos_v0_4
+      IMG: lamina_streamos_v0_5
       # Lamina Link pre-auth key baked into the image (Actions secret; never in the repo or a log)
       LAMINA_LINK_AUTHKEY: ${{ secrets.LAMINA_LINK_AUTHKEY }}
     steps:
@@ -109,6 +109,16 @@ jobs:
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-uefi --uefi --usb \
             --override work/override-shipped.conf \
             --expect "display: " --expect "splash shown: Connecting to your PC..."
+
+      - name: "Test boot 7: the Wi-Fi screen, simulated Wi-Fi (no wired network): list, wrong password, join, hotkey, Esc"
+        run: |
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\n' > work/override-wifi.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 150 --res "$LAMINA_RES" --tag wifi --no-net \
+            --override work/override-wifi.conf --root-script build/wifi_test_root.sh --wifi-test \
+            --expect "wifi screen shown (no network)" --expect "Lamina Test (secured" \
+            --expect "wifi: failed (wrong password)" --expect "wifi: connected to Lamina Test" \
+            --expect "wifi screen closed (connected)" --expect "wifi screen shown (hotkey)" \
+            --expect "Lamina Test (connected" --expect "wifi screen closed (Esc)"
 
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
         continue-on-error: true

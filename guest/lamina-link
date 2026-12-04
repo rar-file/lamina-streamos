@@ -31,19 +31,30 @@ json() { python3 -c "$1" 2>/dev/null; }
 state() { tailscale status --json 2>/dev/null | json 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))'; }
 
 for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
-s=$(state)
-if [ "$s" != Running ]; then
-    if [ ! -s "$KEY" ]; then mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity; fi
-    mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
+join() {
     # netfilter off: the VM's fallback path (the host's own Tailscale, 100.x via NAT) must not be
     # dropped by tailscale's "100.64/10 only via tailscale0" rule
-    if ! tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
-         --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s; then
-        mark "link: could not join (key expired or server unreachable); using LAMINA_HOST"
-    fi
+    tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
+        --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s
+}
+if [ "$(state)" != Running ] && [ ! -s "$KEY" ]; then
+    mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity
 fi
 last=""
+tries=0
+next_try=0
 while true; do
+    # not joined yet (no network at boot, e.g. Wi-Fi still to be set up): try again every 30 s
+    if [ "$(state)" != Running ] && [ "$(date +%s)" -ge "$next_try" ]; then
+        tries=$((tries + 1))
+        [ "$tries" -le 1 ] && mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
+        if join; then
+            mark "link: joined (attempt $tries)"
+        else
+            [ "$tries" -le 1 ] && mark "link: could not join yet (no network, or key expired); using LAMINA_HOST, retrying every 30 s"
+            next_try=$(( $(date +%s) + 30 ))
+        fi
+    fi
     st=$(tailscale status --json 2>/dev/null)
     me=$(printf '%s' "$st" | json 'import json,sys; s=json.load(sys.stdin); print(" ".join(s.get("TailscaleIPs") or []))')
     host=$(printf '%s' "$st" | json '
