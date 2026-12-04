@@ -193,6 +193,30 @@ printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHa
     > /etc/systemd/logind.conf.d/91-lamina-lid.conf
 python3 -m py_compile /usr/lib/lamina/lamina-power /usr/lib/lamina/lamina-linecheck && rm -rf /usr/lib/lamina/__pycache__
 
+echo "== 4G backup: any modem connects by itself (APN from the provider list); Wi-Fi stays preferred"
+echo "   (mobile broadband's route metric 700 > Wi-Fi's 600); NetworkManager calls it metered, so"
+echo "   lamina-stream keeps the stream under LAMINA_METERED_BITRATE there"
+cat > /etc/NetworkManager/system-connections/lamina-4g.nmconnection <<'NM4G'
+[connection]
+id=Lamina 4G
+type=gsm
+autoconnect=true
+metered=1
+
+[gsm]
+auto-config=true
+
+[ipv4]
+method=auto
+route-metric=700
+
+[ipv6]
+method=auto
+route-metric=700
+NM4G
+chmod 0600 /etc/NetworkManager/system-connections/lamina-4g.nmconnection
+systemctl enable ModemManager.service 2>/dev/null || true
+
 echo "== hotel/cafe Wi-Fi login pages: found with a plain HTTP probe, shown only when needed in a"
 echo "   sandboxed window (its own user and session, no way to Lamina Link or the PC)"
 id lamina-portal 2>/dev/null || useradd --system --no-create-home --home-dir /run/lamina-portal --shell /usr/sbin/nologin     --comment "StreamOS Wi-Fi login page" lamina-portal
