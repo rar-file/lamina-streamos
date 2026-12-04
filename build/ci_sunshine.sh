@@ -22,6 +22,10 @@ install)
         DEB=$PWD/dl/sunshine.deb
     fi
     sudo apt-get install -y -qq --no-install-recommends "$DEB" xvfb x11-apps pulseaudio >/dev/null
+    if [ "${SUN_HOST:-stock}" = lamina ] && [ -f "$PWD/dl/lamina-host-sunshine" ]; then
+        # the same build with its symbols (gdb stacks name the functions)
+        sudo install -m 0755 "$PWD/dl/lamina-host-sunshine" "$(readlink -f "$(command -v sunshine)")"
+    fi
     sunshine --version 2>/dev/null | head -2 || true
     ;;
 start)

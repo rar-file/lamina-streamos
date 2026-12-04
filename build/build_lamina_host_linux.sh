@@ -28,5 +28,10 @@ sudo apt-get install -y -qq ccache >/dev/null
 deb=$(find "$W/src" -name "*.deb" -newer "$ROOT/host/sunshine-patches/NOTICE" | head -1)
 [ -n "$deb" ] || { echo "no .deb built"; exit 1; }
 cp "$deb" "$ROOT/dl/lamina-host.deb"
-ls -la "$ROOT/dl/lamina-host.deb"
+# the package's binary is stripped; the build's own one keeps its symbols (CI installs it over the
+# package's, so gdb names the functions in a stuck thread)
+bin=$(find "$W/src/build" -maxdepth 1 -type f -name 'sunshine*' -perm -u+x | head -1)
+cp "$bin" "$ROOT/dl/lamina-host-sunshine"
+file "$ROOT/dl/lamina-host-sunshine"
+ls -la "$ROOT/dl/lamina-host.deb" "$ROOT/dl/lamina-host-sunshine"
 ccache -s | head -12 || true

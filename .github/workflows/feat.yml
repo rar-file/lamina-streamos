@@ -97,7 +97,9 @@ jobs:
       - id: deb
         uses: actions/cache/restore@v4
         with:
-          path: dl/lamina-host.deb
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
           key: ${{ steps.key.outputs.key }}
       - uses: actions/cache/restore@v4
         if: steps.deb.outputs.cache-hit != 'true'
@@ -116,7 +118,9 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.deb.outputs.cache-hit != 'true'
         with:
-          path: dl/lamina-host.deb
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
           key: ${{ steps.key.outputs.key }}
 
   lid-lock-resume-off:
@@ -139,7 +143,9 @@ jobs:
       - uses: actions/cache/restore@v4
         if: matrix.host == 'lamina'
         with:
-          path: dl/lamina-host.deb
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
           key: ${{ needs.lamina-host.outputs.key }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
