@@ -28,6 +28,16 @@ PY
         awk -v u="$up" 'BEGIN { for (k = 0; k < 90; k++) printf "LAMINA %s mic test: click %d at %.3f\n", u, k, u + 2 * k }' \
             > /dev/virtio-ports/lamina.markers
     fi
-    aplay -q -D hw:Loopback,0,0 /run/lamina/mictest.wav 2>/dev/null
+    # diagnosis: both ends of the loopback cable as the kernel sees them, while both should run
+    (
+        sleep 9
+        for c in /proc/asound/Loopback/cable*; do
+            [ -r "$c" ] && printf 'LAMINA %s test: aloop %s: %s\n' "$(cut -d' ' -f1 /proc/uptime)" "${c##*/}" \
+                "$(tr -s ' \n' ' ' < "$c" | cut -c1-600)" > /dev/virtio-ports/lamina.markers
+        done
+    ) &
+    aplay -q -D hw:Loopback,0,0 /run/lamina/mictest.wav 2>/run/lamina/aplay.err
+    printf 'LAMINA %s test: aplay ended (%s): %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$?" \
+        "$(tr '\n' ' ' < /run/lamina/aplay.err | cut -c1-300)" > /dev/virtio-ports/lamina.markers
 ) </dev/null >/dev/null 2>&1 &
 exit 0

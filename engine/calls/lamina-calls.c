@@ -506,6 +506,9 @@ int main(void) {
       snd_pcm_sframes_t r = snd_pcm_readi(pcm, buf + got, FRAME - got);
       if (r == -EAGAIN) continue;
       if (r < 0) {
+        static int told;
+        if (told++ < 4)
+          mark("mic: readi: %s (state %s)", snd_strerror((int)r), snd_pcm_state_name(snd_pcm_state(pcm)));
         r = snd_pcm_recover(pcm, (int)r, 1);
         if (r < 0) { mark("mic: read: %s", snd_strerror((int)r)); break; }
         continue;
