@@ -6,6 +6,14 @@
 set -euxo pipefail
 ARCH=$(dpkg --print-architecture)
 
+echo "== perf: / belongs to root again"
+# provision.sh installs trees with "cp -a <dir>/. /", which also copies <dir>'s owner and mode onto
+# / itself: / ended up owned by the build runner's uid (1001). systemd distrusts paths under a
+# non-root-owned / ("unsafe path transition"), and a future uid 1001 would own the root.
+stat -c '/ was %U:%G (%u:%g) mode %a' /
+chown root:root /
+chmod 0755 /
+
 echo "== perf: leftovers of the Debian cloud image a kiosk never runs"
 # Exact list (no autoremove: apt would also take auto-installed packages we need, e.g. python3).
 # cloud-initramfs-growroot grew the root partition to the whole disk at every boot (growpart in the
@@ -34,7 +42,8 @@ if [ -n "$installed" ]; then
     extra=$(comm -13 <(printf '%s\n' $installed | sort -u) <(printf '%s\n' $plan | sort -u))
     [ -z "$extra" ] || { echo "FATAL: purging the leftovers would also remove: $extra"; exit 1; }
     before=$(du -sm /usr | cut -f1)
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y $installed
+    # sudo refuses to go unless told (the kiosk has no admin login: root is locked, no shell)
+    SUDO_FORCE_REMOVE=yes DEBIAN_FRONTEND=noninteractive apt-get purge -y $installed
     echo "perf: purged $(echo $installed | wc -w) packages, /usr $before MB -> $(du -sm /usr | cut -f1) MB"
 fi
 for c in python3 curl nmcli iw nft amixer openssl flock logger tar xz sha256sum systemd-detect-virt; do
