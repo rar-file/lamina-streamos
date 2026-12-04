@@ -60,8 +60,15 @@ jobs:
               --override ovr-selftest.conf --root-script probe-selftest.sh || true
             python3 build/vmtest.py "$img" "out/$id" --seconds 95 --res 1920x1080 --tag usb-uefi --uefi --usb \
               --override ovr-shipped.conf --root-script build/perf_probe.sh || true
-            for t in shipped selftest usb-uefi; do
+            # the disk types the image must boot from (the initramfs carries their drivers): SATA/AHCI
+            # like the VirtualBox .ova, a laptop's NVMe
+            python3 build/vmtest.py "$img" "out/$id" --seconds 45 --res 1920x1080 --tag sata --sata \
+              --override ovr-shipped.conf || true
+            python3 build/vmtest.py "$img" "out/$id" --seconds 45 --res 1920x1080 --tag nvme --nvme \
+              --override ovr-shipped.conf || true
+            for t in shipped selftest usb-uefi sata nvme; do
               echo "==== $id $t"; grep -E 'perf:|splash shown|display:|selftest|stats selftest' "out/$id/$t-markers.log" || true
+              grep -h 'Startup finished' "out/$id/$t-journal.log" | head -2 || true
             done | tee "out/$id/perf.txt"
             rm -f "$img"
           done

@@ -37,6 +37,8 @@ ap.add_argument("--override"); ap.add_argument("--res", default="1920x1080")
 ap.add_argument("--tag", default="boot")
 ap.add_argument("--uefi", action="store_true"); ap.add_argument("--secureboot", action="store_true")
 ap.add_argument("--usb", action="store_true")
+ap.add_argument("--sata", action="store_true")
+ap.add_argument("--nvme", action="store_true")
 ap.add_argument("--expect", action="append", default=[])
 ap.add_argument("--meter-test", action="store_true")
 ap.add_argument("--min-ink-label", type=int, default=150)
@@ -71,6 +73,12 @@ cmd += ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"]
 if a.usb:
     cmd += ["-drive", f"file={a.disk},if=none,id=stick,format={fmt},snapshot=on",
             "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,removable=on"]
+elif a.sata:       # like the VirtualBox .ova (Intel AHCI)
+    cmd += ["-drive", f"file={a.disk},if=none,id=d0,format={fmt},snapshot=on",
+            "-device", "ahci,id=ahci0", "-device", "ide-hd,drive=d0,bus=ahci0.0,bootindex=0"]
+elif a.nvme:       # a laptop's internal NVMe
+    cmd += ["-drive", f"file={a.disk},if=none,id=d0,format={fmt},snapshot=on",
+            "-device", "nvme,serial=lamina0,drive=d0,bootindex=0"]
 else:
     cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}", "-snapshot"]
 cmd += ["-nic", "none"] if a.no_net else ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
