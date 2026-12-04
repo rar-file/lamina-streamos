@@ -227,7 +227,7 @@ GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_DISABLE_RECOVERY=true
 GRUB_DISABLE_OS_PROBER=true
 GRUB_TERMINAL=console
-GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0 usb-storage.delay_use=0"
 GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty1 consoleblank=0"
 EOF
 set +x   # never log the GRUB password or its hash
