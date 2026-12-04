@@ -82,7 +82,7 @@ func (h *lineHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		t := time.Now()
 		ctx, cancel := context.WithTimeout(r.Context(), lineMaxSecs*time.Second)
 		defer cancel()
-		n, _ := io.Copy(io.Discard, io.LimitReader(readerCtx{ctx, r.Body}, 2<<30))
+		n, _ := io.Copy(io.Discard, readerCtx{ctx, r.Body}) // the Lamina stops after a few seconds; at most 10 s
 		ms := time.Since(t).Milliseconds()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]int64{"bytes": n, "ms": ms})

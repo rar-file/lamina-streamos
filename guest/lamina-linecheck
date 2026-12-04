@@ -18,7 +18,7 @@ Exit 0 = done; 1 = the PC's Lamina Host does not answer (an older PC side): noth
 """
 import json, os, re, socket, statistics, struct, sys, threading, time, urllib.request
 
-STATE = "/var/lib/lamina/state"
+STATE = os.environ.get("LAMINA_STATE_DIR", "/var/lib/lamina/state")
 PORT_HTTP, PORT_ECHO, STREAMS = 47903, 47904, 4
 
 
@@ -112,20 +112,23 @@ def down(ip, seconds, result, i):
 
 
 def up(ip, seconds, result, i):
-    end = time.monotonic() + seconds
+    t0 = time.monotonic()
+    end = t0 + seconds
     chunk = os.urandom(64 << 10)
+    sent = [0]
 
     def body():
         while time.monotonic() < end:
+            sent[0] += len(chunk)
             yield chunk
     try:
         req = urllib.request.Request(f"http://{ip}:{PORT_HTTP}/v1/line/up", data=body(), method="POST",
                                      headers={"Content-Type": "application/octet-stream"})
         with urllib.request.urlopen(req, timeout=seconds + 10) as r:
             a = json.loads(r.read() or b"{}")
-        result[i] = (a.get("bytes", 0), a.get("ms", seconds * 1000) / 1000)
-    except Exception:  # noqa: BLE001
-        result[i] = (0, seconds)
+        result[i] = (a.get("bytes", 0), a.get("ms", seconds * 1000) / 1000)     # what the PC counted
+    except Exception:  # noqa: BLE001 (what we got out, if the PC's answer is lost)
+        result[i] = (sent[0], max(0.1, time.monotonic() - t0))
 
 
 def phase(p, name, fn, ip, seconds):
@@ -162,6 +165,11 @@ def mark(text):
 def main():
     if sys.argv[1:] == ["--due"]:                          # is this network still unchecked?
         key = network_key()
+        try:                                                # it failed a moment ago: not again for 10 min
+            if time.time() - os.path.getmtime(f"{STATE}/linecheck-{key}.failed") < 600:
+                return 1
+        except OSError:
+            pass
         return 0 if key != "unknown" and not os.path.exists(f"{STATE}/linecheck-{key}.json") else 1
     ip = sys.argv[1]
     c = conf()
@@ -191,6 +199,11 @@ def main():
     ceiling = int(min(max_kbps, d * 1000 * (0.7 if bad else 0.8)))
     start = int(ceiling * (0.85 if bad else 1.0))
     key = network_key()
+    os.makedirs(STATE, exist_ok=True)
+    if d < 0.5:                                             # nothing came through: no verdict on this line
+        open(f"{STATE}/linecheck-{key}.failed", "w").write(f"{d:.2f} {u:.2f}\n")
+        mark(f"linecheck: failed (down {d:.2f} Mbps, up {u:.2f} Mbps); trying again in 10 min")
+        return 1
     res = {"network": key, "down_mbps": round(d, 1), "up_mbps": round(u, 1),
            "idle_rtt_ms": round(idle, 1) if idle is not None else None,
            "busy_rtt_down_ms": round(ld, 1) if ld is not None else None, "busy_rtt_up_ms": round(lu, 1) if lu is not None else None,
@@ -211,7 +224,7 @@ def main():
             import pwd
             pw = pwd.getpwnam("lamina")
             os.chown(f"{STATE}/abr-{key}", pw.pw_uid, pw.pw_gid)   # lamina-stream keeps it up to date from here
-        except (KeyError, OSError):
+        except (ImportError, KeyError, OSError):
             pass
     mark(f"linecheck: down {d:.1f} Mbps, up {u:.1f} Mbps, round trip {res['idle_rtt_ms']} ms idle, "
          f"+{res['bloat_down_ms']} ms busy down, +{res['bloat_up_ms']} ms busy up, grade {g}; "
