@@ -125,7 +125,7 @@ echo "perf: initramfs $before -> $(stat -c %s /boot/initrd.img-* | head -1) byte
 for k in /boot/initrd.img-*; do
     list=$(lsinitramfs "$k")
     for m in ext4 jbd2 virtio_blk virtio_scsi ahci libahci sd_mod nvme usb-storage uas xhci-pci ehci-pci mmc_block sdhci-pci vmw_pvscsi; do
-        printf '%s\n' "$list" | grep -q "/$m\.ko" || { echo "FATAL: $m is not in $k"; exit 1; }
+        grep -q "/$m\.ko" <<< "$list" || { echo "FATAL: $m is not in $k"; exit 1; }   # no pipe (pipefail + grep -q)
     done
 done
 
