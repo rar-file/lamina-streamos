@@ -265,21 +265,28 @@ jobs:
       - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
         timeout-minutes: 16
         run: |
+          # Sunshine rewrites its log when it restarts (lock on leave disconnects the console session
+          # when a Lamina has gone), so what it captured is collected as it appears
           $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           $want = @($env:CLIENT_RES) + ($env:CLIENT_RES_MORE -split ' ' | Where-Object { $_ })
+          $seen = @{}; $rates = @{}
           $t0 = Get-Date
           do {
-            $missing = @($want | Where-Object { -not (Select-String -Path $log -Pattern "Desktop resolution \[$_\]" -Quiet) })
+            $last = $null
+            foreach ($l in (Get-Content $log -ErrorAction SilentlyContinue)) {
+              if ($l -match 'Desktop resolution \[(\d+x\d+)\]') { $last = $Matches[1]; $seen[$last] = $true }
+              elseif ($last -and $l -match 'Display refresh rate \[(\d+)Hz\]') { $rates["$last@$($Matches[1])"] = $true }
+            }
+            $missing = @($want | Where-Object { -not $seen.ContainsKey($_) })
             if (-not $missing) { break }
-            Start-Sleep 10
+            Start-Sleep 5
           } while (((Get-Date) - $t0).TotalMinutes -lt 14)
-          Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 8 | ForEach-Object Line
-          Select-String -Path $log -Pattern 'Desktop resolution|Display refresh rate|Requested frame rate' | Select-Object -Last 12 | ForEach-Object Line
+          Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 10 | ForEach-Object Line
+          "captured sizes: $(($seen.Keys | Sort-Object) -join ', '); with refresh: $(($rates.Keys | Sort-Object) -join ', ')"
           foreach ($r in $want) {
-            $cap = Select-String -Path $log -Pattern "Desktop resolution \[$r\]" -Quiet
             $asked = Select-String -Path $hl -Pattern "asks $r@\d+: ok" -Quiet
-            "$r : the Lamina asked for it and the virtual display took it: $asked; Sunshine captured it: $cap"
+            "$r : the Lamina asked for it and Lamina Host made it: $asked; Sunshine captured it: $($seen.ContainsKey($r))"
           }
           if ($missing) { throw "never captured at: $($missing -join ', ')" }
 
@@ -370,6 +377,7 @@ jobs:
           python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
             --tag ci-host --pin-fallback --stream-samples 150 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
+            --expect "video: the PC sends $CLIENT_RES, exactly this screen's size" \
             || { rm -f override.conf; exit 1; }
           rm -f override.conf
           cat out/ci-host-samples.txt
@@ -387,17 +395,20 @@ jobs:
         env:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
+          rc=0
           for R in $CLIENT_RES_MORE; do
             (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
               "$CI_KEY" "$LINK_NAME" "$PIN" "$R" > override-size.conf)
             python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$R" --override override-size.conf \
               --tag "size-$R" --no-shots --stream-samples 20 \
               --expect "streaming" --expect "screen: the PC's screen is now $R@" --expect "video: the PC sends $R, exactly this screen's size" \
-              || { rm -f override-size.conf; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; exit 1; }
+              || { rc=1; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; }
             rm -f override-size.conf
             grep -h "display: \|screen: \|video: the PC sends" "out/size-$R-markers.log" | cut -c1-160
           done
           grep -h "screen: \|video: the PC sends" out/ci-host-markers.log | cut -c1-160
+          rm -f override-size.conf
+          exit $rc
 
       - name: "No secrets in the client's results"
         id: nosecrets
