@@ -15,10 +15,10 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++++
  src/lamina/lm_text.c     | 415 +++++++++++++++++++
  src/lamina/lm_util.c     |  68 +++
- src/lamina/lm_video.c    | 415 +++++++++++++++++++
+ src/lamina/lm_video.c    | 425 +++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4101 insertions(+)
+ 13 files changed, 4111 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -3173,10 +3173,10 @@ index 0000000..a49f183
 +}
 diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
 new file mode 100644
-index 0000000..273081b
+index 0000000..796e8e7
 --- /dev/null
 +++ b/src/lamina/lm_video.c
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,425 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -3325,7 +3325,7 @@ index 0000000..273081b
 +      if (!comparable || band_differs(f, prev_f, y0, h)) { band_seq[k] = frame_seq; moved = true; }
 +    }
 +  }
-+  if (moved) lm_last_motion_us = lm_now_us();   /* the adaptive bitrate only steps up while still */
++  (void)moved;   /* "still" for the adaptive bitrate is judged by frame size in lv_submit (below) */
 +  prev_f = (AVFrame *)f;
 +}
 +
@@ -3551,6 +3551,16 @@ index 0000000..273081b
 +      f->color_range != sws_range || sw != sws_sw || sh != sws_sh)
 +    setup_scaler(f, sw, sh);
 +  track_changes(f);            /* every decoded frame, even one that gets dropped below */
++  /* Is the picture moving? (the adaptive bitrate only steps up while it is still, so its brief
++   * freeze is invisible). Not by comparing pixels: a still screen keeps arriving as re-encoded
++   * frames whose pixels still change slightly while the encoder refines them. A frame well below
++   * the average size (under a quarter of it, or under 1500 bytes) carries no real change. */
++  {
++    static double avg_bytes;
++    double sz = du->fullLength;
++    avg_bytes = avg_bytes ? avg_bytes * 0.95 + sz * 0.05 : sz;
++    if (du->frameType == FRAME_TYPE_IDR || (sz > 1500 && sz > avg_bytes / 4)) lm_last_motion_us = lm_now_us();
++  }
 +  uint64_t t_pre = lm_now_us();
 +
 +  lm_canvas *c = disp_acquire();

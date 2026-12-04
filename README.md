@@ -74,7 +74,9 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   Baseline = the lowest round trip over the last 5 minutes. Down (x0.7, floor 3 Mbps,
   `LAMINA_ABR_FLOOR`): round trip above baseline + 100 ms for 0.3 s (a clogged line), or above
   baseline + 20 ms (or rttvar above 15 ms) for 2 s. Up (+15%, at least +1 Mbps): only while the
-  picture has been still for 1 s (the held frame is then invisible), after 30 s near the
+  picture has been still for 1 s (the held frame is then invisible; "still" = only frames under a
+  quarter of the average size or 1500 bytes, since a still screen keeps arriving as re-encoded
+  frames whose pixels change slightly), after 30 s near the
   baseline, at most once per 2 minutes; a level it had to back off from twice becomes a ceiling
   it no longer probes. Loss counts too: more than 5% of the video packets lost in each of 2
   seconds in a row also steps down (`down_loss`). And a longer route is not a clogged line: if
