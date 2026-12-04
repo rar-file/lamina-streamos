@@ -123,6 +123,8 @@ jobs:
       - name: "Test boot 8: pairing by copying the pattern (fake Lamina Host), then the PIN fallback"
         run: |
           mkdir -p out/test/pair
+          pkill -f build/fakehost.py || true            # test 2's fake PC
+          sleep 1
           python3 build/fakehost.py out/test/stats-posts-pair.jsonl --pair out/test/pair > out/test/fakehost-pair.log 2>&1 &
           FAKE=$!
           printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_LINK=off\n' > work/override-pair.conf

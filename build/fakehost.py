@@ -86,7 +86,21 @@ class Pair(http.server.BaseHTTPRequestHandler):
         pass
 
 
-threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 47901), Stats).serve_forever, daemon=True).start()
+def serve(port, handler, background=True):
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    except OSError as e:                          # e.g. an earlier fake PC still holds the port
+        print(f"fakehost: port {port}: {e}", flush=True)
+        return
+    if background:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    else:
+        srv.serve_forever()
+
+
+serve(47901, Stats)
 if PAIR_DIR:
-    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 47903), Pair).serve_forever, daemon=True).start()
-http.server.ThreadingHTTPServer(("127.0.0.1", 47989), H).serve_forever()
+    serve(47903, Pair)
+serve(47989, H, background=False)
+while PAIR_DIR:                                   # the Lamina Host part alone also keeps us running
+    time.sleep(3600)

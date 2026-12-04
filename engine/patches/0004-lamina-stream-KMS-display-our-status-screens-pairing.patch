@@ -10,7 +10,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_display.c  | 470 ++++++++++++++++++++
  src/lamina/lm_kiosk.c    | 913 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 ++++++++++
- src/lamina/lm_pair.c     | 213 +++++++++
+ src/lamina/lm_pair.c     | 229 ++++++++++
  src/lamina/lm_selftest.c | 120 +++++
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++
  src/lamina/lm_text.c     | 415 ++++++++++++++++++
@@ -18,7 +18,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_video.c    | 425 ++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4159 insertions(+)
+ 13 files changed, 4175 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -1850,10 +1850,10 @@ index 0000000..5a93266
 +}
 diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
 new file mode 100644
-index 0000000..03b0600
+index 0000000..24ebed8
 --- /dev/null
 +++ b/src/lamina/lm_pair.c
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,229 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1997,6 +1997,22 @@ index 0000000..03b0600
 +
 +  char url[160], req[512];
 +  snprintf(url, sizeof(url), "http://%s:47903/v1/pair", host);
++  /* is there a Lamina Host at all? (only then show the pattern: no flash before the PIN screen) */
++  {
++    CURL *p = curl_easy_init();
++    if (!p) return -1;
++    curl_easy_setopt(p, CURLOPT_URL, url);
++    curl_easy_setopt(p, CURLOPT_CONNECT_ONLY, 1L);
++    curl_easy_setopt(p, CURLOPT_CONNECTTIMEOUT, 4L);
++    curl_easy_setopt(p, CURLOPT_NOSIGNAL, 1L);
++    CURLcode pr = curl_easy_perform(p);
++    curl_easy_cleanup(p);
++    if (pr != CURLE_OK) {
++      lm_mark("pair: no Lamina Host on %s (%s): PIN screen", host, curl_easy_strerror(pr));
++      snprintf(no_host, sizeof(no_host), "%s", host);
++      return -1;
++    }
++  }
 +  snprintf(req, sizeof(req), "{\"name\":\"Lamina\",\"fingerprint\":\"%s\",\"nonce\":\"%s\",\"commitment\":\"%s\",\"pin\":\"%s\"}",
 +           fp, nonce, commit, pin);
 +  view_set(1, bits, "Copy this pattern on your PC");
