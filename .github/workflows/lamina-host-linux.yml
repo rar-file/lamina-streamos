@@ -1,0 +1,44 @@
+name: lamina-host-linux
+
+# Lamina Host for Linux WITH CUDA (NVIDIA cloud PCs: NvFBC capture and the X11 capture's GPU
+# conversion need it): Sunshine 63d35f7 + host/sunshine-patches, built with Sunshine's own
+# scripts/linux_build.sh on Ubuntu 24.04. Artifact "lamina-host-linux-cuda" (GPL-3.0; the sources
+# are public: Sunshine's and our patches). Started by a push to "feat/hostbuild".
+on:
+  push:
+    branches: [feat/hostbuild]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room for CUDA (the runner's preinstalled toolchains we do not use)
+        run: sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL || true; df -h / | tail -1
+      - uses: actions/cache/restore@v4
+        with:
+          path: dl/ccache-host
+          key: lamina-host-cuda-ccache-${{ github.sha }}
+          restore-keys: lamina-host-cuda-ccache-
+      - name: Build Lamina Host for Linux with CUDA
+        env:
+          LAMINA_HOST_CUDA: "on"
+        run: bash build/build_lamina_host_linux.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: dl/ccache-host
+          key: lamina-host-cuda-ccache-${{ github.sha }}-${{ github.run_attempt }}
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        run: python3 build/no_secrets.py dl/lamina-host.deb
+      - uses: actions/upload-artifact@v4
+        if: steps.nosecrets.outcome == 'success'
+        with:
+          name: lamina-host-linux-cuda
+          path: dl/lamina-host.deb
+          retention-days: 14
