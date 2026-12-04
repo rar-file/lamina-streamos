@@ -153,12 +153,23 @@ static snd_pcm_t *mic_open(const char *dev) {
     mark("mic: cannot open %s: %s", dev, snd_strerror(e));
     return NULL;
   }
-  /* 48 kHz mono S16, ~10 ms periods, 40 ms buffer: small, so capture adds little delay */
-  e = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 40000);
+  /* 48 kHz mono S16, 80 ms buffer: room for a busy moment (it only adds delay if we fall behind) */
+  e = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, 80000);
   if (e < 0) {
     mark("mic: %s: %s", dev, snd_strerror(e));
     snd_pcm_close(pcm);
     return NULL;
+  }
+  /* a capture must start with the first read: snd_pcm_set_params leaves its start threshold at the
+   * whole buffer, so a 20 ms read never started it (and since Linux 6.x a read waiting on a stream
+   * that is not running ends after ~100 ms with EIO: that was test 10's "Input/output error") */
+  snd_pcm_sw_params_t *sw;
+  snd_pcm_sw_params_alloca(&sw);
+  if (snd_pcm_sw_params_current(pcm, sw) == 0) {
+    snd_pcm_sw_params_set_start_threshold(pcm, sw, 1);
+    snd_pcm_sw_params_set_avail_min(pcm, sw, FRAME);
+    e = snd_pcm_sw_params(pcm, sw);
+    if (e < 0) mark("mic: %s: sw params: %s", dev, snd_strerror(e));
   }
   return pcm;
 }
@@ -491,26 +502,6 @@ int main(void) {
       pcm = mic_open(dev);
       if (pcm) {
         mark("mic: on");
-        /* diagnosis (test 10): start it ourselves and say exactly what the kernel answers */
-        static int diag;
-        if (diag++ < 3) {
-          int e1 = snd_pcm_prepare(pcm);
-          int e2 = snd_pcm_start(pcm);
-          mark("mic: prepare %d, start %d (%s), state %s", e1, e2, e2 < 0 ? snd_strerror(e2) : "ok",
-               snd_pcm_state_name(snd_pcm_state(pcm)));
-          int pw = snd_pcm_wait(pcm, 1000);
-          snd_pcm_sframes_t av = snd_pcm_avail(pcm);
-          mark("mic: wait %d, avail %ld, state %s", pw, (long)av, snd_pcm_state_name(snd_pcm_state(pcm)));
-          FILE *pf = fopen("/proc/asound/Loopback/cable#0", "r");
-          if (pf) {
-            char buf[1200];
-            size_t n = fread(buf, 1, sizeof(buf) - 1, pf);
-            fclose(pf);
-            buf[n] = 0;
-            for (char *q = buf; *q; q++) if (*q == 10 || *q == 9) *q = 32;
-            mark("mic: cable %.700s", buf);
-          }
-        }
       }
       else { sleep(1); continue; }
     } else if (!want && pcm) {
@@ -531,16 +522,7 @@ int main(void) {
         static int told;
         if (told++ < 4)
           mark("mic: readi: %s (state %s)", snd_strerror((int)r), snd_pcm_state_name(snd_pcm_state(pcm)));
-        if (told == 1) {
-          snd_output_t *o = NULL;
-          char *txt = NULL;
-          if (snd_output_buffer_open(&o) == 0) {
-            snd_pcm_dump(pcm, o);
-            snd_output_buffer_string(o, &txt);
-            if (txt) { for (char *q = txt; *q; q++) if (*q == 10) *q = 32; mark("mic: pcm %.600s", txt); }
-            snd_output_close(o);
-          }
-        }
+
         r = snd_pcm_recover(pcm, (int)r, 1);
         if (r < 0) { mark("mic: read: %s", snd_strerror((int)r)); break; }
         continue;
