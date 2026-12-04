@@ -5,12 +5,12 @@ Subject: [PATCH] Input for a kiosk: no quit combo, always grabbed,
  Ctrl+Alt+Shift+L hotkey, absolute pointers
 
 ---
- src/input/evdev.c | 45 ++++++++++++++++++++++++++++++++++++++++++++-
+ src/input/evdev.c | 52 ++++++++++++++++++++++++++++++++++++++++++++++-
  src/input/sdl.c   |  7 +++++++
- 2 files changed, 51 insertions(+), 1 deletion(-)
+ 2 files changed, 58 insertions(+), 1 deletion(-)
 
 diff --git a/src/input/evdev.c b/src/input/evdev.c
-index e938a8f..450505c 100644
+index e938a8f..d1ecebb 100644
 --- a/src/input/evdev.c
 +++ b/src/input/evdev.c
 @@ -63,6 +63,9 @@ struct input_device {
@@ -23,7 +23,7 @@ index e938a8f..450505c 100644
    int rotate;
    struct mapping* map;
    int key_map[KEY_CNT];
-@@ -134,6 +137,12 @@ static bool waitingToExitOnModifiersUp = false;
+@@ -134,6 +137,13 @@ static bool waitingToExitOnModifiersUp = false;
  
  int evdev_gamepads = 0;
  
@@ -32,12 +32,21 @@ index e938a8f..450505c 100644
 +bool evdev_kiosk_mode = false;
 +void (*evdev_hotkey_handler)(int key) = NULL;
 +bool (*evdev_key_hook)(int code, int value, int modifiers) = NULL;   // Lamina: our Wi-Fi screen
++volatile unsigned long long evdev_last_input_us;   // Lamina: last key/mouse/touch (CLOCK_MONOTONIC, us)
 +
  #define ACTION_MODIFIERS (MODIFIER_SHIFT|MODIFIER_ALT|MODIFIER_CTRL)
  #define QUIT_KEY KEY_Q
  #define QUIT_BUTTONS (PLAY_FLAG|BACK_FLAG|LB_FLAG|RB_FLAG)
-@@ -327,6 +336,10 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -325,8 +335,18 @@ static void send_controller_arrival(struct input_device *dev) {
+ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev) {
+   bool gamepadModified = false;
  
++  if (ev->type == EV_KEY || ev->type == EV_REL || ev->type == EV_ABS) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    evdev_last_input_us = (unsigned long long)now.tv_sec * 1000000ull + (unsigned long long)now.tv_nsec / 1000ull;
++  }
++
    switch (ev->type) {
    case EV_SYN:
 +    if (dev->is_tablet && dev->absMoved) {
@@ -47,7 +56,7 @@ index e938a8f..450505c 100644
      if (dev->mouseDeltaX != 0 || dev->mouseDeltaY != 0) {
        switch (dev->rotate) {
        case 90:
-@@ -406,8 +419,21 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -406,8 +426,21 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
            dev->modifiers &= ~modifier;
        }
  
@@ -70,7 +79,7 @@ index e938a8f..450505c 100644
            ev->code == QUIT_KEY && ev->value != 0) {
          waitingToExitOnModifiersUp = true;
          return true;
-@@ -617,6 +643,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+@@ -617,6 +650,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
        break;
      }
  
@@ -83,7 +92,7 @@ index e938a8f..450505c 100644
      if (dev->map == NULL)
        break;
  
-@@ -905,6 +937,17 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+@@ -905,6 +944,17 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
    devices[dev].is_keyboard = is_keyboard;
    devices[dev].is_mouse = is_mouse;
    devices[dev].is_touchscreen = is_touchscreen;

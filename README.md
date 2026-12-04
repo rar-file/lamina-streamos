@@ -78,7 +78,14 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   quarter of the average size or 1500 bytes, since a still screen keeps arriving as re-encoded
   frames whose pixels change slightly), after 30 s near the
   baseline, at most once per 2 minutes; a level it had to back off from twice becomes a ceiling
-  it no longer probes. Loss counts too: more than 5% of the video packets lost in each of 2
+  it no longer probes. When the picture never stops (a video), an up-step also happens after 5
+  calm minutes (round trip near the baseline, nothing lost) with no key or mouse input for 3 s,
+  at most once per 5 minutes. **Live bitrate**: with Lamina Host on the PC (a patched Sunshine,
+  `host/sunshine-patches`, branch `lamina-host`) the bitrate changes on the running stream with
+  no reconnect and no freeze, so ABR steps like a video call: x0.8 after 1 s of a higher round
+  trip (0.3 s when clogged) or 2 s of loss, +10% after 10 s calm. The PC offers this in its
+  DESCRIBE reply (feature flag 0x40000000, native NVENC only); otherwise the quick reconnect is
+  used. Loss counts too: more than 5% of the video packets lost in each of 2
   seconds in a row also steps down (`down_loss`). And a longer route is not a clogged line: if
   ~6 s after a moderate step down the round trip has not come down and no video was lost, the
   route itself got slower (e.g. a different network, +80 ms), so the baseline moves there and the

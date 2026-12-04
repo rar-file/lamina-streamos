@@ -5,19 +5,50 @@ Subject: [PATCH] moonlight-common-c: DSCP marks on video/audio sockets; video
  loss, FEC and received-bytes counters; quick RTSP reconnect
 
 ---
- .../moonlight-common-c/src/Limelight.h        | 11 ++++
+ .../moonlight-common-c/src/ControlStream.c    | 19 ++++++
+ .../moonlight-common-c/src/Limelight.h        | 19 ++++++
  .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++
  .../moonlight-common-c/src/RtpVideoQueue.c    | 20 ++++++
  .../moonlight-common-c/src/RtspConnection.c   | 61 ++++++++++++++-----
  .../src/VideoDepacketizer.c                   |  4 ++
  .../moonlight-common-c/src/VideoStream.c      |  6 ++
- 6 files changed, 98 insertions(+), 15 deletions(-)
+ 7 files changed, 125 insertions(+), 15 deletions(-)
 
+diff --git a/third_party/moonlight-common-c/src/ControlStream.c b/third_party/moonlight-common-c/src/ControlStream.c
+index b7e3685..956d3a3 100644
+--- a/third_party/moonlight-common-c/src/ControlStream.c
++++ b/third_party/moonlight-common-c/src/ControlStream.c
+@@ -407,6 +407,25 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame)
+     }
+ }
+ 
++// Lamina: live bitrate (see Limelight.h)
++bool LiLaminaLiveBitrate(void) {
++    return (SunshineFeatureFlags & LI_LAMINA_FF_LIVE_BITRATE) != 0;
++}
++
++int LiLaminaSetBitrate(int kbps) {
++    uint32_t payload;
++
++    if (!LiLaminaLiveBitrate() || kbps < 500 || kbps > 500000) {
++        return -1;
++    }
++    payload = LE32((uint32_t)kbps);
++    if (!sendMessageAndForget(0x5501, sizeof(payload), &payload, CTRL_CHANNEL_URGENT, ENET_PACKET_FLAG_RELIABLE, false)) {
++        return -1;
++    }
++    StreamConfig.bitrate = kbps;
++    return 0;
++}
++
+ // Request an IDR frame on demand by the decoder
+ void LiRequestIdrFrame(void) {
+     // Any reference frame invalidation requests should be dropped now.
 diff --git a/third_party/moonlight-common-c/src/Limelight.h b/third_party/moonlight-common-c/src/Limelight.h
-index ac87a4b..d856126 100644
+index ac87a4b..fc81561 100644
 --- a/third_party/moonlight-common-c/src/Limelight.h
 +++ b/third_party/moonlight-common-c/src/Limelight.h
-@@ -841,6 +841,17 @@ int LiSendHighResHScrollEvent(short scrollAmount);
+@@ -841,6 +841,25 @@ int LiSendHighResHScrollEvent(short scrollAmount);
  // It should only ever be compared with the return value from a previous call to itself.
  uint64_t LiGetMicroseconds(void);
  
@@ -31,6 +62,14 @@ index ac87a4b..d856126 100644
 +    uint64_t rxPackets, rxBytes;   // everything that arrived on the video socket (data + FEC)
 +} LI_VIDEO_NET_STATS, *PLI_VIDEO_NET_STATS;
 +void LiGetVideoNetStats(PLI_VIDEO_NET_STATS stats);
++
++// Lamina: live bitrate. True when the host (Lamina Host, a patched Sunshine) said in its DESCRIBE
++// reply that it can change the bitrate of the running stream (x-ss-general.featureFlags bit
++// 0x40000000). LiLaminaSetBitrate() then asks for a new bitrate (the same "configured" Kbps as
++// StreamConfig.bitrate) without a reconnect; it returns 0 when the request was sent.
++#define LI_LAMINA_FF_LIVE_BITRATE 0x40000000
++bool LiLaminaLiveBitrate(void);
++int LiLaminaSetBitrate(int kbps);
 +
  // This function returns a time in milliseconds with an implementation-defined epoch.
  // It should only ever be compared with the return value from a previous call to itself.

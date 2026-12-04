@@ -35,6 +35,8 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         stream was already marked EF upstream); video loss, FEC-recovered, lost-frame and
         received-bytes counters (LiGetVideoNetStats) for the lag meter; a quick reconnect to the
         same host (an adaptive-bitrate switch) reuses the host's last DESCRIBE reply instead of
-        asking again (OPTIONS and DESCRIBE skipped: 4 round trips less per switch).
+        asking again (OPTIONS and DESCRIBE skipped: 4 round trips less per switch); live bitrate
+        on a Lamina Host (LiLaminaSetBitrate: control message 0x5501, when the host advertises
+        feature flag 0x40000000).
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.
