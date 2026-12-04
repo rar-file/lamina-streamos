@@ -208,6 +208,7 @@ static int cam_try(cam_t *c, const char *dev, int fps) {
   };
   for (unsigned i = 0; i < sizeof(tries) / sizeof(tries[0]) && !c->pix; i++) {
     struct v4l2_fmtdesc d;
+    memset(&d, 0, sizeof(d));
     int has = 0;
     for (d.index = 0, d.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; xioctl(c->fd, VIDIOC_ENUM_FMT, &d) == 0; d.index++)
       if (d.pixelformat == tries[i].pix) has = 1;
