@@ -244,7 +244,8 @@ def summarize(rows):
             "rtt_ms_max": mx("rtt"), "loss_pct_max": mx("loss_pct"), "loss_pct_avg": avg("loss_pct"),
             "fec_recovered": tot("fec_recovered"), "frames_lost": tot("frames_lost"), "idr_requests": tot("idr_requests"),
             "gaps": tot("gaps"), "decode_errors": tot("decode_errors"), "udp_drops": tot("udp_drops"),
-            "total_est_avg": avg("total_est"), "frames": tot("frames")}
+            "total_est_avg": avg("total_est"), "frames": tot("frames"), "convert_ms_avg": avg("convert"),
+            "render_ms_avg": avg("render"), "decode_ms_avg": avg("decode"), "cpu_pct_avg": avg("cpu_pct")}
 
 
 def delta(b, e):
@@ -283,7 +284,8 @@ try:
     c = result["connect"]
     c["host_s"] = {"vm_started": 0.0, "link_joining": first(r"link: joining"), "tailscale_running": first(r"lamina-test: tailscale Running"),
                    "pc_node_seen": first(r"lamina-test: path (direct|relay)"), "first_direct": first(r"lamina-test: path direct"),
-                   "link_up_mark": first(r"link: up as"), "stream_connected": first(r"stream: connection started"),
+                   "link_up_mark": first(r"link: up as"), "kiosk_found_pc": first(r"connect: .* via Lamina Link"),
+                   "stream_connected": first(r"stream: connection started"),
                    "first_stats": round(ok[0], 2)}
     h = c["host_s"]
     if h["pc_node_seen"] is not None and h["first_direct"] is not None:
@@ -333,7 +335,29 @@ try:
         order("packet 1200")
         r = wait_for(r"video packets of 1200 bytes", 90, since)
         wait_for(r"stats stream ", 120, r[0] if r else since)
-        hold(4)
+        hold(15)
+
+    # ---- drawing the picture: changed bands only (as shipped) vs whole frames (LAMINA_PARTIAL=0),
+    # with every frame changing (the noisy test picture): the conversion's cost per frame
+    draw = result["draw"] = {}
+    tb = now()
+    hold(20)
+    draw["changed_bands"] = summarize(stats_between(tb, now()))
+    since = now()
+    order("set LAMINA_PARTIAL 0")
+    r = wait_for(r"whole frames\)", 90, since)
+    wait_for(r"stats stream ", 120, r[0] if r else since)
+    hold(15)
+    tb = now()
+    hold(20)
+    draw["whole_frames"] = summarize(stats_between(tb, now()))
+    say(f"DRAW: {json.dumps(draw)}")
+    since = now()
+    order("set LAMINA_PARTIAL 1")
+    r = wait_for(r"changed bands only\)", 90, since)
+    wait_for(r"stats stream ", 120, r[0] if r else since)
+    hold(15)
+
     for loss in [float(x) for x in a.losses.split(",")]:
         netem(f"netem loss {loss}%" if loss else None)
         say(f"LOSS {loss}%: {a.hold} s")
@@ -414,6 +438,10 @@ with open(P("e2e-link-summary.txt"), "w") as f:
         f.write("  UDP flows on the Lamina's line during the first packet phase (10 s):\n")
         for fl in (r.get("wire") or {}).get("flows", []):
             f.write(f"    {fl['packets']:6}  {fl['flow']}\n")
+    f.write("\nDRAWING (every frame changes)     convert ms  render ms  decode ms  fps  lamina-stream CPU %\n")
+    for k, s_ in (result.get("draw") or {}).items():
+        f.write(f"  {k:30} {s_.get('convert_ms_avg')}  {s_.get('render_ms_avg')}  {s_.get('decode_ms_avg')}  "
+                f"{s_.get('fps_avg')}  {s_.get('cpu_pct_avg')}\n")
     f.write("\nLOSS (1200-byte packets; Sunshine's default FEC 20 %)  loss%avg  fec_recovered  frames_lost  idr  fps\n")
     for r in result["loss"]:
         s = r["stats"]

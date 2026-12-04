@@ -181,18 +181,23 @@ def ping(tag, n):
          f"p50={got[len(got) // 2]:.2f} p95={p95:.2f} max={got[-1]:.2f}")
 
 
-def packet(n):
+def setting(key, value, why):
+    """change one stream setting in the test's overrides and restart the stream with it"""
     try:
-        lines = [l for l in open(OVR).read().splitlines() if not l.startswith("LAMINA_LINK_PACKET_SIZE=")]
+        lines = [l for l in open(OVR).read().splitlines() if not l.startswith(key + "=")]
     except OSError:
         lines = []
-    lines.append(f"LAMINA_LINK_PACKET_SIZE={int(n)}")
+    lines.append(f"{key}={value}")
     with open(OVR + ".tmp", "w") as f:
         f.write("\n".join(lines) + "\n")
     os.chmod(OVR + ".tmp", 0o644)
     os.replace(OVR + ".tmp", OVR)
-    mark(f"packet size {int(n)}: restarting the stream")
+    mark(f"{why}: restarting the stream")
     subprocess.run(["systemctl", "restart", "lamina-kiosk.service"], check=False)
+
+
+def packet(n):
+    setting("LAMINA_LINK_PACKET_SIZE", int(n), f"packet size {int(n)}")
 
 
 def control():
@@ -214,6 +219,8 @@ def control():
                             mark(f"snap {w[1]} " + " ".join(f"{k}={v}" for k, v in counters().items()))
                         elif w[0] == "packet" and len(w) == 2 and w[1].isdigit():
                             packet(w[1])
+                        elif w[0] == "set" and len(w) == 3 and w[1] in ("LAMINA_PARTIAL",) and w[2].isdigit():
+                            setting(w[1], w[2], f"{w[1]}={w[2]}")
                         elif w[0] == "ping" and len(w) == 3 and w[2].isdigit():
                             threading.Thread(target=ping, args=(w[1], int(w[2])), daemon=True).start()
                         else:
