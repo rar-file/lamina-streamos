@@ -22,6 +22,13 @@ if [ -z "$f" ] || [ ! -e "$f" ] || [ "${f#/usr/share/themes/Adwaita}" != "$f" ];
 fi
 cinnamon-session > /tmp/cinnamon.log 2>&1 &
 log "desktop started"
+# The desktop-icons window (nemo-desktop) started with the session keeps the compositor redrawing
+# the whole screen (a core busy at idle, seen on ai); started again once the desktop has settled,
+# it is quiet. cinnamon-session starts it again by itself.
+(
+    sleep 20
+    pkill -u "$(id -u)" -x nemo-desktop && log "nemo-desktop restarted once (idle redraw)"
+) &
 sleep 3
 while true; do
     log "Sunshine starting"
