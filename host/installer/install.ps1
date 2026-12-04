@@ -25,7 +25,7 @@ param(
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
-$Version = '0.1.0'
+$Version = (Get-Content (Join-Path $Package 'VERSION') -ErrorAction Stop).Trim()
 
 # ---------------------------------------------------------------- administrator (a normal UAC prompt)
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -70,7 +70,7 @@ if (Test-Path (Join-Path $Package 'cam')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'cam') | Out-Null
     Copy-Item -Recurse -Force (Join-Path $Package 'cam\*') (Join-Path $Dest 'cam')
 }
-foreach ($f in 'install.ps1', 'uninstall.ps1', 'vdd.ps1', 'NOTICE.txt', 'README.txt') {
+foreach ($f in 'install.ps1', 'uninstall.ps1', 'vdd.ps1', 'NOTICE.txt', 'README.txt', 'VERSION', 'update.ps1') {
     Copy-Item -Force (Join-Path $Package $f) $Dest
 }
 Copy-Item -Recurse -Force (Join-Path $Package 'licenses\*') (Join-Path $Dest 'licenses')

@@ -128,7 +128,7 @@ jobs:
           Copy-Item lamina-hostlink.exe "$p/link/"
           Get-ChildItem -Recurse vdd-x -Include MttVDD.inf, MttVDD.cat, MttVDD.dll | Copy-Item -Destination "$p/vdd/"
           Copy-Item inst/host/installer/vdd_settings.xml "$p/vdd/"
-          Copy-Item inst/host/installer/install.ps1, inst/host/installer/uninstall.ps1, inst/host/installer/vdd.ps1, inst/host/installer/README.txt, inst/host/installer/NOTICE.txt $p
+          Copy-Item inst/host/installer/install.ps1, inst/host/installer/uninstall.ps1, inst/host/installer/vdd.ps1, inst/host/installer/README.txt, inst/host/installer/NOTICE.txt, inst/host/installer/VERSION, inst/host/installer/update.ps1 $p
           Copy-Item -Recurse inst/host/installer/licenses "$p/licenses"
           Copy-Item streamos/link/NOTICE "$p/licenses/tailscale-NOTICE.txt"
           Copy-Item inst/host/sunshine-patches/NOTICE "$p/licenses/Lamina-Host-patches-NOTICE.txt"
@@ -368,6 +368,66 @@ jobs:
           "the returning Lamina on the locked PC (locked: $stillLocked): captured at $lastRes (its size: $env:CLIENT_RES)"
           if ($lastRes -ne $env:CLIENT_RES) { throw "the returning Lamina was not captured at its own size on the locked PC" }
 
+      - name: "Lamina Host updates itself: a signed 0.2.1 from a test feed is put in place with no prompt and kept; a broken 0.2.2 is put back by itself and never tried again"
+        timeout-minutes: 20
+        env:
+          LAMINA_HOST_SIGNING_KEY: ${{ secrets.LAMINA_HOST_SIGNING_KEY }}
+        run: |
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          $dest = "$env:ProgramFiles\Lamina Host"
+          "installed: v$((Get-Content "$dest\VERSION").Trim())"
+          # the test feed (plain http on this PC; the real one is the update feed on Lamina Link)
+          $feed = "$env:RUNNER_TEMP\hostfeed"; $ch = "$feed\host-test"
+          New-Item -ItemType Directory -Force $ch | Out-Null
+          $key = "$env:RUNNER_TEMP\hk.pem"
+          [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:LAMINA_HOST_SIGNING_KEY))
+          function Publish($ver, [scriptblock]$change) {
+            $t = "$env:RUNNER_TEMP\pkg-$ver"
+            Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue
+            Copy-Item -Recurse LaminaHost $t
+            Set-Content -Encoding ascii "$t\VERSION" $ver
+            if ($change) { & $change $t }
+            $zip = "$ch\lamina-host-$ver.zip"
+            Remove-Item -Force $zip -ErrorAction SilentlyContinue
+            Compress-Archive -Path "$t\*" -DestinationPath $zip
+            $m = [ordered]@{ format = 1; channel = 'host-test'; version = $ver; file = "lamina-host-$ver.zip";
+                             size = (Get-Item $zip).Length; sha256 = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower(); min_installer = '0.2.0' }
+            [IO.File]::WriteAllText("$ch\manifest.json.new", ($m | ConvertTo-Json))
+            & openssl pkeyutl -sign -inkey $key -rawin -in "$ch\manifest.json.new" -out "$ch\manifest.json.sig.new"
+            if ($LASTEXITCODE) { throw 'signing failed' }
+            Move-Item -Force "$ch\manifest.json.sig.new" "$ch\manifest.json.sig"
+            Move-Item -Force "$ch\manifest.json.new" "$ch\manifest.json"
+            "published v$ver ($([int]((Get-Item $zip).Length / 1MB)) MB)"
+          }
+          Publish '0.2.1' $null
+          $srv = Start-Process python -ArgumentList '-m', 'http.server', '8098', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+          # Lamina Link looks at the test feed every 20 s (the real one: the update feed, every 4 h)
+          $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\LaminaLink'
+          $p = (Get-ItemProperty $k).ImagePath
+          Set-ItemProperty $k -Name ImagePath -Value "$p -host-update http://127.0.0.1:8098/host-test -host-channel host-test -host-update-every 20s"
+          Restart-Service LaminaLink
+          function Wait-Log($pattern, $minutes) {
+            $t = Get-Date
+            while (-not (Select-String -Path $hl -Pattern $pattern -Quiet) -and ((Get-Date) - $t).TotalMinutes -lt $minutes) { Start-Sleep 3 }
+            return (Select-String -Path $hl -Pattern $pattern -Quiet)
+          }
+          $ok1 = Wait-Log 'host update: v0.2.1 confirmed \(was v0.2.0\)' 6
+          Select-String -Path $hl -Pattern 'host update' | Select-Object -Last 8 | ForEach-Object Line
+          if (-not $ok1) { throw '0.2.1 was not put in place and kept' }
+          "after 0.2.1: VERSION $((Get-Content "$dest\VERSION").Trim()); Sunshine: $((Get-Service LaminaHost).Status)"
+          # a broken 0.2.2: its Sunshine exits at once
+          Publish '0.2.2' { param($t) Copy-Item -Force "$env:SystemRoot\System32\whoami.exe" "$t\sunshine\sunshine.exe" }
+          $ok2 = Wait-Log 'host update: back on v0.2.1; v0.2.2 will not be tried again' 8
+          Start-Sleep 60
+          Select-String -Path $hl -Pattern 'host update' | Select-Object -Last 10 | ForEach-Object Line
+          if (-not $ok2) { throw 'the broken 0.2.2 was not put back' }
+          $v = (Get-Content "$dest\VERSION").Trim()
+          $r = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:47989/serverinfo).StatusCode } catch { 0 }
+          "after 0.2.2: VERSION $v; Sunshine answers: $r; skipped since: $(@(Select-String -Path $hl -Pattern 'v0.2.2 skipped').Count) times"
+          if ($v -ne '0.2.1' -or $r -ne 200) { throw 'not back on a working 0.2.1' }
+          Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          Remove-Item -Force $key
+
       - name: "Pairing by pattern (info): Lamina Link answered and opened its window in the user's session"
         if: always()
         continue-on-error: true
@@ -391,10 +451,11 @@ jobs:
         id: nosecrets
         if: always()
         env:
-          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_HOST_SIGNING_KEY
           LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_HOST_SIGNING_KEY: ${{ secrets.LAMINA_HOST_SIGNING_KEY }}
         run: |
-          Remove-Item -Force ci.key -ErrorAction SilentlyContinue
+          Remove-Item -Force ci.key, "$env:RUNNER_TEMP\hk.pem" -ErrorAction SilentlyContinue
           if (Test-Path sunshine-ci.log) { python streamos/build/no_secrets.py sunshine-ci.log } else { 'no log' }
 
       - name: Upload Lamina Host's log (text only)
