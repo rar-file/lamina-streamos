@@ -79,6 +79,11 @@ jobs:
             | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
           wc -l work/extras/base-packages.txt
           rm -rf work/v070base
+          # ... and only what today's base has too: a new image gets today's base (guest/packages.txt),
+          # which is not a superset of v0.7.0's (client CI: modemmanager, libsoup were in v0.7.0 only)
+          bash build/current_base.sh > work/extras/current-base.txt
+          comm -12 work/extras/base-packages.txt work/extras/current-base.txt > work/extras/base-both.txt
+          wc -l work/extras/current-base.txt work/extras/base-both.txt
           grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
             name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
             if [ -n "$wpe" ]; then
@@ -86,7 +91,7 @@ jobs:
               gh run download "$wpe" -R "${{ github.repository }}" -n lamina-portal-wpe-amd64 -D work/wpe-art
               tar -xJf "$(ls work/wpe-art/*.tar.xz | head -1)" -C "build/extras/$name"
             fi
-            BASE_PACKAGES=work/extras/base-packages.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
           done
           cat work/extras/extras.list
           ls -la work/extras
