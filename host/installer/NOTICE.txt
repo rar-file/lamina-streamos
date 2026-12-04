@@ -1,0 +1,10 @@
+Lamina Host contains:
+
+ - Sunshine (https://github.com/LizardByte/Sunshine), Copyright (C) LizardByte and contributors,
+   GNU General Public License v3.0, with Lamina's patches (same licence). Exact source: Sunshine
+   commit 63d35f702ee9e362e43263742981836ec0710384 plus the patches listed in
+   licenses/Lamina-Host-patches-NOTICE.txt. The source is available on request from Lamina.
+ - Virtual Display Driver (https://github.com/VirtualDrivers/Virtual-Display-Driver), release
+   26.12.3, MIT licence: licenses/Virtual-Display-Driver-MIT.txt.
+ - lamina-hostlink: Lamina's program, built with tailscale.com 1.104.7 (BSD-3-Clause) and a patch:
+   licenses/tailscale-NOTICE.txt.

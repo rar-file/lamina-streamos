@@ -1,0 +1,276 @@
+name: lamina-host-installer
+
+# Lamina Host installer, proven on GitHub's machines only (they allow admin; the owner's PC is never
+# touched). Two jobs run at the same time and meet over Lamina Link:
+#   host    (Windows): builds the installer package, installs it (services, virtual display,
+#           Lamina Link node "ci-host-<run>"), accepts the client's PIN through Sunshine's API,
+#           checks the virtual display took the Lamina's size, locks the screen mid-stream,
+#           then uninstalls and checks nothing is left.
+#   client  (Linux): boots the StreamOS image in QEMU, joins Lamina Link, pairs (PIN fallback),
+#           streams, and samples the picture as NUMBERS only (light level), before and after
+#           the lock. No picture of the stream is ever kept.
+# The node name does not start with "lamina-host", so no real Lamina can pick this PC by mistake.
+# Started by a push to the "host-installer" branch; settings in host/installer/ci.env.
+on:
+  push:
+    branches: [host-installer]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  host:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: inst
+
+      - name: Settings
+        run: |
+          Get-Content inst/host/installer/ci.env | Where-Object { $_ -match '^[A-Z_]+=' } | Add-Content $env:GITHUB_ENV
+          "LINK_NAME=ci-host-${{ github.run_id }}" | Add-Content $env:GITHUB_ENV
+          "PIN=$('{0:D4}' -f (${{ github.run_id }} % 10000))" | Add-Content $env:GITHUB_ENV
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.STREAMOS_REF }}
+          path: streamos
+
+      - name: Lamina Host build (Sunshine + Lamina's patches) from its own workflow run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download $env:SUNSHINE_RUN -R ${{ github.repository }} -n lamina-host -D sun-zip
+          Get-ChildItem -Recurse sun-zip | Select-Object -First 5 FullName
+          $zip = Get-ChildItem -Recurse sun-zip -Filter *.zip | Select-Object -First 1
+          if ($zip) { Expand-Archive $zip.FullName -DestinationPath sun-x } else { Copy-Item -Recurse sun-zip sun-x }
+          $exe = Get-ChildItem -Recurse sun-x -Filter sunshine.exe | Select-Object -First 1
+          "SUN_DIR=$($exe.DirectoryName)" | Add-Content $env:GITHUB_ENV
+          Get-ChildItem $exe.DirectoryName, (Join-Path $exe.DirectoryName tools) | Select-Object Name, Length
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Tailscale source (tailscale.com 1.104.7, pinned)
+        run: |
+          Invoke-WebRequest "https://proxy.golang.org/tailscale.com/@v/v1.104.7.zip" -OutFile ts.zip
+          if ((Get-FileHash ts.zip -Algorithm SHA256).Hash.ToLower() -ne '28eea2f93d5cf492e3b16c2bd6f36cfa9956981f1f583fb4ffdda51cf54c4765') { throw 'tailscale source checksum mismatch' }
+          Expand-Archive ts.zip -DestinationPath tsx
+
+      - name: lamina-hostlink (+ Lamina Link's patch; with the Windows service mode)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$PWD/tsx/tailscale.com@v1.104.7"
+          chmod -R u+w "$SRC"
+          cd streamos
+          for p in link/patches/*.patch; do patch -d "$SRC" -p1 --forward --batch < "$p"; done
+          rm -rf hostlink/tailscale-src && cp -r "$SRC" hostlink/tailscale-src
+          cd hostlink
+          CGO_ENABLED=0 go test -count=1 -run "Commitment|Pattern|Request" .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../lamina-hostlink.exe .
+          ls -la ../../lamina-hostlink.exe
+
+      - name: Virtual Display Driver (MIT), pinned release
+        run: |
+          $u = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/$env:VDD_VERSION/VirtualDisplayDriver-x64.Driver.Only.zip"
+          Invoke-WebRequest $u -OutFile vdd.zip
+          if ((Get-FileHash vdd.zip -Algorithm SHA256).Hash.ToLower() -ne $env:VDD_SHA256) { throw 'VDD zip checksum mismatch' }
+          Expand-Archive vdd.zip -DestinationPath vdd-x
+          Get-ChildItem -Recurse vdd-x | Select-Object FullName
+
+      - name: Assemble the installer package
+        run: |
+          $p = 'LaminaHost'
+          New-Item -ItemType Directory -Force $p, "$p/link", "$p/vdd" | Out-Null
+          Copy-Item -Recurse $env:SUN_DIR "$p/sunshine"
+          Copy-Item lamina-hostlink.exe "$p/link/"
+          Get-ChildItem -Recurse vdd-x -Include MttVDD.inf, MttVDD.cat, MttVDD.dll | Copy-Item -Destination "$p/vdd/"
+          Copy-Item inst/host/installer/vdd_settings.xml "$p/vdd/"
+          Copy-Item inst/host/installer/install.ps1, inst/host/installer/uninstall.ps1, inst/host/installer/vdd.ps1, inst/host/installer/README.txt, inst/host/installer/NOTICE.txt $p
+          Copy-Item -Recurse inst/host/installer/licenses "$p/licenses"
+          Copy-Item streamos/link/NOTICE "$p/licenses/tailscale-NOTICE.txt"
+          Copy-Item inst/host/sunshine-patches/NOTICE "$p/licenses/Lamina-Host-patches-NOTICE.txt"
+          Get-ChildItem -Recurse $p -File | Measure-Object Length -Sum | ForEach-Object { "package: $($_.Count) files, $([int]($_.Sum/1MB)) MB" }
+
+      - name: Upload the installer package
+        uses: actions/upload-artifact@v4
+        with:
+          name: lamina-host-setup
+          path: LaminaHost/
+          retention-days: 14
+
+      - name: "Probe (info): this runner's sessions and screens"
+        continue-on-error: true
+        run: |
+          whoami; [Environment]::UserInteractive
+          "this step runs in session $((Get-Process -Id $PID).SessionId)"
+          query user 2>&1; qwinsta 2>&1
+          Get-Process explorer, LogonUI, winlogon, dwm -ErrorAction SilentlyContinue | Select-Object Name, Id, SessionId
+          Get-PnpDevice -Class Display | Select-Object FriendlyName, Status, InstanceId
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+
+      - name: Install
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          Set-Content -Path ci.key -Value $env:CI_KEY -NoNewline
+          ./LaminaHost/install.ps1 -Package (Resolve-Path LaminaHost) -LinkKeyFile (Resolve-Path ci.key) -LinkName $env:LINK_NAME -Force
+          Remove-Item ci.key
+
+      - name: Check the install (services, virtual display, Lamina Link)
+        run: |
+          Get-Service LaminaHost, LaminaLink | Select-Object Name, Status, StartType
+          if ((Get-Service LaminaHost).Status -ne 'Running' -or (Get-Service LaminaLink).Status -ne 'Running') { throw 'a service is not running' }
+          Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' } | Select-Object FriendlyName, Status, InstanceId
+          Get-Process sunshine -ErrorAction SilentlyContinue | Select-Object Name, Id, SessionId, Path
+          Get-Content "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.conf"
+          Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 8
+
+      - name: Pair the client (its PIN, through Sunshine's web API) and wait for the stream
+        timeout-minutes: 15
+        run: |
+          $c = @{}; Get-Content "$env:ProgramData\Lamina Host\sunshine-creds.txt" | ForEach-Object { $k, $v = $_ -split '=', 2; $c[$k] = $v }
+          $pair = New-Object System.Management.Automation.PSCredential($c['SUNSHINE_USER'], (ConvertTo-SecureString $c['SUNSHINE_PASS'] -AsPlainText -Force))
+          $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $deadline = (Get-Date).AddMinutes(14); $paired = $false
+          while ((Get-Date) -lt $deadline) {
+            if (-not $paired) {
+              try {
+                $r = Invoke-RestMethod -Uri https://localhost:47990/api/pin -Method Post -Credential $pair -Authentication Basic `
+                     -SkipCertificateCheck -ContentType application/json -Body (@{ pin = $env:PIN; name = 'ci-lamina' } | ConvertTo-Json)
+                if ("$($r.status)" -eq 'True') { $paired = $true; "$(Get-Date -Format o) paired" }
+              } catch { }
+            }
+            if (Select-String -Path $log -Pattern 'CLIENT CONNECTED' -Quiet) { "$(Get-Date -Format o) stream started"; break }
+            Start-Sleep 3
+          }
+          if (-not (Select-String -Path $log -Pattern 'CLIENT CONNECTED' -Quiet)) { Get-Content $log -Tail 40; throw 'no stream' }
+
+      - name: The virtual display at the Lamina's size; then lock the screen mid-stream
+        run: |
+          Start-Sleep 30
+          $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          Select-String -Path $log -Pattern 'Desktop resolution|Display refresh rate|configuration applied|Capture size|Remapping|encoder|Encoder' | Select-Object -Last 12 | ForEach-Object Line
+          $want = $env:CLIENT_RES
+          if (-not (Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet)) { "NOTE: no capture at $want yet" }
+          "$(Get-Date -Format o) locking the screen"
+          rundll32.exe user32.dll,LockWorkStation
+          Start-Sleep 5
+          if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue)) {
+            # this step may not run in the desktop's session: lock it from a task in that session
+            $u = (Get-CimInstance Win32_ComputerSystem).UserName
+            "lock via a task as $u"
+            schtasks /create /f /tn LaminaCiLock /tr "rundll32.exe user32.dll,LockWorkStation" /sc once /st 23:59 /ru $u /it | Out-Host
+            schtasks /run /tn LaminaCiLock | Out-Host
+            Start-Sleep 5
+            schtasks /delete /f /tn LaminaCiLock | Out-Host
+          }
+          $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+          "$(Get-Date -Format o) locked: $locked"
+          "LOCKED=$locked" | Add-Content $env:GITHUB_ENV
+          Start-Sleep 130                     # the client samples for 150 s from the stream's start
+          Select-String -Path $log -Pattern 'Desktop resolution|CLIENT|Error|error|Warning' | Select-Object -Last 15 | ForEach-Object Line
+          $res = Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet
+          "capture at the Lamina's size ($want): $res"
+          if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
+
+      - name: Uninstall, and check nothing is left
+        if: always()
+        run: |
+          if (Test-Path "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log") {
+            Copy-Item "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log" sunshine-ci.log
+          }
+          if (Test-Path "$env:ProgramFiles\Lamina Host\uninstall.ps1") {
+            & "$env:ProgramFiles\Lamina Host\uninstall.ps1"
+            if ($LASTEXITCODE -ne 0) { throw 'uninstall left things behind' }
+          } else { 'nothing installed' }
+          Get-PnpDevice -Class Display | Select-Object FriendlyName, Status
+
+      - name: Upload Lamina Host's log (text only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-logs
+          path: sunshine-ci.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: inst
+
+      - name: Settings
+        run: |
+          grep -E '^[A-Z_]+=' inst/host/installer/ci.env >> "$GITHUB_ENV"
+          echo "LINK_NAME=ci-host-${{ github.run_id }}" >> "$GITHUB_ENV"
+          echo "PIN=$(printf '%04d' $(( ${{ github.run_id }} % 10000 )))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.STREAMOS_REF }}
+          path: streamos
+
+      - name: StreamOS image from its build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$BUILD_RUN" -R ${{ github.repository }} -n usb -D usb
+          ls -la usb
+          xz -d -T0 usb/*.img.xz
+          ls -la usb
+
+      - name: Enable KVM, install QEMU
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+          sudo apt-get $APT update && sudo apt-get $APT install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf python3-pil
+
+      - name: Stream from the CI Lamina Host over Lamina Link (numbers only)
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          W=${CLIENT_RES%x*}; H=${CLIENT_RES#*x}
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+            "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$CLIENT_RES" > override.conf)
+          python3 streamos/build/vmtest.py usb/*.img out --seconds 1500 --res "$CLIENT_RES" --override override.conf \
+            --tag ci-host --pin-fallback --stream-samples 150 \
+            --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
+            || { rm -f override.conf; exit 1; }
+          rm -f override.conf
+          cat out/ci-host-samples.txt
+          python3 - <<'PY'
+          rows = [l for l in open("out/ci-host-samples.txt") if "mean=" in l]
+          vals = [(float(l.split("mean=")[1].split()[0]), float(l.split("dark=")[1].split()[0])) for l in rows]
+          print(len(vals), "samples; mean light level min", min(v[0] for v in vals), "max", max(v[0] for v in vals))
+          black = [v for v in vals if v[0] < 8 or v[1] > 0.97]
+          assert len(vals) >= 20, "too few samples"
+          assert not black, f"{len(black)} near-black samples: the capture went black"
+          print("no sample was black (desktop, then the lock screen)")
+          PY
+
+      - name: Upload the client's results (numbers, our own screens, logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-results
+          path: |
+            out/*.txt
+            out/*.log
+            out/ci-host-connecting.png
+            out/ci-host-pin.png
+          if-no-files-found: warn
+          retention-days: 7

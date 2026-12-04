@@ -1,0 +1,20 @@
+Lamina Host (prototype 0.1.0)
+=============================
+
+Streams this PC to your Lamina, from anywhere, through Lamina Link (your own private network).
+
+Install:   right-click install.ps1 > Run with PowerShell (Windows asks for permission once).
+           It needs the Lamina Link key file you were given:  install.ps1 -LinkKeyFile <file>
+Uninstall: Settings > Apps > Lamina Host > Uninstall (or run uninstall.ps1).
+
+What it adds:
+ - Service "Lamina Host": the streaming host (Sunshine with Lamina's patches). It runs from boot,
+   so the lock screen and Windows' permission prompts can be streamed too.
+ - Service "Lamina Link": this PC's node on Lamina Link. Only your Laminas can reach it.
+ - A virtual display. While a Lamina streams, it is the PC's only screen, at the Lamina's own size
+   (16:10, no black bars). Your monitor can be off, and it comes back when the stream ends.
+ - Pairing a new Lamina: a window on this PC's screen asks you to tap the squares the Lamina
+   shows. The 4-digit PIN still works (Ctrl+Alt+Shift+P on the Lamina).
+
+Files: C:\Program Files\Lamina Host (programs), C:\ProgramData\Lamina Host (keys, logs; admins only),
+C:\VirtualDisplayDriver (the virtual display's settings).
