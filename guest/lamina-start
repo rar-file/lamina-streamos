@@ -37,9 +37,9 @@ export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
     amixer -q sset "$c" 90% unmute >/dev/null 2>&1 || true
 done) &
 
-# the Lamina's mic for calls on the PC: sends only while a stream runs and the PC asks for it
+# the Lamina's mic and camera for calls on the PC: they send only while a stream runs and the PC asks
 # (LAMINA_MIC); one copy per kiosk session
-if [ "${LAMINA_MIC:-on}" = on ] && [ -x /opt/lamina/local/bin/lamina-calls ] && ! pgrep -u "$(id -u)" -x lamina-calls >/dev/null; then
+if { [ "${LAMINA_MIC:-on}" = on ] || [ "${LAMINA_CAM:-on}" = on ]; } && [ -x /opt/lamina/local/bin/lamina-calls ] && ! pgrep -u "$(id -u)" -x lamina-calls >/dev/null; then
     /opt/lamina/local/bin/lamina-calls 2>&1 | logger -t lamina-calls &
 fi
 

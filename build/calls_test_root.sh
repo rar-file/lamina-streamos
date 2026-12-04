@@ -1,9 +1,12 @@
 #!/bin/sh
-# mic_test_root.sh: test 10's setup inside the VM (root, early boot, via fw_cfg test-root.sh).
+# calls_test_root.sh: test 10's setup inside the VM (root, early boot, via fw_cfg test-root.sh).
+# A test camera: vivid (the kernel's virtual video test driver), one capture device whose
+# "webcam" input shows a test picture with a moving overlay; lamina-calls finds it by itself.
 # A loopback sound card (snd-aloop): what is played on Loopback,0 comes out of Loopback,1, which
 # lamina-calls records as "the microphone". A player loops a 4 s clip: a 1 kHz tone with a loud
 # 10 ms loud burst ("click") at 0 s and 2 s. Before each loop it notes on the test port when the clicks play (on
 # the VM's clock), so the receiver can measure played -> captured.
+modprobe vivid n_devs=1 node_types=0x1 2>/dev/null || echo "test: no vivid"
 modprobe snd-aloop index=5 id=Loopback pcm_substreams=1 2>/dev/null || { echo "test: no snd-aloop"; exit 0; }
 python3 - <<'PY'
 import math, struct, wave

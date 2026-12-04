@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""micrecv.py: the PC's side of lamina-calls' mic, for CI (test 10). Listens on UDP PORT, answers
-each HELLO with WANT mic=1, decodes the Opus packets (libopus via ctypes) and reports NUMBERS:
+"""callsrecv.py: the PC's side of lamina-calls, for CI (test 10). Listens on UDP PORT, answers
+each HELLO with WANT mic=1 cam=1, decodes the Opus packets (libopus via ctypes) and the camera's
+JPEG frames (Pillow), and reports NUMBERS only (no picture is kept):
+camera: frames complete / incomplete, frames per second, size, light level and how much the
+picture changes from frame to frame; mic:
 packets, lost, reordered, arrival jitter, the tone's frequency, and for each click the test played
 in the VM, the delay from "played" to "captured" (both on the VM's clock: the click times come from
 the VM's markers, the capture times from the packets).
 
-usage: micrecv.py PORT SECONDS OUT.json [MARKERS_LOG]
+usage: callsrecv.py PORT SECONDS OUT.json [MARKERS_LOG]
 """
-import ctypes, ctypes.util, json, math, socket, struct, sys, time
+import ctypes, ctypes.util, io, json, math, socket, struct, sys, time
+from PIL import Image, ImageStat
 
 port, seconds, out = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
 markers = sys.argv[4] if len(sys.argv) > 4 else None
@@ -22,9 +26,11 @@ assert dec and err.value == 0, "opus decoder"
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind(("0.0.0.0", port))
 s.settimeout(0.5)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)   # a camera frame arrives as one burst
 pcm = ctypes.c_int16 * 5760
 t_end = time.monotonic() + seconds
 hellos, pkts, seqs, arrivals, frames = 0, 0, [], [], []   # frames: (capture_us, samples)
+cam_parts, cam_done, cam_stats = {}, set(), []          # frame -> {chunk: bytes}; finished frames
 first = None
 while time.monotonic() < t_end:
     try:
@@ -35,7 +41,28 @@ while time.monotonic() < t_end:
         continue
     if d[4] == 1:                                   # HELLO -> WANT mic
         hellos += 1
-        s.sendto(b"LMC1" + bytes([2, 1, 0, 0]), addr)
+        s.sendto(b"LMC1" + bytes([2, 1, 1, 0]), addr)
+    elif d[4] == 4 and len(d) > 28:                  # a camera chunk
+        fno, ci, cc, cap, w, h = struct.unpack(">IHHQHH", d[8:28])
+        if fno in cam_done:
+            continue
+        parts = cam_parts.setdefault(fno, {})
+        parts[ci] = d[28:]
+        if len(parts) == cc:
+            data = b"".join(parts[i] for i in range(cc))
+            del cam_parts[fno]
+            cam_done.add(fno)
+            row = {"frame": fno, "t": time.monotonic(), "cap": cap, "bytes": len(data), "codec": d[5]}
+            if d[5] == 1:
+                try:
+                    im = Image.open(io.BytesIO(data)).convert("L")
+                    row["size"] = f"{im.width}x{im.height}"
+                    small = im.resize((32, 18))
+                    row["mean"] = round(ImageStat.Stat(im).mean[0], 1)
+                    row["thumb"] = list(small.getdata())     # 32x18 numbers, only to compare frames
+                except Exception as e:
+                    row["error"] = str(e)[:80]
+            cam_stats.append(row)
     elif d[4] == 3 and len(d) > 20:
         seq, cap = struct.unpack(">IQ", d[8:20])
         buf = pcm()
@@ -87,5 +114,23 @@ if pkts:
                     break
         res["clicks_played"] = len(plays)
         res["click_delay_ms"] = delays
+if cam_stats:
+    ok = [r for r in cam_stats if "mean" in r]
+    span = cam_stats[-1]["t"] - cam_stats[0]["t"]
+    nums = sorted(r["frame"] for r in cam_stats)
+    diffs = []
+    for a, b in zip(ok, ok[1:]):
+        diffs.append(sum(abs(x - y) for x, y in zip(a["thumb"], b["thumb"])) / len(a["thumb"]))
+    caps = [r["cap"] for r in cam_stats]
+    gaps = [(b - a) / 1000 for a, b in zip(caps, caps[1:]) if b > a]
+    res["cam"] = {
+        "frames": len(cam_stats), "decoded": len(ok), "incomplete": len(cam_parts),
+        "missing": (nums[-1] - nums[0] + 1) - len(nums), "fps": round((len(cam_stats) - 1) / span, 1) if span > 0 else 0,
+        "size": ok[0]["size"] if ok else "", "kbit_s": round(sum(r["bytes"] for r in cam_stats) * 8 / span / 1000) if span > 0 else 0,
+        "mean_level": round(sum(r["mean"] for r in ok) / len(ok), 1) if ok else 0,
+        "changes_per_frame": round(sum(diffs) / len(diffs), 2) if diffs else 0,
+        "capture_gap_ms_median": sorted(gaps)[len(gaps) // 2] if gaps else 0,
+        "errors": sorted({r["error"] for r in cam_stats if "error" in r})[:3],
+    }
 json.dump(res, open(out, "w"), indent=1)
 print(json.dumps(res), flush=True)

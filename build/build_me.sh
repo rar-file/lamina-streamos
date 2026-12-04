@@ -31,7 +31,7 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   apt-get $APT install -y --no-install-recommends build-essential cmake pkg-config xz-utils ca-certificates patch nasm \
       libopus-dev libexpat1-dev libssl-dev libavahi-client-dev libcurl4-openssl-dev libevdev-dev \
       libudev-dev uuid-dev \
-      libdrm-dev libfreetype-dev libasound2-dev ffmpeg
+      libdrm-dev libfreetype-dev libasound2-dev ffmpeg libturbojpeg0-dev
   # (the ffmpeg command line is only for recording the self-test clip below; nothing links Debian libav*)
   ! ls /usr/include/*/libavcodec /usr/include/libavcodec >/dev/null 2>&1 || { echo "Debian libavcodec headers present"; exit 1; }
   tar -C /work/ff-src --strip-components=1 -xf /dl/ffmpeg.tar.xz
@@ -59,8 +59,10 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   grep -q "HAVE_LAMINA" /work/me-src/build/CMakeFiles/moonlight.dir/flags.make
   DESTDIR=/work/me-root cmake --install /work/me-src/build
   ln -sf moonlight /work/me-root/usr/local/bin/lamina-stream
-  # lamina-calls: the Lamina's mic for calls on the PC (our own program, engine/calls)
-  gcc -O2 -Wall -Wextra -o /work/me-root/usr/local/bin/lamina-calls /engine/calls/lamina-calls.c -lasound -lopus
+  # lamina-calls: mic and camera of the Lamina for calls on the PC (our own program, engine/calls)
+  gcc -O2 -Wall -Wextra -o /work/me-root/usr/local/bin/lamina-calls /engine/calls/lamina-calls.c -lasound -lopus -lturbojpeg -lpthread
+  # its JPEG library travels with it in the layer (the base image does not have it)
+  cp -L /usr/lib/x86_64-linux-gnu/libturbojpeg.so.0 /work/me-root/usr/local/lib/
   # GPL: licence, our notice and the exact patches travel inside the image
   D=/work/me-root/usr/share/doc/lamina-stream
   mkdir -p $D/patches

@@ -204,30 +204,36 @@ jobs:
               print("ok", st)
           PYORDER
 
-      - name: "Test boot 10: the Lamina's mic for calls: a loopback sound card plays a tone with clicks, lamina-calls records it, Opus over our channel to the (fake) PC, numbers only"
+      - name: "Test boot 10: the Lamina's mic and camera for calls: a loopback sound card plays a tone with clicks, a test camera (vivid) shows a picture; lamina-calls sends both over our channel to the (fake) PC; numbers only"
         run: |
-          python3 build/micrecv.py 47910 100 out/test/mic.json out/test/mic-markers.log > out/test/micrecv.log 2>&1 &
+          python3 build/callsrecv.py 47910 100 out/test/calls.json out/test/calls-markers.log > out/test/callsrecv.log 2>&1 &
           RECV=$!
-          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_MIC=on\nLAMINA_MIC_DEVICE=plughw:Loopback,1,0\nLAMINA_MIC_ONLY_STREAMING=0\nLAMINA_CALLS_HOST=10.0.2.2\n' > work/override-mic.conf
-          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 90 --res "$LAMINA_RES" --override work/override-mic.conf \
-            --root-script build/mic_test_root.sh --tag mic \
-            --expect "mic: ready" --expect "mic: the PC asks for the mic" --expect "mic: on" --expect "mic test: click" --expect "packets sent"
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_MIC=on\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=plughw:Loopback,1,0\nLAMINA_CALLS_ONLY_STREAMING=0\nLAMINA_CALLS_HOST=10.0.2.2\n' > work/override-calls.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 90 --res "$LAMINA_RES" --override work/override-calls.conf \
+            --root-script build/calls_test_root.sh --tag calls \
+            --expect "mic: ready" --expect "mic: the PC asks for the mic" --expect "mic: on" --expect "mic test: click" --expect "packets sent" \
+            --expect "cam: the PC asks for the camera" --expect "cam: on (" --expect "frames sent"
           wait $RECV || true
-          cat out/test/micrecv.log
-          python3 - <<'PYMIC'
+          cat out/test/callsrecv.log | head -5
+          python3 - <<'PYCALLS'
           import json
-          r = json.load(open("out/test/mic.json"))
-          print(json.dumps(r, indent=1))
+          r = json.load(open("out/test/calls.json"))
+          cam = r.get("cam", {})
+          print(json.dumps({k: v for k, v in r.items() if k != "cam"}, indent=1)); print("cam:", json.dumps(cam, indent=1))
           assert r["hellos"] > 0, "no HELLO from the Lamina"
           assert r["packets"] >= 1500, f"too few mic packets: {r['packets']} (50 per second expected)"
           assert r["lost"] <= r["packets"] * 0.01, f"lost {r['lost']}"
           assert 950 <= r["tone_hz"] <= 1050, f"tone came out at {r['tone_hz']} Hz, not 1000"
-          d = [x for x in r.get("click_delay_ms", []) if 0 <= x < 1000]
+          d = sorted(x for x in r.get("click_delay_ms", []) if 0 <= x < 1000)
           assert d, "no click found"
-          d.sort()
+          assert cam.get("frames", 0) >= 300, f"too few camera frames: {cam.get('frames')}"
+          assert cam["decoded"] == cam["frames"], "a camera frame did not decode"
+          assert cam["changes_per_frame"] > 0, "the camera picture never changed"
           print(f"mic: {r['packets']} packets, {r['lost']} lost, arrival jitter {r.get('arrival_jitter_ms')} ms, tone {r['tone_hz']} Hz; "
                 f"click played -> captured: median {d[len(d)//2]} ms, worst {d[-1]} ms over {len(d)} clicks")
-          PYMIC
+          print(f"cam: {cam['frames']} frames {cam['size']} at {cam['fps']} fps, {cam['kbit_s']} kbit/s, {cam['missing']} missing, "
+                f"light {cam['mean_level']}, change per frame {cam['changes_per_frame']}")
+          PYCALLS
 
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
         continue-on-error: true
