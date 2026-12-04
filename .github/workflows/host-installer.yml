@@ -75,10 +75,19 @@ jobs:
           cd streamos
           for p in link/patches/*.patch; do patch -d "$SRC" -p1 --forward --batch < "$p"; done
           rm -rf hostlink/tailscale-src && cp -r "$SRC" hostlink/tailscale-src
+          # only the Tailscale features lamina-hostlink uses (tsnet needs serve + acme to compile); above
+          # all WITHOUT logtail, which would upload logs to log.tailscale.com. 22.8 -> 19.1 MB. (optimiser)
+          HL_KEEP=netstack,portmapper,nattraversal,udptransport,health,ipnbus,cachenetmap,dnsresolvecache,bakedroots,useproxy,serve,acme
+          HL_TAGS=$(cd "$SRC" && GOOS= GOARCH= CGO_ENABLED=0 go run ./cmd/featuretags --min --add=$HL_KEEP)
+          echo "lamina-hostlink build tags: $HL_TAGS"
           cd hostlink
           CGO_ENABLED=0 go test -count=1 -run "Commitment|Pattern|Request" .
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../lamina-hostlink.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o ../../lamina-hostlink.exe .
           ls -la ../../lamina-hostlink.exe
+          # never any log upload: built without logtail, and its uploader is not in the binary
+          go version -m ../../lamina-hostlink.exe | grep -q 'ts_omit_logtail' || { echo "FATAL: lamina-hostlink built with logtail"; exit 1; }
+          if grep -aq 'logtail.(\*Logger).upload' ../../lamina-hostlink.exe; then echo "FATAL: logtail's uploader is in lamina-hostlink"; exit 1; fi
+          echo "lamina-hostlink: no logtail (no log uploads to log.tailscale.com)"
 
       - name: Virtual Display Driver (MIT), pinned release
         run: |
@@ -110,6 +119,12 @@ jobs:
           New-Item -ItemType Directory -Force $p, "$p/link", "$p/vdd", "$p/cam" | Out-Null
           Copy-Item inst/host/lamina-cam/out/LaminaCamSource.dll, inst/host/lamina-cam/out/lamina-cam.exe "$p/cam/"
           Copy-Item -Recurse $env:SUN_DIR "$p/sunshine"
+          # never used by Lamina Host: Sunshine's diagnostic tools (dxgi-info 21.6 MB, audio-info 2.2 MB)
+          # and its own install scripts (firewall rules, service); install.ps1 runs only tools/sunshinesvc.exe.
+          # 86 -> 60 MB, download 33 -> 23 MB together with the slimmer lamina-hostlink. (optimiser)
+          Remove-Item -Force "$p/sunshine/tools/dxgi-info.exe", "$p/sunshine/tools/audio-info.exe"
+          Remove-Item -Recurse -Force "$p/sunshine/scripts"
+          if (-not (Test-Path "$p/sunshine/tools/sunshinesvc.exe")) { throw 'tools/sunshinesvc.exe missing (the service launcher)' }
           Copy-Item lamina-hostlink.exe "$p/link/"
           Get-ChildItem -Recurse vdd-x -Include MttVDD.inf, MttVDD.cat, MttVDD.dll | Copy-Item -Destination "$p/vdd/"
           Copy-Item inst/host/installer/vdd_settings.xml "$p/vdd/"
