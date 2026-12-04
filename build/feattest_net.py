@@ -111,6 +111,14 @@ try:
         time.sleep(12)
         check("a stale control packet (an earlier connection's) does not end the stream",
               r.returncode == 0 and vm.count("stream: ended") == n_end2, (r.stdout or r.stderr).strip()[:120])
+        # ... and a burst of them, as after a 4G -> Wi-Fi switch (run 16: 7 at once ended Lamina
+        # Host 0002's first version, which allowed 5 in 10 s)
+        n_end3 = vm.count("stream: ended")
+        r = subprocess.run([sys.executable, "build/ctl_inject.py", a.pcap, "47999", "9"], capture_output=True, text=True)
+        print((r.stdout + r.stderr).strip(), flush=True)
+        time.sleep(12)
+        check("a burst of 9 stale control packets does not end the stream",
+              r.returncode == 0 and vm.count("stream: ended") == n_end3, (r.stdout or r.stderr).strip()[:120])
 except Exception as e:  # noqa: BLE001
     bad.append(f"harness: {type(e).__name__}: {e}")
 finally:

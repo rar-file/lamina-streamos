@@ -73,7 +73,7 @@
 +}
 --- a/wgengine/lamina_wake.go
 +++ b/wgengine/lamina_wake.go
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,92 @@
 +// Copyright (c) Tailscale Inc & AUTHORS
 +// SPDX-License-Identifier: BSD-3-Clause
 +
@@ -88,6 +88,11 @@
 +	"tailscale.com/wgengine/wgint"
 +)
 +
++// laminaWakeRetries: when a new handshake after a wake has not completed, start another
++// this long after the previous one (WireGuard itself waits 5 s, RekeyTimeout). Each new
++// initiation replaces the one before, so the waits stay above a slow link's round trip.
++var laminaWakeRetries = []time.Duration{500 * time.Millisecond, time.Second, time.Second, time.Second, time.Second}
++
 +// RenewSessionsAfterSleep is for right after this machine wakes from a suspend.
 +//
 +// Go's monotonic clock stops while a Linux machine is suspended, so after a wake
@@ -97,9 +102,11 @@
 +// a new handshake only when its own timers run out, up to 15 s later.
 +//
 +// For each active peer whose last handshake, by the wall clock (which does count the
-+// sleep), is older than olderThan or never happened, the current session is expired,
-+// so that the next packet to that peer starts a new handshake at once. It returns how
-+// many sessions it renewed and how many peers are active.
++// sleep), is older than olderThan or never happened, the current session is expired and
++// a new handshake starts at once. Right after a long sleep the first packets can be lost
++// (Lamina CI: after 120 s asleep, the first handshake every time), and WireGuard would
++// retry only after 5 s: until a new handshake completes, another one starts after
++// laminaWakeRetries. It returns how many sessions it renewed and how many peers are active.
 +func (e *userspaceEngine) RenewSessionsAfterSleep(olderThan time.Duration) (renewed, active int) {
 +	e.wgLock.Lock()
 +	dev := e.wgdev
@@ -115,6 +122,7 @@
 +		return false
 +	})
 +	now := time.Now().Round(0) // the wall clock only
++	var peers []*device.Peer
 +	for _, pk := range keys {
 +		peer, ok := dev.LookupActivePeer(pk)
 +		if !ok {
@@ -124,8 +132,37 @@
 +		if hs := wgint.PeerOf(peer).LastHandshake(); !hs.IsZero() && now.Sub(hs) < olderThan {
 +			continue
 +		}
-+		peer.ExpireCurrentKeypairs()
++		laminaNewHandshake(peer)
++		peers = append(peers, peer)
 +		renewed++
 +	}
++	if len(peers) > 0 {
++		go laminaRetryHandshakes(peers, now)
++	}
 +	return renewed, active
++}
++
++// laminaNewHandshake expires peer's current session (its next packet would start a new
++// handshake; ExpireCurrentKeypairs also lifts WireGuard's 5 s wait between initiations)
++// and starts that handshake now.
++func laminaNewHandshake(peer *device.Peer) {
++	peer.ExpireCurrentKeypairs()
++	peer.SendHandshakeInitiation(false)
++}
++
++func laminaRetryHandshakes(peers []*device.Peer, since time.Time) {
++	for _, wait := range laminaWakeRetries {
++		time.Sleep(wait)
++		left := peers[:0]
++		for _, peer := range peers {
++			if wgint.PeerOf(peer).LastHandshake().After(since) {
++				continue // done
++			}
++			laminaNewHandshake(peer)
++			left = append(left, peer)
++		}
++		if peers = left; len(peers) == 0 {
++			return
++		}
++	}
 +}
