@@ -14,7 +14,8 @@ count towards the switch (sound starting up is not a card that cannot keep
 up). low / classic still force a mode.
 The stats line and report carry audio_mode (low/classic/none) and
 audio_fallbacks. LAMINA_SELFTEST_AUDIO_GAP_MS (CI only) leaves sound out once a
-second in the self-test, to prove the switch.
+second in the self-test, to prove the switch; the self-test waits up to 5 s
+for a sound card that is still probing.
 ---
 diff --git a/src/audio/alsa.c b/src/audio/alsa.c
 index 7221e20..cece10a 100644
@@ -408,18 +409,34 @@ index 04207a5..d700f92 100644
  #ifdef HAVE_ALSA
                             audio_on ? &audio_callbacks_alsa : NULL,
 diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
-index a67efd0..8bad0c9 100644
+index a67efd0..7e52dd0 100644
 --- a/src/lamina/lm_selftest.c
 +++ b/src/lamina/lm_selftest.c
-@@ -49,6 +49,7 @@ static void *audio_feed(void *arg) {
+@@ -26,8 +26,10 @@ struct au { uint8_t *data; int size; };
+  * through the real ALSA renderer every 5 ms, so the 5 s stats carry audio_ms (sound waiting in the
+  * card) and its underruns/drops without a PC. LAMINA_AUDIO_LATENCY picks the renderer's mode. */
+ #include "../audio/audio.h"
++#include <alsa/asoundlib.h>
+ #include <opus.h>
+ #include <pthread.h>
++#include <unistd.h>
+ 
+ static volatile int audio_stop;
+ 
+@@ -49,6 +51,12 @@ static void *audio_feed(void *arg) {
      return NULL;
    }
    const char *dev = getenv("LAMINA_AUDIO_DEVICE");
++  /* this early in the boot the sound card may still be probing: give it up to 5 s */
++  for (int i = 0, card = -1; i < 50 && !(dev && *dev); i++, card = -1) {
++    if (snd_card_next(&card) == 0 && card >= 0) break;
++    usleep(100000);
++  }
 +  lamina_audio_peer("selftest");
    if (audio_callbacks_alsa.init(AUDIO_CONFIGURATION_STEREO, &cfg, (void *)(dev && *dev ? dev : NULL), 0) != 0) {
      lm_mark("selftest audio: no sound device, video only");
      opus_encoder_destroy(enc);
-@@ -60,9 +61,15 @@ static void *audio_feed(void *arg) {
+@@ -60,9 +68,15 @@ static void *audio_feed(void *arg) {
    unsigned char pkt[512];
    struct timespec next;
    clock_gettime(CLOCK_MONOTONIC, &next);
