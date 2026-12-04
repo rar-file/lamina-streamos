@@ -8,12 +8,15 @@
 #   lamina-cloudpc-docker create N [NAME]       start cloud PC N as Lamina Link node NAME (default
 #                                               lamina-host-cloud for N=1, else lamina-host-cloud-N);
 #                                               needs $BASE/pcs/N/key (LAMINA_LINK_HOST_KEY=..., used once)
+#   lamina-cloudpc-docker update N              start N again on the current image (keeps everything)
 #   lamina-cloudpc-docker reset N               a clean desktop again (home thrown away); keeps its
 #                                               Lamina Link node, Sunshine identity and pairings
 #   lamina-cloudpc-docker delete N              container, both volumes and its settings
 #   lamina-cloudpc-docker list                  the cloud PCs, state, CPU/RAM now
 #   lamina-cloudpc-docker pin N PIN             accept a Lamina's pairing PIN (Sunshine web API, inside)
-#   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb
+#   lamina-cloudpc-docker sample N              every 5 s: its CPU/RAM and the GPU's load, NVENC
+#                                               sessions, fps and latency (to $BASE/sample-N.log)
+#   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb|lamina-stats
 #
 # Limits per cloud PC: MEM (default 2560m), CPUS (default 3). Settings live in $BASE/pcs/N/config
 # (root only): passwords are made here and never printed.
@@ -85,6 +88,11 @@ EOF
     docker volume create "$(cname "$n")-id" > /dev/null
     run_pc "$n"
     ;;
+update)
+    n=${2:?N}
+    docker rm -f "$(cname "$n")" > /dev/null 2>&1 || true
+    run_pc "$n"
+    ;;
 reset)
     n=${2:?N}; c=$(cname "$n")
     docker rm -f "$c" > /dev/null 2>&1 || true
@@ -114,6 +122,15 @@ pin)
         https://127.0.0.1:47990/api/pin
     echo
     ;;
+sample)
+    n=${2:?N}; c=$(cname "$n")
+    while true; do
+        s=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' "$c" 2>/dev/null | tr -s ' ')
+        g=$(nvidia-smi --query-gpu=utilization.gpu,utilization.encoder,encoder.stats.sessionCount,encoder.stats.averageFps,encoder.stats.averageLatency,memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')
+        echo "$(date '+%F %T') cpu_mem=$s gpu,enc%,enc_sessions,enc_fps,enc_latency_us,gpu_mem_mb=$g" >> "$BASE/sample-$n.log"
+        sleep 5
+    done
+    ;;
 logs)
     n=${2:?N}; w=${3:-session}; c=$(cname "$n")
     case "$w" in
@@ -123,5 +140,5 @@ logs)
     esac
     ;;
 *)
-    sed -n '2,23p' "$0"; exit 2 ;;
+    sed -n '2,26p' "$0"; exit 2 ;;
 esac

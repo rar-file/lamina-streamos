@@ -56,12 +56,15 @@ python3 /opt/lamina/input_bridge.py >> /var/log/lamina/input.log 2>&1 &
 # Sunshine's HTTPS (47984) must answer: restarted after 15 s without an answer
 python3 /opt/lamina/watchdog.py >> /var/log/lamina/watchdog.log 2>&1 &
 
+# the Lamina's 5-second stream reports (numbers only), passed on by lamina-hostlink
+python3 /opt/lamina/stats_receiver.py >> /var/log/lamina/stats-receiver.log 2>&1 &
+
 # Lamina Host on Lamina Link
 LOCKARGS=(-lock-on-leave=false)
 [ "${LOCK:-off}" = on ] && LOCKARGS=(-lock-on-leave=true -lock-cmd /opt/lamina/lock.sh)
 while true; do
     lamina-hostlink -dir "$ID/hostlink" -hostname "$PC_NAME" -login-server "$LINK_SERVER" \
-        -authkey-file /run/lamina/key -stats "" -target 127.0.0.1 "${LOCKARGS[@]}" \
+        -authkey-file /run/lamina/key -stats 127.0.0.1:47901 -target 127.0.0.1 "${LOCKARGS[@]}" \
         -log "$ID/hostlink.log" > /var/log/lamina/hostlink.stderr 2>&1
     log "lamina-hostlink ended ($?), again in 5 s"
     sleep 5

@@ -21,9 +21,13 @@ COPY sunshine.deb /tmp/sunshine.deb
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/sunshine.deb \
  && rm -rf /var/lib/apt/lists/* /tmp/sunshine.deb
 
-RUN id mint >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash -G sudo mint
+# the desktop user "mint", uid 1000 (the base image's own uid-1000 user is renamed)
+RUN u=$(getent passwd 1000 | cut -d: -f1); \
+    if [ -n "$u" ] && [ "$u" != mint ]; then g=$(id -gn "$u"); usermod -l mint -d /home/mint -m "$u"; groupmod -n mint "$g"; fi; \
+    id mint >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash mint; \
+    usermod -aG sudo -s /bin/bash mint
 COPY lamina-hostlink /usr/local/bin/lamina-hostlink
-COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py /opt/lamina/
+COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py /opt/lamina/
 RUN chmod 0755 /usr/local/bin/lamina-hostlink /opt/lamina/*.sh /opt/lamina/*.py
 
 ENTRYPOINT ["/opt/lamina/entry.sh"]
