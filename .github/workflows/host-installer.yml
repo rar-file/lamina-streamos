@@ -198,6 +198,15 @@ jobs:
           }
           if (-not (Select-String -Path $log -Pattern 'CLIENT CONNECTED' -Quiet)) { Get-Content $log -Tail 40; throw 'no stream' }
 
+      - name: "Lamina Cam end to end: a call app on the PC opens Lamina Cam while the Lamina streams; the Lamina's camera comes over Lamina Link (numbers only)"
+        continue-on-error: ${{ env.CAM_E2E != '1' }}
+        run: |
+          Start-Sleep 5
+          & inst/host/lamina-cam/out/camread.exe 150 | Tee-Object camread.txt
+          $rc = $LASTEXITCODE
+          Get-Content "$env:ProgramData\Lamina Host\lamina-cam.log" -Tail 8
+          if ($rc -ne 0) { throw "camread exit code $rc" }
+
       - name: The virtual display at the Lamina's size; then lock the screen mid-stream
         run: |
           Start-Sleep 30
@@ -304,9 +313,10 @@ jobs:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
           W=${CLIENT_RES%x*}; H=${CLIENT_RES#*x}
-          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=plughw:Loopback,1,0\n' \
             "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$CLIENT_RES" > override.conf)
-          python3 streamos/build/vmtest.py usb/*.img out --seconds 1500 --res "$CLIENT_RES" --override override.conf \
+          ROOT=(); [ -f streamos/build/calls_test_root.sh ] && ROOT=(--root-script streamos/build/calls_test_root.sh)   # a test camera (vivid)
+          python3 streamos/build/vmtest.py usb/*.img out --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
             --tag ci-host --pin-fallback --stream-samples 150 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
             || { rm -f override.conf; exit 1; }
