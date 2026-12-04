@@ -193,16 +193,15 @@ def renew_link():
     stops during a suspend, so the Lamina's WireGuard still thinks its session with the PC is as
     young as at the sleep, while the PC, awake all along, drops a session at 180 s; the Lamina then
     kept sending into a dropped session until its own timers ran out (CI runs 14-16: 5-17 s to the
-    picture after a 30 s sleep). It starts a new handshake at once (retried after 0.5 s, then every
-    1 s), for every session (older=0): after a wake the first packets to the PC were often lost even
-    with a valid session (a 1 s retry of /resume each time), while a handshake started right at the
-    wake got through at once (CI run 18)."""
+    picture after a 30 s sleep). For each session older than 120 s it starts a new handshake at once
+    (retried after 0.5 s, then every 1 s). Younger sessions are left alone: renewing every one
+    (?older=0, CI run 19) made the short sleeps slower, not faster."""
     t = time.monotonic()
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             c.settimeout(2)
             c.connect(TS_SOCK)
-            c.sendall(b"POST /localapi/v0/lamina-wake?older=0 HTTP/1.0\r\n"
+            c.sendall(b"POST /localapi/v0/lamina-wake HTTP/1.0\r\n"
                       b"Host: local-tailscaled.sock\r\nContent-Length: 0\r\n\r\n")
             got = b""
             while len(got) < 4096:

@@ -13,8 +13,7 @@ BSD-3-Clause licence, with the patches in link/patches/ applied (build/build_lin
 
   0002  wgengine, ipn: a LocalAPI call "lamina-wake" (POST /localapi/v0/lamina-wake; its own
         path, as Lamina Link's tailscaled is built without the debug feature). It expires each
-        WireGuard session older than 120 s by the wall clock (or ?older=SECONDS; StreamOS asks for
-        all of them) and starts a new handshake at once,
+        WireGuard session older than 120 s by the wall clock (or ?older=SECONDS) and starts a new handshake at once,
         retried after 0.5 s and then every 1 s (up to 5 times) until it completes; WireGuard alone
         retries after 5 s, and after 120 s asleep the first one was lost every time. StreamOS's
         lamina-power calls it right after a wake: Go's monotonic clock stops during a suspend, so
