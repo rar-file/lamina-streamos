@@ -12,6 +12,14 @@ xset s off -dpms 2>/dev/null
 gsettings set org.cinnamon.desktop.screensaver lock-enabled false 2>/dev/null
 gsettings set org.cinnamon.desktop.screensaver idle-activation-enabled false 2>/dev/null
 gsettings set org.cinnamon.desktop.session idle-delay 0 2>/dev/null
+# Mint's default wallpaper, unless the user has picked one that exists
+cur=$(gsettings get org.cinnamon.desktop.background picture-uri 2>/dev/null | tr -d "'")
+f=${cur#file://}
+if [ -z "$f" ] || [ ! -e "$f" ] || [ "${f#/usr/share/themes/Adwaita}" != "$f" ]; then
+    for bg in /usr/share/backgrounds/linuxmint/default_background.jpg /usr/share/backgrounds/linuxmint/sele_ring.jpg; do
+        [ -e "$bg" ] && { gsettings set org.cinnamon.desktop.background picture-uri "file://$bg"; break; }
+    done
+fi
 cinnamon-session > /tmp/cinnamon.log 2>&1 &
 log "desktop started"
 sleep 3
