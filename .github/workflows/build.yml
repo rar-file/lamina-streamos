@@ -208,7 +208,7 @@ jobs:
         run: |
           python3 build/callsrecv.py 47910 100 out/test/calls.json out/test/calls-markers.log > out/test/callsrecv.log 2>&1 &
           RECV=$!
-          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_MIC=on\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=plughw:Loopback,1,0\nLAMINA_CALLS_ONLY_STREAMING=0\nLAMINA_CALLS_HOST=10.0.2.2\n' > work/override-calls.conf
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_MIC=on\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=hw:Loopback,1,0\nLAMINA_CALLS_ONLY_STREAMING=0\nLAMINA_CALLS_HOST=10.0.2.2\n' > work/override-calls.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 90 --res "$LAMINA_RES" --override work/override-calls.conf \
             --root-script build/calls_test_root.sh --tag calls \
             --expect "mic: ready" --expect "mic: the PC asks for the mic" --expect "mic: on" --expect "mic test: click" --expect "packets sent" \

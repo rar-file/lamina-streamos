@@ -512,7 +512,7 @@ int main(void) {
       }
       got += r;
     }
-    if (got < FRAME) { snd_pcm_close(pcm); pcm = NULL; continue; }
+    if (got < FRAME) { snd_pcm_close(pcm); pcm = NULL; usleep(500000); continue; }   /* a broken device: try again shortly */
     /* the frame's first sample was captured 20 ms + what is still in the buffer ago */
     snd_pcm_sframes_t delay = 0;
     if (snd_pcm_delay(pcm, &delay) < 0) delay = 0;
