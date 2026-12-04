@@ -38,6 +38,12 @@ jobs:
             echo "(in a bare trixie container: the base already has some of the small ones, e.g. libdrm2, libexpat1, zlib1g)"
           ' | tee work/mesa-min/debian-mesa.txt
 
+      - name: A display-only DRM device for the GBM test (vkms, like bochs on a Lamina VM)
+        run: |
+          sudo modprobe vkms || echo "no vkms on this runner"
+          ls -la /dev/dri 2>/dev/null || echo "no /dev/dri"
+          for c in /sys/class/drm/card*; do [ -e "$c/device/driver" ] && echo "$c: $(basename "$(readlink -f "$c/device/driver")")"; done || true
+
       - name: The small Mesa (Debian's source, our drivers only), built and smoke-tested
         run: bash build/build_mesa_min.sh
 
