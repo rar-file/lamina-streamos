@@ -12,6 +12,8 @@ What it serves at /ci-test/manifest.json, by the version the laptop says it runs
                            not match), which the laptop must ignore
   below G                  G (good; it also offers a fresh Lamina Link key)
   G and above              X (broken: its kiosk never starts; the laptop must go back)
+Extras (/ci-test/extras/<sha256>.raw, from DIR/extras/): the first one asked for is sent with one
+byte changed (the laptop must drop it), then as it is.
 """
 import hashlib, http.server, json, os, sys, threading
 
@@ -19,7 +21,7 @@ port, log_path, d071, d072 = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.arg
 link_key = open(sys.argv[5], "rb").read() if len(sys.argv) > 5 else None
 lock = threading.Lock()
 G = json.load(open(os.path.join(d071, "manifest.json")))["version"]
-state = {"first": True, "last_sig": None}
+state = {"first": True, "last_sig": None, "first_extra": True}
 
 
 def vkey(v):
@@ -44,7 +46,8 @@ class H(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         with lock:
             if path == "/ci-test/manifest.json":
-                pick = d071 if vkey(ver) < vkey(G) else d072
+                # X only once the laptop has its extras (if G has any): G's extras come first
+                pick = d071 if vkey(ver) < vkey(G) or (os.path.isdir(os.path.join(d071, "extras")) and not state.get("extra_ok")) else d072
                 body = open(os.path.join(pick, "manifest.json"), "rb").read()
                 sig = open(os.path.join(pick, "manifest.json.sig"), "rb").read()
                 if state["first"]:
@@ -62,6 +65,19 @@ class H(http.server.BaseHTTPRequestHandler):
             if path == "/ci-test/link.key" and link_key:
                 log(f"link.key -> laptop v{ver}")
                 return self.send(link_key)
+            if path.startswith("/ci-test/extras/"):
+                for d in (d071, d072):
+                    f = os.path.join(d, "extras", os.path.basename(path))
+                    if os.path.isfile(f):
+                        data = bytearray(open(f, "rb").read())
+                        if state["first_extra"]:
+                            state["first_extra"] = False
+                            data[len(data) // 2] ^= 0xFF
+                            log(f"extra {os.path.basename(f)[:12]} -> laptop v{ver}: ONE BYTE CHANGED ({len(data)} bytes)")
+                        else:
+                            state["extra_ok"] = True
+                            log(f"extra {os.path.basename(f)[:12]} -> laptop v{ver} ({len(data)} bytes)")
+                        return self.send(bytes(data))
             for d in (d071, d072):
                 f = os.path.join(d, os.path.basename(path))
                 if path.startswith("/ci-test/layer-") and os.path.isfile(f):

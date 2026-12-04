@@ -1,0 +1,137 @@
+#!/bin/bash
+# lamina-extras (root): the Lamina's signed "extras": packages of the system that a Lamina layer
+# needs but the fixed base does not have (e.g. ModemManager for 4G, the hotel-login browser), as
+# systemd-sysext images (a read-only overlay on /usr), shipped next to the layer.
+#
+# Trust: the layer lists its extras in etc/extras.list ("name sha256 size [units...]"), a file of
+# the layer and so covered by its signed manifest. An extra is used only if its SHA-256 matches
+# (checked once after download, then a stamp of its size and time says it is unchanged).
+# Rollback: /run is empty at every start and the layer that starts brings its own list, so when a
+# layer goes back, its extras go back with it. A missing extra only means that feature is off.
+#
+#   lamina-extras boot                (layer-boot, as root, before sysinit) use what is here
+#   lamina-extras fetch URL DIR       download what DIR's list names and is not here (URL = feed/channel)
+#   lamina-extras activate            use what is here, on a running system (after a fetch)
+#   lamina-extras gc                  keep only what the current, GOOD and TRY layers list
+set -u
+X=/var/lib/lamina/extras
+R=/run/extensions
+U=/var/lib/lamina/update
+L=/var/lib/lamina/layers
+mkdir -p "$X"
+
+mark() {   # the journal; the QEMU test port (at boot it may not exist yet: lamina-guard passes it on)
+    logger -t lamina-extras -- "$*" 2>/dev/null
+    local line
+    line="LAMINA $(cut -d' ' -f1 /proc/uptime) $*"
+    if [ -w /dev/virtio-ports/lamina.markers ]; then
+        printf '%s\n' "$line" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    elif [ -d /sys/firmware/qemu_fw_cfg ] || [ -d /run/lamina ]; then
+        mkdir -p /run/lamina && printf '%s\n' "$line" >> /run/lamina/layer-marks
+    fi
+    return 0
+}
+
+list() {   # the extras DIR's layer lists (valid lines only)
+    [ -s "$1/etc/extras.list" ] && grep -E '^[a-z0-9][a-z0-9-]{0,40} [0-9a-f]{64} [0-9]{1,10}( [A-Za-z0-9@._-]+)*$' "$1/etc/extras.list"
+    return 0
+}
+
+ok_file() {   # SHA: is X/SHA.raw here and its own? (hashed once, then a stamp of size + time)
+    local f="$X/$1.raw" st="$X/$1.ok" now
+    [ -f "$f" ] || return 1
+    now=$(stat -c '%s %Y' "$f")
+    if [ -f "$st" ] && [ "$(cat "$st" 2>/dev/null)" = "$now" ]; then return 0; fi
+    [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$1" ] || return 1
+    printf '%s\n' "$now" > "$st"
+    return 0
+}
+
+activate() {   # boot | live
+    local name sha size units n=0 names="" all=""
+    if ! command -v systemd-sysext >/dev/null 2>&1; then
+        [ -n "$(list /opt/lamina)" ] && mark "extras: this base has no systemd-sysext; extras stay off"
+        return 0
+    fi
+    mkdir -p "$R"
+    # only this layer's extras: drop links to anything else
+    for f in "$R"/lamina-*.raw; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        name=$(basename "$f" .raw)
+        list /opt/lamina | grep -q "^$name " || rm -f "$f"
+    done
+    while read -r name sha size units; do
+        [ -n "${name:-}" ] || continue
+        if ok_file "$sha"; then
+            ln -sfn "$X/$sha.raw" "$R/$name.raw"
+            n=$((n + 1)); names="$names $name"; all="$all $units"
+        else
+            rm -f "$R/$name.raw"
+            [ "$1" = boot ] && mark "extras: $name is not here yet: off for now"
+        fi
+    done <<< "$(list /opt/lamina)"
+    # merge (or unmerge, if nothing is left): /usr only (never /opt, where the layer is)
+    if [ "$n" -gt 0 ] || systemd-sysext status 2>/dev/null | grep -q 'lamina-'; then
+        if ! SYSTEMD_SYSEXT_HIERARCHIES=/usr systemd-sysext refresh >/run/lamina-extras.log 2>&1; then
+            mark "extras: could not merge ($(tail -1 /run/lamina-extras.log)); extras stay off"
+            rm -f "$R"/lamina-*.raw
+            SYSTEMD_SYSEXT_HIERARCHIES=/usr systemd-sysext unmerge >/dev/null 2>&1
+            return 1
+        fi
+    fi
+    [ "$n" -gt 0 ] || return 0
+    udevadm control --reload 2>/dev/null
+    local u
+    for u in $all; do
+        systemctl enable --runtime "$u" >/dev/null 2>&1
+        systemctl --no-block start "$u" 2>/dev/null
+    done
+    mark "extras: in use:$names ($1)"
+    return 0
+}
+
+fetch() {   # URL DIR: download what DIR lists and is not here; 0 = all here
+    local url=$1 dir=$2 name sha size units rc=0 part
+    while read -r name sha size units; do
+        [ -n "${name:-}" ] || continue
+        ok_file "$sha" && continue
+        local free_kb
+        free_kb=$(df -Pk "$X" | awk 'NR==2{print $4}')
+        if [ "${free_kb:-0}" -lt $(( size / 1024 + 51200 )) ]; then mark "extras: $name: not enough free disk"; rc=1; continue; fi
+        mark "extras: $name ($(( size / 1024 )) KB), downloading"
+        part="$X/.part-$sha"
+        if ! curl -fsS --max-time 3600 --max-filesize "$size" -o "$part" "$url/extras/$sha.raw" 2>/dev/null; then
+            rm -f "$part"; mark "extras: download of $name failed"; rc=1; continue
+        fi
+        if [ "$(stat -c %s "$part")" != "$size" ] || [ "$(sha256sum "$part" | cut -d' ' -f1)" != "$sha" ]; then
+            rm -f "$part"; mark "extras: $name download does not match its signed checksum; dropped"; rc=1; continue
+        fi
+        chmod 0644 "$part"; sync "$part" 2>/dev/null
+        mv -f "$part" "$X/$sha.raw"
+        printf '%s\n' "$(stat -c '%s %Y' "$X/$sha.raw")" > "$X/$sha.ok"
+        mark "extras: $name ready"
+    done <<< "$(list "$dir")"
+    return $rc
+}
+
+gc() {   # keep what the current, GOOD and TRY layers list
+    local keep="" v f sha
+    for v in /opt/lamina "$L/$(sed -n 's/^GOOD=//p' "$U/state" 2>/dev/null)" "$L/$(sed -n 's/^TRY=//p' "$U/state" 2>/dev/null)"; do
+        [ -d "$v" ] && keep="$keep $(list "$v" | awk '{print $2}')"
+    done
+    for f in "$X"/*.raw; do
+        [ -e "$f" ] || continue
+        sha=$(basename "$f" .raw)
+        case " $keep " in *" $sha "*) ;; *) rm -f "$f" "$X/$sha.ok"; mark "extras: removed one no layer here needs" ;; esac
+    done
+    find "$X" -maxdepth 1 -name '.part-*' -mmin +120 -delete 2>/dev/null
+    return 0
+}
+
+case "${1:-}" in
+    boot) activate boot ;;
+    activate) activate live ;;
+    fetch) fetch "${2:?url}" "${3:?dir}" ;;
+    gc) gc ;;
+    *) sed -n '2,18p' "$0"; exit 2 ;;
+esac

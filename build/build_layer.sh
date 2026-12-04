@@ -12,6 +12,12 @@
 # Expects: work/me-root (build_me.sh), work/link/out (build_link.sh)
 #
 #   build_layer.sh pack TREE VERSION CHANNEL OUTDIR   package an existing tree (the update test)
+#
+# Extras (base packages a layer needs, as systemd-sysext images; see guest/lamina-extras): the tree's
+# etc/extras.list names them ("name sha256 size [units]"; signed with the layer's file list); pack
+# copies each listed image from EXTRAS_DIR (default work/extras) to OUTDIR/extras/<sha256>.raw and
+# lists them in the manifest (name, sha256, size; "extras_bytes" is their total) so the feed serves
+# them next to the layer.
 set -euo pipefail          # never -x: the signing key passes through here
 cd "$(dirname "$0")/.."
 BASE_VERSION=${BASE_VERSION:-$(cat guest/base/BASE_VERSION)}
@@ -43,15 +49,33 @@ pack() {   # TREE VERSION CHANNEL OUTDIR
     local size sha
     size=$(stat -c %s "$out/$f")
     sha=$(sha256sum "$out/$f" | cut -d' ' -f1)
-    python3 - "$out/manifest.json" "$ch" "$ver" "$f" "$size" "$sha" "$BASE_VERSION" "${LINK_KEY_SHA256:-}" <<'PY'
+    # the extras this layer lists, next to it
+    local ed=${EXTRAS_DIR:-work/extras}
+    rm -rf "$out/extras"
+    if [ -s "$tree/etc/extras.list" ]; then
+        mkdir -p "$out/extras"
+        while read -r xn xs xz _; do
+            [ -n "$xn" ] || continue
+            local src
+            src=$(ls "$ed"/*.raw 2>/dev/null | while read -r c; do [ "$(sha256sum "$c" | cut -d' ' -f1)" = "$xs" ] && echo "$c" && break; done)
+            [ -n "$src" ] || { echo "extra $xn ($xs) is not in $ed"; exit 1; }
+            [ "$(stat -c %s "$src")" = "$xz" ] || { echo "extra $xn: size differs from the list"; exit 1; }
+            cp "$src" "$out/extras/$xs.raw"
+        done < "$tree/etc/extras.list"
+    fi
+    python3 - "$out/manifest.json" "$ch" "$ver" "$f" "$size" "$sha" "$BASE_VERSION" "${LINK_KEY_SHA256:-}" "$tree/etc/extras.list" <<'PY'
 import json, sys, time
-o, ch, ver, f, size, sha, base, lks = sys.argv[1:]
+o, ch, ver, f, size, sha, base, lks, xl = sys.argv[1:]
 import os
 m = {"format": 1, "channel": ch, "version": ver, "file": f, "size": int(size), "sha256": sha,
      "files_sha256": os.environ["FILES_SHA256"], "min_base": base,
      "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 if lks:
     m["link_key_sha256"] = lks
+if os.path.exists(xl):
+    ex = [l.split() for l in open(xl) if l.strip()]
+    m["extras"] = [{"name": e[0], "sha256": e[1], "size": int(e[2])} for e in ex]
+    m["extras_bytes"] = sum(int(e[2]) for e in ex)
 open(o, "w").write(json.dumps(m, indent=1) + "\n")
 PY
     sign "$out/manifest.json"
@@ -76,7 +100,16 @@ rm -f "$T/share/selftest-1080p60.h264"
 cp -a work/me-root/usr/share/doc/lamina-stream "$T/doc/"
 install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
 install -m 0755 guest/lamina-start guest/lamina-link \
-    guest/lamina-netd guest/lamina-update "$T/libexec/"
+    guest/lamina-netd guest/lamina-update guest/lamina-extras guest/layer-boot "$T/libexec/"
+# the layer's own systemd units (layer-boot links them into /run/systemd/system at every start)
+if [ -d guest/units ] && ls guest/units/* >/dev/null 2>&1; then
+    mkdir -p "$T/units"
+    install -m 0644 guest/units/* "$T/units/"
+fi
+# the extras this layer needs (built by build_extras.sh into work/extras; none = no list)
+if [ -s "${EXTRAS_DIR:-work/extras}/extras.list" ]; then
+    install -m 0644 "${EXTRAS_DIR:-work/extras}/extras.list" "$T/etc/extras.list"
+fi
 install -m 0644 guest/lamina-conf.sh "$T/libexec/"
 install -m 0644 guest/defaults.conf "$T/etc/defaults.conf"
 install -m 0755 work/link/out/tailscaled "$T/link/"
@@ -89,7 +122,8 @@ our scripts; the settings defaults; fonts). Updates arrive as a new layer, signe
 and are kept only if they start properly. The rest of the system (Debian) is the fixed base.
 EOF
 for f in "$T"/libexec/lamina-start "$T"/libexec/lamina-link \
-         "$T"/libexec/lamina-netd "$T"/libexec/lamina-update "$T"/libexec/lamina-conf.sh; do
+         "$T"/libexec/lamina-netd "$T"/libexec/lamina-update "$T"/libexec/lamina-conf.sh \
+         "$T"/libexec/lamina-extras; do
     bash -n "$f"
 done
 find "$T" -type f | sed "s|^$T/||" | sort | head -60
@@ -97,6 +131,7 @@ du -sh "$T"
 pack "$T" "$V" "$CH" work/layer
 mkdir -p "work/feed/$CH"
 cp work/layer/layer-"$V".tar.xz work/layer/manifest.json "work/feed/$CH/"
+[ ! -d work/layer/extras ] || cp -r work/layer/extras "work/feed/$CH/"
 cp work/me-root/usr/share/lamina/selftest-1080p60.h264 work/layer/   # for the base (provision.sh), not the feed
 [ ! -f work/layer/manifest.json.sig ] || cp work/layer/manifest.json.sig "work/feed/$CH/"
 ls -la work/layer "work/feed/$CH"

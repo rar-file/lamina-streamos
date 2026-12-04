@@ -152,6 +152,11 @@ PY
         flock -u 9; rm -rf --one-file-system "${L:?}/$ver"
         mark "update: v$ver failed its file check (${chk#bad: }); dropped"; return 1
     fi
+    if [ -s "$L/$ver/etc/extras.list" ] && [ -x /opt/lamina/libexec/lamina-extras ]; then
+        flock -u 9
+        /opt/lamina/libexec/lamina-extras fetch "$feed/$CHANNEL" "$L/$ver" || mark "update: v$ver: some extras are not here yet (they come later)"
+        exec 9>"$U/lock"; flock -w 30 9
+    fi
     printf 'GOOD=%s\nTRY=%s\nTRIES=0\n' "$good" "$ver" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
     mv -f "$U/state.tmp" "$U/state"; sync
     flock -u 9
@@ -163,6 +168,25 @@ PY
     return 0
 }
 
+# the extras this running layer lists but that are not here yet (e.g. right after an update from
+# a version that did not know extras): fetch them, and use them at once
+extras_here() {
+    [ -s /opt/lamina/etc/extras.list ] && [ -x /opt/lamina/libexec/lamina-extras ] || return 0
+    local feed before after
+    feed=$(feed_url)
+    [ -n "$feed" ] || return 0
+    before=$(ls /var/lib/lamina/extras/*.raw 2>/dev/null | wc -l)
+    /opt/lamina/libexec/lamina-extras fetch "$feed/$CHANNEL" /opt/lamina
+    after=$(ls /var/lib/lamina/extras/*.raw 2>/dev/null | wc -l)
+    [ "$after" -gt "$before" ] && /opt/lamina/libexec/lamina-extras activate
+    # all here? (else try again soon, not in 4 hours)
+    local name sha
+    while read -r name sha _; do
+        [ -n "${name:-}" ] && [ ! -f "/var/lib/lamina/extras/$sha.raw" ] && return 1
+    done < /opt/lamina/etc/extras.list
+    return 0
+}
+
 # While a new version is on trial, lamina-guard decides first.
 while [ -n "$(get TRY)" ] && [ "$(get TRY)" = "$cur" ]; do sleep 5; done
 sleep "${LAMINA_UPDATE_FIRST_DELAY:-30}"
@@ -170,7 +194,9 @@ while true; do
     # stale leftovers of an interrupted download or unpack
     find "$U" -maxdepth 1 -name '.check.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
     find "$L" -maxdepth 1 -name '.new-*' -mmin +60 -exec rm -rf {} + 2>/dev/null
-    if check; then
+    xok=0; extras_here || xok=1
+    if check && [ "$xok" = 0 ]; then
+        /opt/lamina/libexec/lamina-extras gc 2>/dev/null
         sleep $(( EVERY + RANDOM % 600 ))
     else
         sleep "$RETRY"

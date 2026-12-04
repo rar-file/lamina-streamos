@@ -26,6 +26,7 @@ on:
 
 permissions:
   contents: read
+  actions: read          # test 12 takes the delivered v0.7.0 image from its own build run
 
 jobs:
   build:
@@ -218,6 +219,64 @@ jobs:
           print("identity at each start:", ids)
           assert len(ids) >= 3 and len(set(ids)) == 1, "the identity changed over an update or a rollback"
           PYORDER
+
+      - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"
+        env:
+          LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          V070_RUN: "47323132278"   # build-streamos run of the delivered v0.7.0 (.ova / .img.xz)
+        run: |
+          pkill -f build/testfeed.py || true
+          V=$(cat guest/VERSION); G=$V.1; X=$V.2
+          rm -rf work/x1 work/x2 work/xfeed work/v070 work/extras-test && mkdir -p work/xfeed out/test work/v070
+          gh run download "$V070_RUN" -R "${{ github.repository }}" -n usb -D work/v070
+          xz -d -T0 work/v070/*.img.xz
+          ls -la work/v070
+          # a CI-only extra: Debian's "hello" (not in the base) and a unit that says the extra is in use
+          bash build/build_extras.sh work/extras-test lamina-test hello lamina-extra-test.service
+          cat work/extras-test/extras.list
+          # G: this build's layer, listing the extra (signed with the layer); X: deliberately broken
+          cp -a work/layer-tree work/x1 && install -m 0644 work/extras-test/extras.list work/x1/etc/extras.list
+          EXTRAS_DIR=work/extras-test bash build/build_layer.sh pack work/x1 $G ci-test work/xfeed/x1
+          cp -a work/layer-tree work/x2
+          printf '#!/bin/sh\necho "deliberately broken test layer" >&2\nexit 1\n' > work/x2/libexec/lamina-start
+          rm -f work/x2/local/bin/moonlight && printf '#!/bin/sh\nexit 1\n' > work/x2/local/bin/moonlight
+          chmod 0755 work/x2/libexec/lamina-start work/x2/local/bin/moonlight
+          bash build/build_layer.sh pack work/x2 $X ci-test work/xfeed/x2
+          python3 -c "import json; m=json.load(open('work/xfeed/x1/manifest.json')); print('G:', m['version'], m['size'], 'bytes + extras', m.get('extras'), m.get('extras_bytes'))"
+          python3 build/testfeed.py 8099 out/test/xfeed.log work/xfeed/x1 work/xfeed/x2 > /dev/null 2>&1 &
+          FEED=$!
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=10\nLAMINA_UPDATE_TEST_REBOOT=1\nLAMINA_UPDATE_HEALTH_SECONDS=45\n' > work/override-extras.conf
+          python3 build/vmtest.py work/v070/*.img out/test --seconds 480 --res "$LAMINA_RES" --override work/override-extras.conf \
+            --tag extras --update-test \
+            --expect "update: running v0.7.0" --expect "update: v$G ready" --expect "update: v$G confirmed (was v0.7.0)" \
+            --expect "extras: lamina-test is not here yet: off for now" \
+            --expect "extras: lamina-test download does not match its signed checksum; dropped" \
+            --expect "extras: lamina-test ready" --expect "extras: in use: lamina-test (live)" \
+            --expect "extras-test: /usr/bin/hello says: Hello, world!" \
+            --expect "layer: v$X failed its first start" --expect "extras: in use: lamina-test (boot)" \
+            || { kill $FEED; cat out/test/xfeed.log; exit 1; }
+          kill $FEED || true
+          cat out/test/xfeed.log
+          G=$G X=$X python3 - <<'PYX'
+          # in this order; the extra's own unit ran twice (fetched and used live; again from the start
+          # after going back); what the laptop downloaded
+          import os, re
+          G, X = os.environ["G"], os.environ["X"]
+          t = open("out/test/extras-markers.log", errors="replace").read()
+          steps = ["update: running v0.7.0", f"update: v{G} ready", f"layer: trying v{G}", "extras: lamina-test is not here yet",
+                   f"update: v{G} confirmed", "extras: lamina-test download does not match", "extras: lamina-test ready",
+                   "extras: in use: lamina-test (live)", "extras-test: /usr/bin/hello says", f"update: v{X} ready",
+                   f"layer: v{X} failed its first start", "extras: in use: lamina-test (boot)", "extras-test: /usr/bin/hello says"]
+          pos = 0
+          for st in steps:
+              i = t.find(st, pos)
+              assert i >= 0, f"out of order or missing: {st!r}"
+              pos = i + len(st)
+              print("ok", st)
+          kb = [int(x) for x in re.findall(r"update: found v[0-9.]+ \((\d+) KB\)", t)] + [int(x) for x in re.findall(r"extras: \S+ \((\d+) KB\), downloading", t)]
+          print("downloaded by the laptop (layers and extras, KB):", kb, "total", sum(kb), "KB")
+          PYX
 
       - name: "Test boot 10: the Lamina's mic and camera for calls: a loopback sound card plays a tone with clicks, a test camera (vivid) shows a picture; lamina-calls sends both over our channel to the (fake) PC; numbers only"
         run: |
