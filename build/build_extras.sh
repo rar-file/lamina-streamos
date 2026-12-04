@@ -36,8 +36,8 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   for d in bin sbin lib lib64 lib32; do
     if [ -d "$d" ] && [ ! -L "$d" ]; then mkdir -p "usr/$d"; cp -a "$d/." "usr/$d/"; rm -rf "$d"; fi
   done
-  # a sysext covers /usr only: an extra's /etc files are kept under usr/share/lamina-extras/NAME/etc
-  # for whoever needs them (e.g. the login page's fontconfig: FONTCONFIG_PATH)
+  # a sysext covers /usr only: the /etc files of an extra are kept under usr/share/lamina-extras/NAME/etc
+  # for whoever needs them (e.g. fontconfig for the login page: FONTCONFIG_PATH)
   if [ -d etc ]; then mkdir -p "usr/share/lamina-extras/$NAME" && cp -a etc "usr/share/lamina-extras/$NAME/"; fi
   find . -mindepth 1 -maxdepth 1 ! -name usr -exec rm -rf {} +
   rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian
