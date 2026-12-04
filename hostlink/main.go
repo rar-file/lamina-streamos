@@ -90,6 +90,9 @@ func main() {
 		if os.Getenv("TS_CONTROL_WEBSOCKET") == "" {
 			os.Setenv("TS_CONTROL_WEBSOCKET", "1")
 		}
+		// Never upload logs to Tailscale Inc: built without the log uploader (build_link.sh
+		// checks that), and switched off here as well, in case a build ever has one.
+		os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 
 		if err := os.MkdirAll(*dir, 0o700); err != nil {
 			log.Fatal(err)
