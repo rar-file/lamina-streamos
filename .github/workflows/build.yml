@@ -294,7 +294,7 @@ jobs:
           t = open("out/test/extras-markers.log", errors="replace").read()
           steps = ["update: running v0.7.0", f"update: v{G} ready", f"layer: trying v{G}", "extras: lamina-test is not here yet",
                    f"update: v{G} confirmed", "extras: lamina-test download does not match", "extras: lamina-test ready",
-                   "extras: lamina-test ready", f"update: v{X} ready",
+                   f"update: v{X} ready",
                    f"layer: v{X} failed its first start", "extras: in use: lamina-test (boot)", "extras-test: /usr/bin/hello says"]
           pos = 0
           for st in steps:
