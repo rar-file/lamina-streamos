@@ -26,12 +26,19 @@ P = lambda n: os.path.abspath(os.path.join(a.out, f"cloudpc-{n}"))
 t0 = time.monotonic()
 T = lambda: time.monotonic() - t0
 log = lambda m: print(f"[{T():7.1f}s] {m}", flush=True)
-SERIAL = os.path.join(a.cloudpc_dir, "serial.log")
+SERIAL = os.path.join(a.cloudpc_dir, "cloudpc.log")       # the cloud PC's own log port (setup + numbers)
 
 
 def serial():
     try:
         return open(SERIAL, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+
+
+def console():
+    try:
+        return open(os.path.join(a.cloudpc_dir, "serial.log"), encoding="utf-8", errors="replace").read()
     except OSError:
         return ""
 
@@ -162,7 +169,8 @@ finally:
                 p.kill()
     res["bad"] = bad
     open(os.path.join(a.out, "results.json"), "w").write(json.dumps(res, indent=1) + "\n")
-    open(P("pc-serial.log"), "w").write(serial())
+    open(P("pc-log.txt"), "w").write(serial())
+    open(P("pc-console.log"), "w").write(console())
     print(json.dumps(res, indent=1))
     print("FAIL: " + "; ".join(bad) if bad else "done", flush=True)
     sys.exit(1 if bad else 0)

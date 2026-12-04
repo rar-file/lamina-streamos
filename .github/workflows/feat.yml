@@ -225,7 +225,7 @@ jobs:
           rm -f out/cloudpc/*.sock
           bash build/ci_headscale.sh logs 100 > out/cloudpc/headscale.log 2>&1 || true
           bash build/ci_headscale.sh hs nodes list > out/cloudpc/nodes.txt 2>&1 || true
-          grep -E "CLOUDPC|casper|overlay" out/cloudpc/cloudpc-pc-serial.log | tail -60 || true
+          tail -60 out/cloudpc/cloudpc-pc-log.txt || true
       - name: "No secrets in anything that is uploaded (public repo)"
         id: nosecrets
         if: always()

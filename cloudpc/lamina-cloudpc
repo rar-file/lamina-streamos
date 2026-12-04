@@ -92,6 +92,7 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
     ln -s /etc/systemd/system/lamina-cloudpc.service "$u/etc/systemd/system/multi-user.target.wants/"
+    ln -s /dev/null "$u/etc/systemd/system/serial-getty@ttyS0.service"   # the serial line is a log, not a login
     if [ -n "${LAN_IP:-}" ]; then          # a second network card on a LAN shared with other VMs
         install -d -m 0700 "$u/etc/NetworkManager/system-connections"
         printf '[connection]\nid=lamina-lan\ntype=ethernet\n[ethernet]\nmac-address=52:54:00:77:00:10\n[ipv4]\nmethod=manual\naddress1=%s\nnever-default=true\n[ipv6]\nmethod=disabled\n' \
@@ -127,7 +128,7 @@ run() {   # NAME: QEMU in the foreground
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0 "${lan[@]}" \
         -vga none -device "VGA,xres=${RES%x*},yres=${RES#*x},edid=on" -display none \
         -audiodev none,id=snd0 -device intel-hda -device hda-output,audiodev=snd0 \
-        -device qemu-xhci -device usb-tablet -serial "file:$d/serial.log" ${QEMU_EXTRA:-}
+        -device qemu-xhci -device usb-tablet -serial "file:$d/serial.log"         -device virtio-serial-pci -chardev "file,id=cpc,path=$d/cloudpc.log" -device virtserialport,chardev=cpc,name=lamina.cloudpc         ${QEMU_EXTRA:-}
 }
 
 unit() {

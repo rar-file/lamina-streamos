@@ -11,8 +11,16 @@
 #               so a reset PC is still the same PC to its Laminas (no new pairing)
 set -u
 mkdir -p /var/log/lamina
-exec > >(tee -a /var/log/lamina/cloudpc.log /dev/ttyS0) 2>&1
-say() { echo "CLOUDPC $(cut -d' ' -f1 /proc/uptime) $*"; }
+exec >> /var/log/lamina/cloudpc.log 2>&1
+# what the owner (and a test) sees: the log, plus the "lamina.cloudpc" port when the VM has one
+MARK=/dev/virtio-ports/lamina.cloudpc
+say() {
+    local l
+    l="CLOUDPC $(cut -d' ' -f1 /proc/uptime) $*"
+    echo "$l"
+    [ -w "$MARK" ] && echo "$l" > "$MARK"
+    return 0
+}
 # shellcheck source=/dev/null
 . /etc/lamina-cloudpc/config        # LINK_SERVER PC_NAME SUN_PASS [PIN] [RES]
 ID=/var/lib/lamina-id
@@ -25,11 +33,15 @@ mountpoint -q "$ID" || mount LABEL=lamina-id "$ID" || say "setup: WARNING no ide
 mkdir -p "$ID/hostlink" "$ID/sunshine"
 
 # Sunshine, once (it stays in the overlay)
-for _ in $(seq 60); do getent hosts deb.debian.org >/dev/null 2>&1 || getent hosts archive.ubuntu.com >/dev/null 2>&1 && break; sleep 2; done
+for _ in $(seq 60); do getent hosts archive.ubuntu.com >/dev/null 2>&1 && break; sleep 2; done
+say "setup: network $(getent hosts archive.ubuntu.com >/dev/null 2>&1 && echo up || echo DOWN)"
 if ! command -v sunshine >/dev/null; then
     t=$(date +%s)
-    apt-get update -qq || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /opt/lamina-cloudpc/sunshine.deb >/dev/null || say "setup: FAILED to install Sunshine"
+    systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null
+    APT="-o DPkg::Lock::Timeout=120 -o Acquire::Retries=3"
+    timeout 600 apt-get $APT update -qq || say "setup: apt update failed ($?)"
+    say "setup: package lists ready ($(( $(date +%s) - t )) s)"
+    DEBIAN_FRONTEND=noninteractive timeout 900 apt-get $APT install -y -q /opt/lamina-cloudpc/sunshine.deb         || say "setup: FAILED to install Sunshine ($?)"
     say "setup: Sunshine installed in $(( $(date +%s) - t )) s: $(dpkg-query -W -f '${Version}' sunshine 2>/dev/null)"
 fi
 uid=$(id -u "$U")
@@ -74,7 +86,7 @@ say "setup: Sunshine answers: $(curl -fsS http://127.0.0.1:47989/serverinfo 2>/d
 # and once a Lamina streams: 45 s of a still desktop, then 45 s of a moving picture (numbers for both)
 if [ -n "${PIN:-}" ]; then
     SUN_PASS=$SUN_PASS PIN=$PIN python3 /opt/lamina-cloudpc/acceptpin.py &
-    command -v mpv >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mpv >/dev/null 2>&1 || say "setup: no mpv"
+    command -v mpv >/dev/null || DEBIAN_FRONTEND=noninteractive timeout 600 apt-get -o DPkg::Lock::Timeout=120 install -y -qq mpv >/dev/null 2>&1 || say "setup: no mpv"
     (
         until grep -q "is streaming this PC" /var/log/lamina/hostlink.log 2>/dev/null; do sleep 1; done
         say "phase static"; sleep 45
@@ -111,7 +123,13 @@ while True:
     sp = 100.0 * (s2 - s) / hz / (t2 - t)
     m = dict(l.split(":")[0:2] for l in open("/proc/meminfo"))
     used = (int(m["MemTotal"].split()[0]) - int(m["MemAvailable"].split()[0])) // 1024
-    print(f"CLOUDPC {open('/proc/uptime').read().split()[0]} stats cpus={n} cpu_total={busy:.0f}% cpu_sunshine={sp:.0f}% mem_used_mb={used}", flush=True)
+    line = f"CLOUDPC {open('/proc/uptime').read().split()[0]} stats cpus={n} cpu_total={busy:.0f}% cpu_sunshine={sp:.0f}% mem_used_mb={used}"
+    print(line, flush=True)
+    try:
+        with open("/dev/virtio-ports/lamina.cloudpc", "w") as m:
+            m.write(line + "\n")
+    except OSError:
+        pass
     a, ai, s, t = b, bi, s2, t2
 EOF
 say "setup: done"
