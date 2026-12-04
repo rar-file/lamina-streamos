@@ -14,7 +14,8 @@ approved designs; everything else stays deliberately plain.
 - **lamina-stream** (`engine/`): Moonlight Embedded 2.7.1 + our patches (GPL-3.0, see
   `engine/NOTICE`). ONE process owns the screen from boot: it drives the display itself through
   KMS (no compositor, no GL), draws our status screens, pairs, streams and reconnects forever.
-- `guest/lamina-start` starts it on tty1 (again whenever it exits). There is no other display
+- `guest/lamina-start` starts it on tty1 (again whenever it exits), straight from early boot: no
+  login session (no logind, D-Bus, network or per-user systemd to wait for), only devices and disks. There is no other display
   path: a machine with no usable KMS display gets a plain text error on the console. (The v0
   compositor fallback, cage + SDL, is gone with Mesa/LLVM: the owner's VirtualBox runs the KMS
   path, as do our test VMs.)
