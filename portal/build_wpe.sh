@@ -47,15 +47,15 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
     -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_REMOTE_INSPECTOR=OFF -DENABLE_GPU_PROCESS=OFF
   cmake --build build -j"$JOBS"
   DESTDIR=/out cmake --install build --strip
-  rm -rf /out/opt/lamina-portal/include /out/opt/lamina-portal/lib/pkgconfig /out/opt/lamina-portal/share/doc
-  # the launcher, against what was just built
-  export PKG_CONFIG_PATH=/src/wpewebkit-$WPE_VER/build/lib/pkgconfig:/out/opt/lamina-portal/lib/pkgconfig
-  cmake --install build --prefix /opt/lamina-portal-dev >/dev/null
-  export PKG_CONFIG_PATH=/opt/lamina-portal-dev/lib/pkgconfig
+  # the launcher, against what was just installed under /out (its .pc files say /opt/lamina-portal;
+  # the sysroot maps that to /out/opt/lamina-portal); then the headers and .pc files go
+  export PKG_CONFIG_PATH=/out/opt/lamina-portal/lib/pkgconfig PKG_CONFIG_SYSROOT_DIR=/out
   pkg-config --list-all | grep -i wpe
+  mkdir -p /out/opt/lamina-portal/bin
   gcc -Os -o /out/opt/lamina-portal/bin/lamina-portal-wpe /repo/portal/lamina-portal-wpe.c \
     $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-drm-2.0) -Wl,-rpath,/opt/lamina-portal/lib
   strip /out/opt/lamina-portal/bin/lamina-portal-wpe
+  rm -rf /out/opt/lamina-portal/include /out/opt/lamina-portal/lib/pkgconfig /out/opt/lamina-portal/share/doc
   # the size, honestly: the tree + the Debian packages it needs that the base image does not have
   cd /out/opt/lamina-portal
   du -sh . ; du -ah . | sort -h | tail -15
