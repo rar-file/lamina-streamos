@@ -171,6 +171,18 @@ func main() {
 	mux.Handle("/v1/lock", &lockHandler{pres: pres, caller: func(ctx context.Context, remote string) (string, bool) {
 		return laminaCaller(ctx, lc, remote)
 	}})
+	isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
+	mux.Handle("/v1/line/", &lineHandler{caller: isLamina}) // line check: throughput
+	if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
+		log.Printf("line check: udp %d: %v", linePort, err)
+	} else { // line check: round trips
+		go serveEcho(epc, func(ip string) bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, ok := isLamina(ctx, ip)
+			return ok
+		})
+	}
 	if *sunCreds != "" {
 		sun, err := newSunshine(*sunCreds, *sunCA)
 		if err != nil {

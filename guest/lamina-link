@@ -147,6 +147,14 @@ for p in (s.get("Peer") or {}).values():
         print(ip, p["HostName"], path)
         break')
     ip=${host%% *}
+    # the line check: once per network, before the first stream on it (never during a stream;
+    # lamina-stream waits while /run/lamina/linecheck is there)
+    if [ -n "$ip" ] && [ "${LAMINA_LINECHECK:-on}" != off ] && ! grep -qsx streaming /run/user/*/lamina/session \
+       && /usr/lib/lamina/lamina-linecheck --due; then
+        echo running > /run/lamina/linecheck
+        grep -qsx streaming /run/user/*/lamina/session || timeout 40 /usr/lib/lamina/lamina-linecheck "$ip" || true
+        rm -f /run/lamina/linecheck
+    fi
     if [ -n "$ip" ] && [ "$host" != "$last" ]; then
         printf '%s\n' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
         mark "link: up as ${me%% *}; PC node $host"

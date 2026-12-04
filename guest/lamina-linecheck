@@ -1,0 +1,223 @@
+#!/usr/bin/python3 -I
+"""lamina-linecheck PC_IP: the line check (about 12 s), once per new network, before the first stream.
+   lamina-linecheck --due: exit 0 if this network has not been checked yet (lamina-link asks).
+
+Over Lamina Link to the PC's Lamina Host:
+  1. round trip, line idle (UDP echo, udp 47904)            2 s
+  2. down: the PC sends as fast as it can (4 TCP streams)  5 s   + round trips meanwhile
+  3. up: we send as fast as we can (4 TCP streams)         4 s   + round trips meanwhile
+Bufferbloat = how much the round trip grows while the line is busy (graded like the Waveform test:
+A+ < 5 ms, A < 30, B < 60, C < 200, D < 400, F otherwise). "Down" is the stream's direction.
+
+It then sets this network's starting bitrate and ceiling, in the file lamina-stream's adaptive
+bitrate already keeps per network (/var/lib/lamina/state/abr-<gateway MAC>: "<start> <ceiling>"):
+  ceiling = 80 % of down (70 % when the line bloats, grade C or worse), at most LAMINA_BITRATE
+  start   = the ceiling (85 % of it when the line bloats)
+and writes the numbers to /var/lib/lamina/state/linecheck-<gateway MAC>.json (for the result line).
+Exit 0 = done; 1 = the PC's Lamina Host does not answer (an older PC side): nothing written.
+"""
+import json, os, re, socket, statistics, struct, sys, threading, time, urllib.request
+
+STATE = "/var/lib/lamina/state"
+PORT_HTTP, PORT_ECHO, STREAMS = 47903, 47904, 4
+
+
+def conf():
+    out = {}
+    for path in ("/opt/lamina/etc/defaults.conf", "/etc/lamina/stream.conf", "/run/lamina/override.conf"):
+        try:
+            for line in open(path, encoding="utf-8", errors="replace"):
+                m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip().strip('"')
+        except OSError:
+            pass
+    return out
+
+
+def network_key():
+    """the default gateway's MAC, exactly as lamina-stream names the network (aa-bb-cc-...)"""
+    gw = ""
+    try:
+        for line in open("/proc/net/route").read().splitlines()[1:]:
+            f = line.split()
+            if len(f) > 2 and f[1] == "00000000" and f[2] != "00000000":
+                g = int(f[2], 16)
+                gw = ".".join(str((g >> s) & 255) for s in (0, 8, 16, 24))
+                break
+        for line in open("/proc/net/arp").read().splitlines()[1:]:
+            f = line.split()
+            if f and f[0] == gw:
+                return f[3].replace(":", "-")
+    except OSError:
+        pass
+    return "unknown"
+
+
+class Pinger:
+    """UDP echo to the PC every 100 ms; round trips in ms, tagged with the phase"""
+
+    def __init__(self, ip):
+        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.s.connect((ip, PORT_ECHO))
+        self.s.settimeout(0.05)
+        self.phase, self.rtts, self.sent, self.stop = "idle", {}, {}, False
+        self.lock = threading.Lock()
+        self.tx = threading.Thread(target=self.send, daemon=True)
+        self.rx = threading.Thread(target=self.recv, daemon=True)
+        self.tx.start(); self.rx.start()
+
+    def send(self):
+        seq = 0
+        while not self.stop:
+            seq += 1
+            with self.lock:
+                self.sent[seq] = (time.monotonic(), self.phase)
+            try:
+                self.s.send(struct.pack("!4sId", b"LLC1", seq, time.monotonic()))
+            except OSError:
+                pass
+            time.sleep(0.1)
+
+    def recv(self):
+        while not self.stop:
+            try:
+                d = self.s.recv(64)
+            except (socket.timeout, OSError):
+                continue
+            if len(d) >= 16 and d[:4] == b"LLC1":
+                seq = struct.unpack("!I", d[4:8])[0]
+                with self.lock:
+                    t, ph = self.sent.pop(seq, (None, None))
+                if t is not None:
+                    self.rtts.setdefault(ph, []).append((time.monotonic() - t) * 1000)
+
+    def lost(self, phase):
+        with self.lock:
+            return sum(1 for t, ph in self.sent.values() if ph == phase and time.monotonic() - t > 1)
+
+
+def down(ip, seconds, result, i):
+    n, t0 = 0, time.monotonic()
+    try:
+        with urllib.request.urlopen(f"http://{ip}:{PORT_HTTP}/v1/line/down?seconds={seconds}", timeout=seconds + 5) as r:
+            while True:
+                b = r.read(256 << 10)
+                if not b:
+                    break
+                n += len(b)
+    except Exception:  # noqa: BLE001 (a stream that fails counts what it got)
+        pass
+    result[i] = (n, time.monotonic() - t0)
+
+
+def up(ip, seconds, result, i):
+    end = time.monotonic() + seconds
+    chunk = os.urandom(64 << 10)
+
+    def body():
+        while time.monotonic() < end:
+            yield chunk
+    try:
+        req = urllib.request.Request(f"http://{ip}:{PORT_HTTP}/v1/line/up", data=body(), method="POST",
+                                     headers={"Content-Type": "application/octet-stream"})
+        with urllib.request.urlopen(req, timeout=seconds + 10) as r:
+            a = json.loads(r.read() or b"{}")
+        result[i] = (a.get("bytes", 0), a.get("ms", seconds * 1000) / 1000)
+    except Exception:  # noqa: BLE001
+        result[i] = (0, seconds)
+
+
+def phase(p, name, fn, ip, seconds):
+    p.phase = name
+    res = [None] * STREAMS
+    th = [threading.Thread(target=fn, args=(ip, seconds, res, i)) for i in range(STREAMS)]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    p.phase = name + "-after"
+    total = sum(r[0] for r in res if r)
+    secs = max((r[1] for r in res if r), default=seconds)
+    return total * 8 / max(secs, 0.1) / 1e6
+
+
+def grade(bloat):
+    for limit, g in ((5, "A+"), (30, "A"), (60, "B"), (200, "C"), (400, "D")):
+        if bloat < limit:
+            return g
+    return "F"
+
+
+def mark(text):
+    print(text, flush=True)
+    try:
+        up_ = open("/proc/uptime").read().split()[0]
+        with open("/dev/virtio-ports/lamina.markers", "w") as m:
+            m.write(f"LAMINA {up_} {text}\n")
+    except OSError:
+        pass
+
+
+def main():
+    if sys.argv[1:] == ["--due"]:                          # is this network still unchecked?
+        key = network_key()
+        return 0 if key != "unknown" and not os.path.exists(f"{STATE}/linecheck-{key}.json") else 1
+    ip = sys.argv[1]
+    c = conf()
+    max_kbps = int(c.get("LAMINA_BITRATE", "10000") or 10000)
+    floor = int(c.get("LAMINA_ABR_FLOOR", "3000") or 3000)
+    try:                                                    # is a Lamina Host there at all?
+        urllib.request.urlopen(f"http://{ip}:{PORT_HTTP}/v1/line/down?seconds=1", timeout=3).read(1)
+    except Exception as e:  # noqa: BLE001
+        mark(f"linecheck: no Lamina Host line check on the PC ({type(e).__name__}); skipped")
+        return 1
+    t0 = time.monotonic()
+    p = Pinger(ip)
+    time.sleep(2.0)
+    d = phase(p, "down", down, ip, 5)
+    time.sleep(0.8)
+    u = phase(p, "up", up, ip, 4)
+    time.sleep(0.5)
+    p.stop = True
+    med = lambda v: statistics.median(v) if v else None
+    idle = med(p.rtts.get("idle", []))
+    ld, lu = med(p.rtts.get("down", [])), med(p.rtts.get("up", []))
+    bloat_d = max(0.0, ld - idle) if idle is not None and ld is not None else None
+    bloat_u = max(0.0, lu - idle) if idle is not None and lu is not None else None
+    worst = max(x for x in (bloat_d, bloat_u, 0.0) if x is not None)
+    g = grade(worst)
+    bad = g in ("C", "D", "F")
+    ceiling = int(min(max_kbps, d * 1000 * (0.7 if bad else 0.8)))
+    start = int(ceiling * (0.85 if bad else 1.0))
+    key = network_key()
+    res = {"network": key, "down_mbps": round(d, 1), "up_mbps": round(u, 1),
+           "idle_rtt_ms": round(idle, 1) if idle is not None else None,
+           "busy_rtt_down_ms": round(ld, 1) if ld is not None else None, "busy_rtt_up_ms": round(lu, 1) if lu is not None else None,
+           "bloat_down_ms": round(bloat_d, 1) if bloat_d is not None else None, "bloat_up_ms": round(bloat_u, 1) if bloat_u is not None else None,
+           "grade": g, "pings_lost": p.lost("down") + p.lost("up"), "start_kbps": start, "ceiling_kbps": ceiling,
+           "max_kbps": max_kbps, "seconds": round(time.monotonic() - t0, 1), "time": int(time.time())}
+    os.makedirs(STATE, exist_ok=True)
+    with open(f"{STATE}/linecheck-{key}.json.tmp", "w") as f:
+        json.dump(res, f)
+    os.replace(f"{STATE}/linecheck-{key}.json.tmp", f"{STATE}/linecheck-{key}.json")
+    if ceiling > floor:                                     # lamina-stream ignores a ceiling at or under its floor
+        with open(f"{STATE}/abr-{key}.tmp", "w") as f:
+            f.write(f"{max(start, floor)} {ceiling if ceiling < max_kbps else 0}\n")
+        os.replace(f"{STATE}/abr-{key}.tmp", f"{STATE}/abr-{key}")
+        for fn in (f"{STATE}/abr-{key}", f"{STATE}/linecheck-{key}.json"):
+            os.chmod(fn, 0o644)
+        try:
+            import pwd
+            pw = pwd.getpwnam("lamina")
+            os.chown(f"{STATE}/abr-{key}", pw.pw_uid, pw.pw_gid)   # lamina-stream keeps it up to date from here
+        except (KeyError, OSError):
+            pass
+    mark(f"linecheck: down {d:.1f} Mbps, up {u:.1f} Mbps, round trip {res['idle_rtt_ms']} ms idle, "
+         f"+{res['bloat_down_ms']} ms busy down, +{res['bloat_up_ms']} ms busy up, grade {g}; "
+         f"start {start} kbps, ceiling {ceiling} kbps ({res['seconds']} s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
