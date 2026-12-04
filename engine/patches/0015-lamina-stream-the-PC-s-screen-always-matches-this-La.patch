@@ -1,26 +1,28 @@
-From d452f15f95ab3a84870991602c367ef3ee9dc456 Mon Sep 17 00:00:00 2001
+From 2a14fe21db0ed2cc4b9ffff5b9009e782c980d38 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Fri, 4 Dec 2026 15:48:35 +0000
 Subject: [PATCH] lamina-stream: the PC's screen always matches this Lamina's:
  the stream asks for exactly the screen's own mode (width, height, refresh;
  never a fixed size), tells the PC that mode first (POST /v1/mode on Lamina
  Link: Lamina Host makes it on its virtual display), restarts at a new mode
- when the screen's mode changes (hot-plug), and reports asked vs received size
- (stats res_got/res_match; the lag meter's size line flags a PC that cannot
- follow)
+ when the screen's mode changes (hot-plug), reports asked vs received size,
+ and asks Lamina Host what it really captures (GET /v1/capture, 3 s into a
+ stream and every 30 s: Sunshine scales when its screen differs, e.g. a locked
+ Windows refuses mode changes), so stats (pc_capture, pc_scaled) and the lag
+ meter flag scaling honestly
 
 ---
- src/lamina/lamina.h        |   8 +-
+ src/lamina/lamina.h        |   9 +-
  src/lamina/lm_display.c    |  77 +++
- src/lamina/lm_kiosk.c      |  73 ++-
+ src/lamina/lm_kiosk.c      | 109 ++++-
  src/lamina/lm_kiosk.c.orig | 981 -------------------------------------
- src/lamina/lm_stats.c      |  26 +-
+ src/lamina/lm_stats.c      |  38 +-
  src/lamina/lm_video.c      |   1 +
- 6 files changed, 178 insertions(+), 988 deletions(-)
+ 6 files changed, 227 insertions(+), 988 deletions(-)
  delete mode 100644 src/lamina/lm_kiosk.c.orig
 
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
-index b24c423..470bf3f 100644
+index b24c423..bf9e676 100644
 --- a/src/lamina/lamina.h
 +++ b/src/lamina/lamina.h
 @@ -23,6 +23,7 @@
@@ -40,7 +42,7 @@ index b24c423..470bf3f 100644
  #define LM_OVERLAY_CHARS 32
  extern volatile int lm_overlay_on;              /* the lag meter is visible */
  void stats_start(void);                         /* ticker thread: 500 ms windows, a log line every 5 s */
-@@ -142,6 +143,11 @@ extern volatile unsigned lm_label_seq;           /* +1 for every new label */
+@@ -142,6 +143,12 @@ extern volatile unsigned lm_label_seq;           /* +1 for every new label */
  extern volatile int lm_switch_pc;                /* Ctrl+Alt+Shift+N: go to the next PC */
  void lm_identity_mark(const char *keydir);       /* marks this Lamina's identity (lm_pair.c) */
  void lm_identity_ensure(const char *keydir);     /* makes it if missing or unreadable, then marks it */
@@ -48,6 +50,7 @@ index b24c423..470bf3f 100644
 +void disp_watch_mode(void (*changed)(const char *newmode));   /* calls back once when it does */
 +int  disp_refresh_hz(void);
 +void stats_set_received(int w, int h);           /* the size the PC actually sends (decoded frames) */
++void stats_set_pc_capture(int w, int h, int hz); /* the size the PC captures (Lamina Host says; 0 = unknown) */
 +extern volatile int lm_mode_changed;             /* the screen's mode changed: end the stream, restart */
  typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late, gaps; } lm_pace_snap;
  const char *pacer_mode_name(int mode);
@@ -156,10 +159,10 @@ index c65f9ac..b4aa97e 100644
  int disp_height(void) { return mode.vdisplay; }
  int disp_refresh_hz(void) { return mode_hz(&mode); }
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index c81178c..d6bbc57 100644
+index c81178c..b633833 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -80,6 +80,58 @@ static void pc_paired_add(const char *key) {
+@@ -80,6 +80,89 @@ static void pc_paired_add(const char *key) {
    fclose(f);
  }
  
@@ -215,10 +218,41 @@ index c81178c..d6bbc57 100644
 +    lm_mark("screen: the PC answered %ld to %dx%d@%d: %.120s", code, w, h, fps, r.b);
 +}
 +
++/* What the PC really captures (Lamina Host: GET /v1/capture, from Sunshine's own log). Sunshine
++ * sends the size asked for and scales when its screen differs (a locked Windows refuses mode
++ * changes; a PC without Lamina Host keeps its monitor), so only this shows scaling. */
++static void ask_pc_capture(const char *at, int w, int h, int fps) {
++  char url[160];
++  snprintf(url, sizeof(url), "http://%s:47903/v1/capture", at);
++  struct { char b[256]; size_t len; } r = { "", 0 };
++  CURL *c = curl_easy_init();
++  if (!c) return;
++  curl_easy_setopt(c, CURLOPT_URL, url);
++  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, mode_reply);
++  curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
++  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 2L);
++  curl_easy_setopt(c, CURLOPT_TIMEOUT, 4L);
++  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
++  CURLcode e = curl_easy_perform(c);
++  long code = 0;
++  curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
++  curl_easy_cleanup(c);
++  if (e != CURLE_OK || code != 200) return;      /* no Lamina Host there: nothing to say */
++  const char *pw = strstr(r.b, "\"w\":"), *ph = strstr(r.b, "\"h\":"), *pz = strstr(r.b, "\"hz\":");
++  if (!pw || !ph) return;
++  int cw = atoi(pw + 4), ch = atoi(ph + 4), cz = pz ? atoi(pz + 5) : 0;
++  stats_set_pc_capture(cw, ch, cz);
++  if (cw == w && ch == h && (!cz || cz == fps))
++    lm_mark("screen: the PC captures %dx%d@%d, exactly this screen (no scaling)", cw, ch, cz);
++  else
++    lm_mark("screen: the PC captures %dx%d@%d and scales it to this screen's %dx%d@%d (it could not set its "
++            "screen: e.g. it is locked; it switches once it can)", cw, ch, cz, w, h, fps);
++}
++
  /* a wait that ends early for Ctrl+Alt+Shift+N (the next PC) */
  static void nap_ms(int ms) {
    for (int i = 0; i < ms / 100 && !lm_switch_pc; i++) usleep(100000);
-@@ -960,6 +1012,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -960,6 +1043,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
    for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
    abr_load(abr_max ? abr_max : cfg->stream.bitrate);   /* this network's learned rate */
    cfg->stream.bitrate = abr_cur;      /* where the line last coped (adaptive), at most LAMINA_BITRATE */
@@ -226,7 +260,15 @@ index c81178c..d6bbc57 100644
    http_set_timeout(30);
    int r = gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask);
    if (r < 0) {
-@@ -1001,6 +1054,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -990,6 +1074,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+           audio_on ? "on" : "off");
+   uint64_t t0 = lm_now_us(), t_conn = t0;
+   bool failed = false;
++  int capture_asks = 0;                            /* at 3 s, then every 30 s (it may switch later) */
+   while (!terminated) {
+     usleep(100000);
+     uint64_t now = lm_now_us();
+@@ -1001,6 +1086,14 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
        lm_mark("stream: ending for the next PC");
        break;
      }
@@ -234,10 +276,14 @@ index c81178c..d6bbc57 100644
 +      lm_mark("stream: ending for the screen's new mode");
 +      break;
 +    }
++    if (lm_video_live && now - t0 > 3000000ull + 30000000ull * (uint64_t)capture_asks) {
++      capture_asks++;
++      ask_pc_capture(at, cfg->stream.width, cfg->stream.height, cfg->stream.fps);
++    }
      if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
        lm_mark("stream: timeout (no video)");
        break;
-@@ -1074,6 +1131,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1074,6 +1167,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
      return 3;
    }
    lm_mark("display: %s", disp_describe());
@@ -245,7 +291,7 @@ index c81178c..d6bbc57 100644
    text_init();
    update_note_init();
    stats_start();
-@@ -1086,12 +1144,18 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1086,12 +1180,18 @@ int lamina_kiosk_main(int argc, char *argv[]) {
  
    /* the stream settings, parsed exactly like v0's moonlight command line */
    char w[16], h[16], fps[16], br[16];
@@ -268,7 +314,7 @@ index c81178c..d6bbc57 100644
    snprintf(br, sizeof(br), "%d", lm_env_int("LAMINA_BITRATE", 10000));
    const char *codec_cfg = lm_env("LAMINA_CODEC", "H.264");
    const char *codec = "h264";
-@@ -1152,6 +1216,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1152,6 +1252,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
        audio_tries++;
        audio_on = audio_probe();
      }
@@ -1264,25 +1310,33 @@ index d0e7858..0000000
 -  return 0;
 -}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
-index 4a6e94e..6e2c008 100644
+index 4a6e94e..13bed84 100644
 --- a/src/lamina/lm_stats.c
 +++ b/src/lamina/lm_stats.c
-@@ -58,6 +58,7 @@ static uint64_t version;
+@@ -58,6 +58,8 @@ static uint64_t version;
  static int active;                 /* 0 idle, 1 stream, 2 selftest */
  static int stream_fps = 60;
  static int info_w, info_h, info_kbps;
 +static int got_w, got_h;   /* what the PC actually sends */
++static int cap_w, cap_h, cap_hz;   /* what the PC captures (Lamina Host); 0 = not known */
  static volatile int abr_kbps, abr_adaptive;
  static volatile double abr_base_ms;
  static int rtt_allowed;
-@@ -314,9 +315,22 @@ void stats_set_abr(int kbps, double rtt_base_ms, int adaptive) {
+@@ -314,9 +316,29 @@ void stats_set_abr(int kbps, double rtt_base_ms, int adaptive) {
  
  void stats_set_info(int w, int h, int fps, int kbps) {
    info_w = w; info_h = h; info_kbps = kbps;
 +  got_w = got_h = 0;
++  cap_w = cap_h = cap_hz = 0;
    stats_set_fps(fps);
  }
  
++/* the size the PC captures (its own screen), as Lamina Host says: Sunshine always sends the size
++ * asked for, scaling when its screen differs, so only this shows scaling */
++void stats_set_pc_capture(int w, int h, int hz) {
++  cap_w = w; cap_h = h; cap_hz = hz;
++}
++
 +/* the size the PC actually sends; a different size than asked is said once per stream (a PC that
 + * cannot set its screen to this Lamina's: a stock Sunshine on a monitor; Lamina Host can) */
 +void stats_set_received(int w, int h) {
@@ -1298,12 +1352,14 @@ index 4a6e94e..6e2c008 100644
  void stats_stream_begin(const char *what) {
    uint32_t r = 0;
    if (getrandom(&r, sizeof(r), 0) != sizeof(r)) r = (uint32_t)lm_now_us();
-@@ -409,6 +423,12 @@ static void build_lines(const struct avg *s, int act, double rtt, bool have_rtt,
+@@ -409,6 +431,14 @@ static void build_lines(const struct avg *s, int act, double rtt, bool have_rtt,
    snprintf(l[n++], LM_OVERLAY_CHARS, "mode    %s  buf %.1f ms", pacer_mode_name(ps->mode), ps->buffer_ms);
    snprintf(l[n++], LM_OVERLAY_CHARS, "rate    %.1f Mbps %s", (abr_kbps ? abr_kbps : info_kbps) / 1000.0,
             abr_adaptive ? "adaptive" : "fixed");
 +  if (act == 1 && got_w && (got_w != info_w || got_h != info_h))
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "size %dx%d got %dx%d !", info_w, info_h, got_w, got_h);
++  else if (act == 1 && cap_w && (cap_w != info_w || cap_h != info_h || (cap_hz && cap_hz != stream_fps)))
++    snprintf(l[n++], LM_OVERLAY_CHARS, "size PC %dx%d@%d scaled !", cap_w, cap_h, cap_hz);
 +  else if (info_w)
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "size    %dx%d@%d%s", info_w, info_h, stream_fps, act == 1 && got_w ? " same" : "");
 +  else
@@ -1311,23 +1367,25 @@ index 4a6e94e..6e2c008 100644
    if (act && s->any) {
      snprintf(l[n++], LM_OVERLAY_CHARS, "fps     %5.1f  drop %u", s->fps, s->dropped);
      if (have_rtt) snprintf(l[n++], LM_OVERLAY_CHARS, "rtt     %5.1f ms  base %.0f", rtt, abr_base_ms);
-@@ -498,7 +518,8 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+@@ -498,7 +528,8 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
             "\"abr_steps\":%u,\"abr_reason\":\"%s\",\"abr_from_kbps\":%d,\"abr_to_kbps\":%d,"
             "\"rx_kbps\":%.0f,\"udp_drops\":%u,"
             "\"cpu_pct\":%s,\"rss_mb\":%s,\"audio_ms\":%s,\"audio_underruns\":%u,\"audio_overflows\":%u,"
 -           "\"first_frame_uptime_s\":%.2f,\"audio_mode\":\"%s\",\"audio_fallbacks\":%u}",
 +           "\"first_frame_uptime_s\":%.2f,\"audio_mode\":\"%s\",\"audio_fallbacks\":%u,"
-+           "\"res_got\":\"%dx%d\",\"res_match\":%s}",
++           "\"res_got\":\"%dx%d\",\"res_match\":%s,\"pc_capture\":\"%dx%d@%d\",\"pc_scaled\":%s}",
             kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
             info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
             rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on,
-@@ -506,7 +527,8 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+@@ -506,7 +537,10 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
             s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, abr_steps, abr_step_reason,
             abr_step_from, abr_step_to, s->rx_kbps, s->udp_drops,
             cpu_s, rss_s, audio_s, s->audio_underruns, s->audio_overflows, first_frame_uptime,
 -           audio_mode(), audio_fallbacks());
 +           audio_mode(), audio_fallbacks(), got_w, got_h,
-+           !got_w ? "null" : (got_w == info_w && got_h == info_h) ? "true" : "false");
++           !got_w ? "null" : (got_w == info_w && got_h == info_h) ? "true" : "false",
++           cap_w, cap_h, cap_hz,
++           !cap_w ? "null" : (cap_w == info_w && cap_h == info_h && (!cap_hz || cap_hz == stream_fps)) ? "false" : "true");
    pthread_mutex_lock(&rep_mu);
    snprintf(rep_body, sizeof(rep_body), "%s", body);
    rep_pending = 1;

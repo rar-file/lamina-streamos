@@ -53,3 +53,15 @@ func TestVddSettingsHave(t *testing.T) {
 		}
 	}
 }
+
+func TestLastCapture(t *testing.T) {
+	log := "[x]: Info: Desktop resolution [1280x800]\n[x]: Info: Display refresh rate [60Hz]\n" +
+		"[x]: Info: Desktop resolution [2560x1600]\n[x]: Info: Desktop format [B8G8R8A8]\n[x]: Info: Display refresh rate [75Hz]\n"
+	w, h, hz, ok := lastCapture(log)
+	if !ok || w != 2560 || h != 1600 || hz != 75 {
+		t.Fatalf("got %dx%d@%d %v", w, h, hz, ok)
+	}
+	if _, _, _, ok := lastCapture("nothing here"); ok {
+		t.Fatal("found a capture in nothing")
+	}
+}

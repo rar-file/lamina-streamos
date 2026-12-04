@@ -127,3 +127,62 @@ func vddSettingsHave(xml string, m modeRequest) bool {
 	}
 	return false
 }
+
+// GET /v1/capture (tcp 47903, Lamina Link, Laminas only): what this PC's Sunshine captures now,
+// from its own log ("Desktop resolution [WxH]", then "Display refresh rate [N Hz]"). Sunshine
+// always sends the size a Lamina asks for and scales when its screen differs (a locked Windows
+// refuses mode changes; a PC without a virtual display keeps its monitor's size), so only this
+// tells the Lamina's meter whether the picture is scaled.
+type captureHandler struct {
+	caller func(ctx context.Context, remote string) (string, bool)
+	log    string // Sunshine's sunshine.log
+}
+
+var (
+	capRes  = regexp.MustCompile(`Desktop resolution \[(\d+)x(\d+)\]`)
+	capRate = regexp.MustCompile(`Display refresh rate \[(\d+)Hz\]`)
+)
+
+// the last capture size in Sunshine's log text, and the refresh rate logged after it
+func lastCapture(text string) (w, h, hz int, ok bool) {
+	all := capRes.FindAllStringSubmatchIndex(text, -1)
+	if len(all) == 0 {
+		return 0, 0, 0, false
+	}
+	m := all[len(all)-1]
+	fmt.Sscan(text[m[2]:m[3]], &w)
+	fmt.Sscan(text[m[4]:m[5]], &h)
+	if r := capRate.FindStringSubmatch(text[m[1]:]); r != nil {
+		fmt.Sscan(r[1], &hz)
+	}
+	return w, h, hz, true
+}
+
+func (h *captureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.caller(r.Context(), r.RemoteAddr); !ok {
+		http.Error(w, "Laminas only", http.StatusForbidden)
+		return
+	}
+	if h.log == "" {
+		http.Error(w, "no -sunshine-log", http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(h.log)
+	if err != nil {
+		http.Error(w, "no log", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	const tail = 512 << 10
+	if st, err := f.Stat(); err == nil && st.Size() > tail {
+		f.Seek(st.Size()-tail, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, tail))
+	cw, ch, hz, ok := lastCapture(string(b))
+	if !ok {
+		http.Error(w, "not capturing yet", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"w": cw, "h": ch, "hz": hz})
+}
