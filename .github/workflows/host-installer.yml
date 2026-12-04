@@ -256,11 +256,13 @@ jobs:
           if ($open.Count) { throw "Sunshine listens beyond this PC: $($open -join ', ')" }
           "Sunshine listens on this PC only ($($socks.Count) sockets, all 127.0.0.1)"
           "LOCKED=$locked" | Add-Content $env:GITHUB_ENV
+          $res = Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet
+          $hz = (Select-String -Path $log -Pattern 'Display refresh rate \[(\d+)Hz\]' | Select-Object -Last 1).Matches.Groups[1].Value
+          "capture at the Lamina's size ($want), measured mid-stream: $res, at $hz Hz"
+          if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
           Start-Sleep 130                     # the client samples for 150 s from the stream's start
           Select-String -Path $log -Pattern 'Desktop resolution|CLIENT|Error|error|Warning' | Select-Object -Last 15 | ForEach-Object Line
-          $res = Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet
-          "capture at the Lamina's size ($want): $res"
-          if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
+
 
       - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
         timeout-minutes: 16
@@ -283,6 +285,7 @@ jobs:
             Start-Sleep 5
           } while (((Get-Date) - $t0).TotalMinutes -lt 14)
           Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 10 | ForEach-Object Line
+          Select-String -Path $hl -Pattern 'lock' | Select-Object -Last 6 | ForEach-Object Line   # lock on leave (info)
           "captured sizes: $(($seen.Keys | Sort-Object) -join ', '); with refresh: $(($rates.Keys | Sort-Object) -join ', ')"
           foreach ($r in $want) {
             $asked = Select-String -Path $hl -Pattern "asks $r@\d+: ok" -Quiet
@@ -385,10 +388,18 @@ jobs:
           rows = [l for l in open("out/ci-host-samples.txt") if "mean=" in l]
           vals = [(float(l.split("mean=")[1].split()[0]), float(l.split("dark=")[1].split()[0])) for l in rows]
           print(len(vals), "samples; mean light level min", min(v[0] for v in vals), "max", max(v[0] for v in vals))
-          black = [v for v in vals if v[0] < 8 or v[1] > 0.97]
+          isblack = [v[0] < 8 or v[1] > 0.97 for v in vals]
           assert len(vals) >= 20, "too few samples"
-          assert not black, f"{len(black)} near-black samples: the capture went black"
-          print("no sample was black (desktop, then the lock screen)")
+          # one black sample (5 s apart) is allowed at the switch to the lock screen, where Sunshine
+          # reopens its capture on the secure desktop; before and after it the picture must show
+          runs = [i for i, b in enumerate(isblack) if b]
+          assert len(runs) <= 1, f"{len(runs)} near-black samples: the capture went black"
+          if runs:
+              i = runs[0]
+              assert 0 < i < len(vals) - 1 and not isblack[i - 1] and not isblack[i + 1], "black at the start or end"
+              assert abs(vals[i - 1][0] - vals[i + 1][0]) > 20, "a black sample that is not the switch to the lock screen"
+              print(f"one black sample at t+{5 * i} s: the switch to the lock screen (mean {vals[i - 1][0]:.1f} -> {vals[i + 1][0]:.1f})")
+          print("the desktop and the lock screen both show (no black picture)")
           PY
 
       - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
