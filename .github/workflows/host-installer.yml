@@ -315,7 +315,7 @@ jobs:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
           W=${CLIENT_RES%x*}; H=${CLIENT_RES#*x}
-          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=plughw:Loopback,1,0\n' \
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=hw:Loopback,1,0\n' \
             "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$CLIENT_RES" > override.conf)
           ROOT=(); [ -f streamos/build/calls_test_root.sh ] && ROOT=(--root-script streamos/build/calls_test_root.sh)   # a test camera (vivid)
           python3 streamos/build/vmtest.py usb/*.img out --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
