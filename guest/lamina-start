@@ -30,10 +30,11 @@ fi
 LAMINA_VIRT=${virt:-none}          # "oracle" = VirtualBox, "none" = a real laptop (for the stats report)
 export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
 
-# Sound is plain ALSA (no sound server in the way): make sure the usual controls are up.
-for c in Master PCM Front Speaker Headphone; do
+# Sound is plain ALSA (no sound server in the way): make sure the usual controls are up. In the
+# background: five amixer runs would otherwise hold up the first screen (sound starts much later).
+(for c in Master PCM Front Speaker Headphone; do
     amixer -q sset "$c" 90% unmute >/dev/null 2>&1 || true
-done
+done) &
 
 fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
 if [ "${LAMINA_DISPLAY:-direct}" = direct ] && [ "$fails" -lt 3 ]; then

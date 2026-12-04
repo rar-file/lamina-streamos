@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: a status screen is drawn at once, not up to
+ 250 ms later
+
+The UI thread waited for its condition variable without first looking whether
+the status had already changed; a status set before it started waiting (the
+first "Connecting..." right after the thread starts, or any change while it was
+drawing) was only drawn when the 250 ms timeout ran out. CI: the first screen
+came 0.26 s after the status was set.
+---
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 13c0b80..c028548 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -96,7 +96,10 @@ static void *ui_main(void *arg) {
+   for (;;) {
+     char text[256];
+     pthread_mutex_lock(&ui_mu);
+-    if (!ui_kicked) {
++    /* wait unless a status line was set that is not on screen yet (set before we got here: its
++     * signal is gone, so waiting would only end at the timeout); the stream owns the screen
++     * while it is live, so then there is nothing to draw and we wait as before */
++    if (!ui_kicked && (ui_seq == drawn_seq || ui_seq == 0 || lm_video_live)) {
+       struct timespec ts;
+       clock_gettime(CLOCK_REALTIME, &ts);
+       ts.tv_nsec += 250000000L;
+@@ -120,7 +123,7 @@ static void *ui_main(void *arg) {
+         wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver)) continue;
+     uint64_t t_draw = lm_now_us();
+     lm_canvas *c = disp_acquire();
+-    if (!c) continue;                                         /* try again next round */
++    if (!c) { usleep(4000); continue; }                       /* all buffers busy: try again shortly */
+     lm_wifi_view wview;
+     if (wv) {
+       wifi_view(&wview);
