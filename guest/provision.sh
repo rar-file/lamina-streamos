@@ -318,6 +318,8 @@ for d in / /etc /etc/systemd/system /usr /var/lib /opt; do
     [ "$(stat -c '%u:%g %a' "$d")" = "0:0 755" ] || { echo "FATAL: $d is $(stat -c '%u:%g %a' "$d")"; exit 1; }
 done
 
+bash "$G/perf-base.sh"      # lighter base, quicker boot (leftovers, docs, dead firmware, boot order)
+
 echo "== tidy"
 umount /opt/lamina
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
