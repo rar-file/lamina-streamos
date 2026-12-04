@@ -60,6 +60,25 @@ Link.
   - watches for an outside monitor, leases it, and starts and stops the second process;
   - `LAMINA_SECOND_PORT` (default 48089) is where the second process connects.
 - `lamina-hostlink -also-offset 100`: the second Sunshine's ports on Lamina Link.
+- The second stream's bitrate: its own adaptive state per network (`abr-<network>-second`). The
+  first time on a network it starts at half of the main stream's ceiling (from the main stream's
+  state, or the line check's), never below the floor (3 Mbps). Engine patch 0011.
+- Pairing and the Wi-Fi screen stay with the main stream; the second process only connects.
+
+## Tested so far
+
+- Compiles in the image build, and the main stream with `LAMINA_SECOND_SCREEN=on` runs unchanged
+  when no second connector exists (CI feature tests).
+- **Not yet tested end to end.** Our CI VM has one screen: QEMU's virtio-gpu enables its second
+  head only when a display client asks for it, and the CI runs without one. The first end-to-end
+  test is on hardware:
+  1. a Lamina (or any StreamOS machine) with a monitor on HDMI/USB-C;
+  2. the PC with a real second monitor, and a second Sunshine with `port = 48089`, `output_name` =
+     that monitor, and the first instance's state and credentials files;
+  3. `LAMINA_SECOND_SCREEN=on` in `/etc/lamina/stream.conf`.
+  
+  Expected: within ~2 s of plugging in, the marker "second screen: monitor ... connected: second
+  stream started", and the monitor shows the PC's display 2. Unplugging it stops the second stream.
 
 ## Not built (needs the PC side)
 

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: the second screen's stream keeps its own rates
+ per network, starting at half of what the main stream found
+
+---
+ src/lamina/lm_kiosk.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 635fc54..d2c7042 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -435,7 +435,10 @@ static void network_key(char *out, size_t n) {
+   fclose(f);
+ }
+ 
+-static void abr_path(char *p, size_t n) { snprintf(p, n, "/var/lib/lamina/state/abr-%s", abr_net); }
++static bool abr_second;                     /* the second screen's stream: its own rates, half the main's */
++static void abr_path(char *p, size_t n) {
++  snprintf(p, n, "/var/lib/lamina/state/abr-%s%s", abr_net, abr_second ? "-second" : "");
++}
+ 
+ /* per network: start rate + ceiling (called at every stream start: the network may have changed) */
+ static void abr_load(int max_kbps) {
+@@ -456,6 +459,16 @@ static void abr_load(int max_kbps) {
+   FILE *f = fopen(path, "r");
+   int learned = 0, ceil = 0;
+   if (f) { if (fscanf(f, "%d %d", &learned, &ceil) < 1) learned = 0; fclose(f); }
++  else if (abr_second) {                      /* the second screen, first time on this network: half */
++    abr_second = false;                       /* of what the main stream (or the line check) found */
++    abr_path(path, sizeof(path));
++    abr_second = true;
++    int ml = 0, mc = 0;
++    if ((f = fopen(path, "r"))) { if (fscanf(f, "%d %d", &ml, &mc) < 1) ml = 0; fclose(f); }
++    int base = mc > 0 ? mc : (ml > 0 ? ml : abr_max);
++    learned = ceil = base / 2;
++    if (learned < abr_floor) learned = ceil = abr_floor;
++  }
+   if (abr_on && learned >= abr_floor && learned < abr_max) abr_cur = learned;
+   if (abr_on && ceil > abr_floor && ceil <= abr_max) abr_ceiling = ceil;
+   lm_mark("bitrate: network %s, starting at %d kbps (ceiling %d, max %d, %s)", abr_net, abr_cur,
+@@ -978,6 +991,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   const char *rt = lm_env("XDG_RUNTIME_DIR", "/tmp");
+   char rundir[400];
+   bool second = !strcmp(lm_env("LAMINA_ROLE", "main"), "second");   /* the second screen's stream */
++  abr_second = second;
+   pc_port = lm_env_int("LAMINA_PORT", 47989);
+   snprintf(rundir, sizeof(rundir), "%s/lamina%s", rt, second ? "-second" : "");
+   mkdir(rundir, 0700);
