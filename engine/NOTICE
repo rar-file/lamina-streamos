@@ -42,5 +42,11 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         stream cleanly and covers the screen; lid opened goes straight back into the PC's
         session (/resume + stream setup, retried quickly, no probe or app list); a Lamina
         switched off by its owner on Lamina Link reaches no PC at all.
+  0007  Where the laptop is (lm_caps.c): on a metered network (4G, a phone) the bitrate stays
+        under LAMINA_METERED_BITRATE; the battery saver caps bitrate and frame rate (the new
+        frame rate at a still moment); the line check (lamina-linecheck) goes before the first
+        stream on a new network and its result is shown in one line; the approved screens of
+        4 Dec 2026: switched off (with the code to switch it back on), the thin 2-second
+        labels (battery, 4G, Wi-Fi again, and the pacing mode).
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.

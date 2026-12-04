@@ -186,12 +186,12 @@ systemctl enable tailscaled.service lamina-link.service
 echo "== the lid: closed = the PC locks and this laptop sleeps, opened = straight back to the PC"
 # lamina-power owns the lid and the suspend: logind would announce the sleep, and NetworkManager
 # would take every network down and up again around it (seconds lost on every lid open)
-install -m 0755 "$G/lamina-power" /usr/lib/lamina/
+install -m 0755 "$G/lamina-power" "$G/lamina-linecheck" /usr/lib/lamina/
 install -m 0644 "$G/lamina-power.service" /etc/systemd/system/
 systemctl enable lamina-power.service
 printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
     > /etc/systemd/logind.conf.d/91-lamina-lid.conf
-python3 -m py_compile /usr/lib/lamina/lamina-power && rm -rf /usr/lib/lamina/__pycache__
+python3 -m py_compile /usr/lib/lamina/lamina-power /usr/lib/lamina/lamina-linecheck && rm -rf /usr/lib/lamina/__pycache__
 
 echo "== remove what a kiosk must not have"
 apt-get purge -y cloud-init openssh-server unattended-upgrades 2>/dev/null || apt-get purge -y cloud-init || true
