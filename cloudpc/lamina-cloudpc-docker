@@ -13,7 +13,9 @@
 #                                               Lamina Link node, Sunshine identity and pairings
 #   lamina-cloudpc-docker delete N              container, both volumes and its settings
 #   lamina-cloudpc-docker list                  the cloud PCs, state, CPU/RAM now
-#   lamina-cloudpc-docker pin N PIN             accept a Lamina's pairing PIN (Sunshine web API, inside)
+#   lamina-cloudpc-docker pin N PIN [--wait S]  accept a Lamina's pairing PIN (Sunshine's web API,
+#                                               inside): the newest pending request, waiting up to
+#                                               S s (default 60) for one to arrive
 #   lamina-cloudpc-docker sample N              every 5 s: its CPU/RAM and the GPU's load, NVENC
 #                                               sessions, fps and latency (to $BASE/sample-N.log)
 #   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb|lamina-stats
@@ -90,6 +92,8 @@ EOF
     ;;
 update)
     n=${2:?N}
+    # $BASE/hold-N: someone may be pairing or streaming; restart only by hand (rm the file)
+    [ ! -e "$BASE/hold-$n" ] || { echo "cloud PC $n is on hold ($BASE/hold-$n): not restarted"; exit 0; }
     docker rm -f "$(cname "$n")" > /dev/null 2>&1 || true
     run_pc "$n"
     ;;
@@ -113,14 +117,43 @@ list)
     docker stats --no-stream --format '{{.Name}}\tCPU {{.CPUPerc}}\tRAM {{.MemUsage}}' $(docker ps -q --filter name=lamina-cloudpc-) 2>/dev/null || true
     ;;
 pin)
-    n=${2:?N}; pin=${3:?PIN}; c=$(cname "$n")
-    # the login goes in on stdin (never on a command line)
+    n=${2:?N}; pin=${3:?PIN}; c=$(cname "$n"); wait=60
+    [ "${4:-}" = --wait ] && wait=${5:?seconds}
     # shellcheck source=/dev/null
     . "$BASE/pcs/$n/config"
-    printf 'user = "%s:%s"\n' "$SUN_USER" "$SUN_PASS" | docker exec -i "$c" curl -sk -K - \
-        -X POST -H 'Content-Type: application/json' -d "{\"pin\":\"$pin\",\"name\":\"Lamina\"}" \
-        https://127.0.0.1:47990/api/pin
-    echo
+    # Sunshine 2026.x: GET /api/pin lists the pending pairing requests; POST answers one by its id.
+    # The login goes in on stdin (never on a command line).
+    PY=$(cat <<'EOF'
+import base64, json, ssl, sys, time, urllib.error, urllib.request
+user, pw = sys.stdin.readline().strip(), sys.stdin.readline().strip()
+pin, wait = sys.argv[1], float(sys.argv[2])
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+auth = "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()
+def call(method, body=None):
+    req = urllib.request.Request("https://127.0.0.1:47990/api/pin", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": auth, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
+        return json.loads(r.read() or b"{}")
+t0 = time.time()
+while True:
+    pend = call("GET").get("pairings") or []
+    if pend:
+        p = pend[-1]
+        try:
+            res = call("POST", {"pairing_id": p["id"], "pin": pin, "name": "Lamina"})
+        except urllib.error.HTTPError as e:
+            res = json.loads(e.read() or b"{}")
+        ok = res.get("status") in (True, "true")
+        print("paired" if ok else "not paired: " + str(res.get("error") or res))
+        sys.exit(0 if ok else 1)
+    if time.time() - t0 >= wait:
+        print("no pairing request pending")
+        sys.exit(3)
+    time.sleep(1)
+EOF
+)
+    printf '%s\n%s\n' "$SUN_USER" "$SUN_PASS" | docker exec -i "$c" python3 -c "$PY" "$pin" "$wait"
     ;;
 sample)
     n=${2:?N}; c=$(cname "$n")
@@ -140,5 +173,5 @@ logs)
     esac
     ;;
 *)
-    sed -n '2,26p' "$0"; exit 2 ;;
+    sed -n '2,28p' "$0"; exit 2 ;;
 esac
