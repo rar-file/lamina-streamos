@@ -5,4 +5,8 @@
 if [ -x /opt/lamina-portal/bin/lamina-portal-wpe ]; then
     exec /opt/lamina-portal/bin/lamina-portal-wpe
 fi
+# cage's Wayland socket goes in the unit's own runtime folder: the session's /run/user/<uid> is
+# mounted by logind only after this unit's sandbox (its own mount namespace) exists, so cage could
+# not use it ("Unable to open Wayland socket", CI runs 5-7)
+export XDG_RUNTIME_DIR=/run/lamina-portal
 exec /usr/bin/cage -d -- /usr/lib/lamina/lamina-portal-browser

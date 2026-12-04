@@ -1,0 +1,62 @@
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -547,6 +547,10 @@
+       net::peer_t peer;  ///< Connected ENet peer for the control channel.
+       std::uint32_t seq;  ///< Sequence number for the next encrypted control message.
+ 
++      // Lamina: control packets that failed their AES-GCM tag check, in the current 10 s window
++      int lamina_bad_tags = 0;  ///< How many in the window.
++      std::chrono::steady_clock::time_point lamina_bad_window;  ///< When the window started.
++
+       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
+       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+     } control;  ///< Runtime state for the encrypted GameStream control channel.
+@@ -723,6 +727,28 @@
+   }
+ 
+   /**
++   * @brief Lamina: one control packet failed its AES-GCM tag check. Drop it and count it; the
++   * session ends only when failures persist (more than 5 in 10 s). A single stale packet (an
++   * earlier connection's, which ENet can attribute to this peer: its address check is disabled
++   * for roaming and its session id has only 2 bits) must not end a healthy stream.
++   * @return true to keep the session (the packet is dropped), false to end it.
++   */
++  static bool lamina_tolerate_bad_tag(session_t *session, const char *where, std::uint32_t seq, std::size_t length) {
++    auto now = std::chrono::steady_clock::now();
++    auto &c = session->control;
++    if (c.lamina_bad_tags == 0 || now - c.lamina_bad_window > 10s) {
++      c.lamina_bad_window = now;
++      c.lamina_bad_tags = 0;
++    }
++    ++c.lamina_bad_tags;
++    auto from = c.peer ? platf::from_sockaddr_ex((sockaddr *) &c.peer->address.address) : std::make_pair(std::uint16_t {0}, std::string {"?"});
++    BOOST_LOG(warning) << "Lamina: dropped a control packet that failed its tag check ("sv << where << ", seq "sv << seq
++                       << ", "sv << length << " bytes, from "sv << from.second << ':' << from.first << "): "sv
++                       << c.lamina_bad_tags << " in the last 10 s"sv;
++    return c.lamina_bad_tags <= 5;
++  }
++
++  /**
+    * @brief Call the handler for a given control stream message.
+    * @param type The message type.
+    * @param session The session the message was received on.
+@@ -1246,6 +1272,9 @@
+       auto &iv = session->control.legacy_input_enc_iv;
+       if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+         // something went wrong :(
++        if (lamina_tolerate_bad_tag(session, "input", 0, tagged_cipher.size())) {
++          return;
++        }
+ 
+         BOOST_LOG(error) << "Failed to verify tag"sv;
+ 
+@@ -1301,6 +1330,9 @@
+       std::vector<uint8_t> plaintext;
+       if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+         // something went wrong :(
++        if (lamina_tolerate_bad_tag(session, "encrypted", seq, length)) {
++          return;
++        }
+ 
+         BOOST_LOG(error) << "Failed to verify tag"sv;
+ 

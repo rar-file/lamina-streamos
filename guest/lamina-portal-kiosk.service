@@ -21,11 +21,12 @@ EnvironmentFile=-/run/lamina/portal.env
 Environment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland GSK_RENDERER=cairo
 Environment=WEBKIT_DISABLE_COMPOSITING_MODE=1 GTK_A11Y=none NO_AT_BRIDGE=1 HOME=/run/lamina-portal
 RuntimeDirectory=lamina-portal
+RuntimeDirectoryMode=0700
 ExecStart=/usr/lib/lamina/lamina-portal-window
 NoNewPrivileges=yes
 PrivateTmp=yes
-# (no ProtectSystem=strict: with it cage could not make its Wayland socket in the session's runtime
-# folder, seen in CI; the user has no write access to the system anyway)
+# read-only system; it writes only its own runtime folder (RuntimeDirectory, also its Wayland socket)
+ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/lamina -/etc/lamina -/var/lib/tailscale -/run/tailscale -/var/run/tailscale -/etc/NetworkManager/system-connections
 Restart=no

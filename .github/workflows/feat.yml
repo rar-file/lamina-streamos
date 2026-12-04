@@ -10,6 +10,8 @@ name: features
 #                        the runner (software x264, a virtual screen with a clock) behind
 #                        lamina-hostlink (Linux build), all on a THROWAWAY Lamina Link (Headscale
 #                        in a container on the runner; never production)
+#   lamina-host          Lamina Host for Linux (Sunshine 63d35f7 + host/sunshine-patches, with
+#                        symbols), kept in the Actions cache; the lid job's "lamina" leg uses it
 #   cloud-pc             our own cloud PC: a Linux Mint (Cinnamon) VM with Sunshine (x264, no GPU)
 #                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
 on:
@@ -83,21 +85,61 @@ jobs:
             work/link/out/lamina-hostlink
           key: ${{ steps.key.outputs.key }}
 
+  lamina-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=lamina-host-deb-${{ hashFiles('host/sunshine-patches/**', 'build/build_lamina_host_linux.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: deb
+        uses: actions/cache/restore@v4
+        with:
+          path: dl/lamina-host.deb
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/restore@v4
+        if: steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: dl/ccache-host
+          key: lamina-host-ccache-${{ github.sha }}
+          restore-keys: lamina-host-ccache-
+      - name: Build Lamina Host for Linux (Sunshine 63d35f7 + our patches)
+        if: steps.deb.outputs.cache-hit != 'true'
+        run: bash build/build_lamina_host_linux.sh
+      - uses: actions/cache/save@v4
+        if: always() && steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: dl/ccache-host
+          key: lamina-host-ccache-${{ github.sha }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
+        if: steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: dl/lamina-host.deb
+          key: ${{ steps.key.outputs.key }}
+
   lid-lock-resume-off:
-    needs: image
+    needs: [image, lamina-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    # the runner's Sunshine with PulseAudio (sound) and without: in run 6 its HTTPS stopped answering
-    # for 2 min after a stream start, and it later aborted inside libpulse
+    # the PC: Sunshine 2026.914 as released ("stock"), and Lamina Host (the same + our patches,
+    # with symbols); both with PulseAudio, like the cloud PC
     strategy:
       fail-fast: false
       matrix:
-        sound: [pulse, none]
-    name: lid-lock-resume-off (${{ matrix.sound }})
+        host: [stock, lamina]
+    name: lid-lock-resume-off (${{ matrix.host }})
     steps:
       - uses: actions/checkout@v4
       - name: Runner
         run: nproc; free -m; df -h / | tail -1
+      - uses: actions/cache/restore@v4
+        if: matrix.host == 'lamina'
+        with:
+          path: dl/lamina-host.deb
+          key: ${{ needs.lamina-host.outputs.key }}
+          fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -113,20 +155,22 @@ jobs:
       - name: Install tools
         run: |
           for i in 1 2 3; do
-            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils gdb && break
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils gdb tcpdump python3-cryptography && break
             sleep 5
           done
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
       - name: Sunshine on the runner (the PC; the owner's release, 2026.914)
         run: |
-          bash build/ci_sunshine.sh install
+          SUN_HOST=${{ matrix.host }} bash build/ci_sunshine.sh install
           P=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
           echo "::add-mask::$P"
           echo "SUN_PASS=$P" >> "$GITHUB_ENV"
       - name: Start the PC side (Sunshine, lamina-hostlink with lock on leave)
         run: |
-          SUN_SOUND=${{ matrix.sound }} bash build/ci_sunshine.sh start
+          SUN_SOUND=pulse bash build/ci_sunshine.sh start
+          # every Lamina -> PC control packet (hostlink -> Sunshine on lo), for ctl_tagcheck.py; never uploaded
+          sudo sh -c 'nohup tcpdump -i lo -n -s 400 -U -w work/ctl.pcap "udp dst port 47999" > work/tcpdump.log 2>&1 &' 
           mkdir -p out/feat work/hl
           printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/hl/key
           printf '#!/bin/sh\necho "locked $(date +%%T.%%N)" >> %s/out/feat/locks.txt\n' "$PWD" > work/ci_lock.sh
@@ -161,8 +205,14 @@ jobs:
           rm -f out/feat/*.sock
           bash build/ci_headscale.sh logs 150 > out/feat/headscale.log 2>&1 || true
           cp work/sunshine/*.log out/feat/ 2>/dev/null || true
-          # Sunshine's debug log prints each pairing step's values: not uploaded
-          sed -i -E '/ (salt|clientchallenge|serverchallengeresp|clientpairingsecret|clientcert|serverchallenge|pairingsecret) -- /d; /BEGIN CERTIFICATE/,/END CERTIFICATE/d' out/feat/sunshine.log 2>/dev/null || true
+          # which control packets failed Sunshine's tag check and why (uses the session keys in the
+          # log and the capture, both kept on the runner)
+          sudo pkill tcpdump || true; sleep 1
+          sudo chmod a+r work/ctl.pcap 2>/dev/null || true
+          python3 build/ctl_tagcheck.py work/ctl.pcap work/sunshine/sunshine.log > out/feat/ctl-tagcheck.txt 2>&1 || true
+          tail -30 out/feat/ctl-tagcheck.txt || true
+          # Sunshine's debug log prints each pairing step's values and each session's key: not uploaded
+          sed -i -E '/ (salt|clientchallenge|serverchallengeresp|clientpairingsecret|clientcert|serverchallenge|pairingsecret|rikey|rikeyid) -- /d; /BEGIN CERTIFICATE/,/END CERTIFICATE/d' out/feat/sunshine.log 2>/dev/null || true
           bash build/ci_headscale.sh hs nodes list > out/feat/nodes.txt 2>&1 || true
           tail -40 out/feat/hostlink.log || true
       - name: "No secrets in anything that is uploaded (public repo): no Lamina Link key (not even the throwaway ones), no password"
@@ -174,7 +224,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.nosecrets.outcome == 'success'
         with:
-          name: feat-${{ matrix.sound }}
+          name: feat-${{ matrix.host }}
           path: out/feat/
           retention-days: 14
 

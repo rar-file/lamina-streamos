@@ -154,7 +154,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("tcp %d: %v", p+off, err)
 			}
-			go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+o.to)))
+			go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+o.to)), idleFor(p))
 		}
 		for _, p := range udpPorts {
 			pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p+off)))
@@ -169,7 +169,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("tcp 47901: %v", err)
 		}
-		go serveTCP(ln, *stats)
+		go serveTCP(ln, *stats, idleFor(47901))
 	}
 	log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
 
@@ -228,7 +228,7 @@ func readKey(path string) string {
 	return ""
 }
 
-func serveTCP(ln net.Listener, to string) {
+func serveTCP(ln net.Listener, to string, idle time.Duration) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -248,8 +248,8 @@ func serveTCP(ln net.Listener, to string) {
 			tracked.add(ip, c, d)
 			defer tracked.remove(ip, c, d)
 			done := make(chan error, 2)
-			go func() { err := pipe(d, c); closeWrite(d); done <- err }()
-			go func() { err := pipe(c, d); closeWrite(c); done <- err }()
+			go func() { err := pipe(d, c, idle); closeWrite(d); done <- err }()
+			go func() { err := pipe(c, d, idle); closeWrite(c); done <- err }()
 			if err := <-done; err != nil && !errors.Is(err, io.EOF) {
 				c.Close() // a stuck or idle side: end both, so nobody waits on it for ever
 				d.Close()
@@ -259,14 +259,26 @@ func serveTCP(ln net.Listener, to string) {
 	}
 }
 
+// idleFor: how long a relayed connection may carry no data. 6 min in general (a pairing request on
+// the HTTP port waits up to 5 min for its PIN); 30 s on Sunshine's HTTPS port, whose requests are
+// all short. Sunshine's HTTPS server has been seen waiting on one silent client connection (CI and
+// the cloud PC, 4 Dec 2026: 2 to 6 minutes in which no Lamina could connect, pair or resume); the
+// stall ended exactly when that connection was closed.
+func idleFor(basePort int) time.Duration {
+	if basePort == 47984 {
+		return 30 * time.Second
+	}
+	return 6 * time.Minute
+}
+
 // pipe copies src to dst. A write that cannot finish within 15 s (the Lamina vanished, so nothing
-// drains the connection) or 6 minutes without any data ends the connection. Without this, the
+// drains the connection) or idle without any data ends the connection. Without this, the
 // Sunshine thread writing a reply to a vanished Lamina blocks for ever: seen overnight 4 Dec, when
 // Sunshine's HTTPS server stopped answering everyone until it was restarted.
-func pipe(dst, src net.Conn) error {
+func pipe(dst, src net.Conn, idle time.Duration) error {
 	buf := make([]byte, 32<<10)
 	for {
-		src.SetReadDeadline(time.Now().Add(6 * time.Minute)) // a pairing request waits up to 5 min for its PIN
+		src.SetReadDeadline(time.Now().Add(idle))
 		n, err := src.Read(buf)
 		if n > 0 {
 			dst.SetWriteDeadline(time.Now().Add(15 * time.Second))

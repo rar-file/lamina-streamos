@@ -2,11 +2,11 @@
 # ci_sunshine.sh: a real Sunshine on the runner as the CI's "PC" (Linux build, software x264, a
 # virtual X screen with a clock ticking on it), so a StreamOS VM can stream, sleep and resume
 # against the real thing. CI only.
-#   ci_sunshine.sh install       the latest Sunshine for Ubuntu 24.04 (+ Xvfb, PulseAudio)
+#   ci_sunshine.sh install       Sunshine 2026.914 for Ubuntu 24.04 (+ Xvfb, PulseAudio);
+#                                SUN_HOST=lamina: Lamina Host instead (dl/lamina-host.deb, made by
+#                                build_lamina_host_linux.sh: the same Sunshine + our patches)
 #   ci_sunshine.sh start         X screen :99 (1280x720), Sunshine with user "lamina" / $SUN_PASS;
 #                                SUN_SOUND=pulse: with PulseAudio and sound, =none: no sound server
-#                                (CI run 6: with PulseAudio, Sunshine's HTTPS stopped answering for
-#                                2 min after a stream start and Sunshine later aborted in libpulse)
 #                                Sunshine is started again if it exits (logged), so later tests run
 #   ci_sunshine.sh pin PIN [S]   accept pairings with PIN for S s (cloudpc/acceptpin.py)
 set -euo pipefail
@@ -14,8 +14,14 @@ W=$PWD/work/sunshine
 mkdir -p "$W"
 case "${1:-}" in
 install)
-    bash "$(dirname "$0")/get_sunshine.sh"
-    sudo apt-get install -y -qq --no-install-recommends "$PWD/dl/sunshine.deb" xvfb x11-apps pulseaudio >/dev/null
+    if [ "${SUN_HOST:-stock}" = lamina ]; then
+        DEB=$PWD/dl/lamina-host.deb
+        [ -f "$DEB" ] || { echo "no $DEB (build_lamina_host_linux.sh)"; exit 1; }
+    else
+        bash "$(dirname "$0")/get_sunshine.sh"
+        DEB=$PWD/dl/sunshine.deb
+    fi
+    sudo apt-get install -y -qq --no-install-recommends "$DEB" xvfb x11-apps pulseaudio >/dev/null
     sunshine --version 2>/dev/null | head -2 || true
     ;;
 start)
