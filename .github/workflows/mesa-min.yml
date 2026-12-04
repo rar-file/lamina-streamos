@@ -60,4 +60,5 @@ jobs:
           name: mesa-min-${{ matrix.runner }}
           path: |
             work/mesa-min/**/*.txt
+            work/mesa-min/**/mesa-min.tar.xz
           retention-days: 14

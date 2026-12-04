@@ -39,7 +39,8 @@ docker run --rm -e PREFIX="$PREFIX" -v "$OUT:/out" -v "$PWD/build:/b:ro" debian:
   P=/inst$PREFIX
   # smoke test: GLES2 through EGL, surfaceless platform, softpipe (no GPU in a container)
   gcc -O2 -o /tmp/egltest /b/mesa_min_test.c -I"$P/include" -L"$P/lib" -lEGL -lGLESv2 -Wl,-rpath,"$P/lib"
-  LIBGL_DRIVERS_PATH="$P/lib/dri" /tmp/egltest > /out/smoke.txt 2>&1 || { cat /out/smoke.txt; exit 1; }
+  # (installed for $PREFIX, so here the libraries are found through LD_LIBRARY_PATH)
+  LD_LIBRARY_PATH="$P/lib" LIBGL_DRIVERS_PATH="$P/lib/dri" /tmp/egltest > /out/smoke.txt 2>&1 || { cat /out/smoke.txt; exit 1; }
   cat /out/smoke.txt
   cd "$P"
   rm -rf include share lib/pkgconfig
