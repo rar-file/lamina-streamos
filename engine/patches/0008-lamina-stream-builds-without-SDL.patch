@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream builds without SDL
+
+lamina-stream decodes with FFmpeg and draws through KMS itself; SDL was only
+used by the v0 compositor fallback (cage + moonlight -platform sdl), which is
+gone. Built with -DENABLE_SDL=OFF the binary no longer pulls in SDL2 and,
+through it, Mesa/LLVM (libgbm1).
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 41f2002..198c8ed 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -73,7 +73,8 @@ if(AVCODEC_FOUND AND AVUTIL_FOUND)
+       set(VA_ACCEL_FOUND TRUE)
+     endif()
+   endif()
+-  if(SDL_FOUND OR X11_FOUND)
++  # Lamina: lamina-stream decodes with FFmpeg and draws through KMS itself; it needs neither SDL nor X11
++  if(SDL_FOUND OR X11_FOUND OR ENABLE_LAMINA)
+     set(SOFTWARE_FOUND TRUE)
+   endif()
+ endif()

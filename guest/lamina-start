@@ -2,10 +2,11 @@
 # lamina-start: what the kiosk service runs on tty1, as the locked "lamina" user. Never returns
 # on purpose; if it exits, systemd starts the kiosk again a second later.
 #
-#   1. lamina-stream (default): one program that drives the screen itself (KMS, no compositor)
-#      and is the whole kiosk: our status screens, pairing, the PC's desktop, reconnecting.
-#   2. The v0 path, used only if this machine has no usable KMS display (lamina-stream exits 3)
-#      or lamina-stream keeps crashing: cage + lamina-session + our splash, same patched engine.
+#   lamina-stream: one program that drives the screen itself (KMS, no compositor) and is the
+#   whole kiosk: our status screens, pairing, the PC's desktop, reconnecting. (The v0 compositor
+#   fallback, cage + lamina-session, is gone: the owner's VirtualBox runs the KMS path, so do our
+#   test VMs and every laptop with a GPU or firmware framebuffer; without KMS there is a plain
+#   text error on the console.)
 set -u
 # settings: the layer's defaults, this laptop's stream.conf, a test run's overrides
 # shellcheck source=/dev/null
@@ -37,18 +38,17 @@ export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
 done) &
 
 fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
-if [ "${LAMINA_DISPLAY:-direct}" = direct ] && [ "$fails" -lt 3 ]; then
-    /usr/local/bin/lamina-stream
-    rc=$?
-    if [ "$rc" != 3 ]; then
-        echo $((fails + 1)) > "$RUN/direct-fails"
-        mark "lamina-stream exited rc=$rc (restart $((fails + 1)))"
-        exit "$rc"
-    fi
-    mark "display: no direct display here, using the compositor path"
+[ "$fails" -ge 3 ] && sleep 5          # keeps crashing: do not spin (systemd starts us again)
+/usr/local/bin/lamina-stream
+rc=$?
+if [ "$rc" = 3 ]; then
+    # No KMS display on this machine (lamina-stream drives the screen itself; there is no other
+    # way to show a picture). Say so in plain text on the console, then try again.
+    mark "display: no KMS display here; plain text error on the console, trying again in 10 s"
+    printf '\033[2J\033[H\n  StreamOS cannot find a display it can drive (KMS).\n  Trying again in 10 seconds.\n' > /dev/tty 2>/dev/null || true
+    sleep 10
+    exit 3
 fi
-
-# v0 path: cage runs ONE program (lamina-session); software rendering, invisible pointer.
-export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland
-export XCURSOR_THEME=lamina-blank XCURSOR_SIZE=24
-exec /usr/bin/cage -d -- /usr/lib/lamina/lamina-session
+echo $((fails + 1)) > "$RUN/direct-fails"
+mark "lamina-stream exited rc=$rc (restart $((fails + 1)))"
+exit "$rc"

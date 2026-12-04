@@ -29,9 +29,10 @@ Lamina's own code has no licence yet. The owner will decide.
 - **lamina-stream** (`engine/`): Moonlight Embedded 2.7.1 + our patches (GPL-3.0, see
   `engine/NOTICE`). ONE process owns the screen from boot: it drives the display itself through
   KMS (no compositor, no GL), draws our status screens, pairs, streams and reconnects forever.
-- `guest/lamina-start` starts it on tty1. Only if a machine has no usable KMS display (or
-  lamina-stream keeps crashing) does it fall back to the v0 path: `cage` + `lamina-session` +
-  `lamina-splash.py`, with the same patched engine (no vsync queue there either).
+- `guest/lamina-start` starts it on tty1 (again whenever it exits). There is no other display
+  path: a machine with no usable KMS display gets a plain text error on the console. (The v0
+  compositor fallback, cage + SDL, is gone with Mesa/LLVM: the owner's VirtualBox runs the KMS
+  path, as do our test VMs.)
 - Sound: plain ALSA straight to the first sound card (no sound server adding latency).
 - Network: NetworkManager (wired DHCP by itself; Wi-Fi through our Wi-Fi screen).
 - **Lamina Link** (`guest/lamina-link`, see below): our own private network, so the laptop
@@ -315,7 +316,7 @@ only what the image was built for: `LAMINA_HOST`, `LAMINA_PC_LABEL`, `LAMINA_RES
 size; real laptops use the panel's own via `LAMINA_RES_ON_HARDWARE=auto`), `LAMINA_FPS`,
 `LAMINA_BITRATE`, `LAMINA_PACING` (auto/fast/smooth), `LAMINA_PRESENT` (immediate/mailbox),
 `LAMINA_LAGMETER`, `LAMINA_STATS_REPORT`/`LAMINA_STATS_PORT`, `LAMINA_SELFTEST`, `LAMINA_AUDIO`,
-`LAMINA_DISPLAY` (direct/cage), `LAMINA_WIFI` (on/off: the Wi-Fi screen by itself),
+`LAMINA_WIFI` (on/off: the Wi-Fi screen by itself),
 `LAMINA_WIFI_AUTO_SECONDS`, `LAMINA_KEYBOARD` (gb/us), `LAMINA_UPDATE*` (see above).
 See `guest/defaults.conf`.
 
@@ -338,7 +339,7 @@ the pacing label shows when it should not):
    output verified against a full conversion), the stats report received by the fake PC, the
    PIN screen, then over QMP: Ctrl+Alt+Shift+L (meter appears, and goes on the second press)
    and Ctrl+Alt+Shift+S (the pacing label appears, and is gone two seconds later);
-3. compositor fallback path (`LAMINA_DISPLAY=cage`) still reaches the PIN screen;
+3. (removed with the compositor fallback);
 4. the USB image booted as a USB stick under UEFI;
 5. (information only) the same with Secure Boot on;
 6. (information only) over Lamina Link from GitHub to the PC's Sunshine (probe only, no pairing);

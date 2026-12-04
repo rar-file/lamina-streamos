@@ -30,7 +30,7 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   apt-get $APT update
   apt-get $APT install -y --no-install-recommends build-essential cmake pkg-config xz-utils ca-certificates patch nasm \
       libopus-dev libexpat1-dev libssl-dev libavahi-client-dev libcurl4-openssl-dev libevdev-dev \
-      libudev-dev libsdl2-dev uuid-dev \
+      libudev-dev uuid-dev \
       libdrm-dev libfreetype-dev libasound2-dev ffmpeg
   # (the ffmpeg command line is only for recording the self-test clip below; nothing links Debian libav*)
   ! ls /usr/include/*/libavcodec /usr/include/libavcodec >/dev/null 2>&1 || { echo "Debian libavcodec headers present"; exit 1; }
@@ -54,7 +54,7 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
     patch -d /work/me-src -p1 --forward --batch < "$p"
   done
   cmake -S /work/me-src -B /work/me-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-        -DENABLE_X11=OFF -DENABLE_PULSE=OFF -DENABLE_CEC=OFF -DENABLE_LAMINA=ON
+        -DENABLE_SDL=OFF -DENABLE_X11=OFF -DENABLE_PULSE=OFF -DENABLE_CEC=OFF -DENABLE_LAMINA=ON
   cmake --build /work/me-src/build -j"$(nproc)" 2>&1 | tee /work/me-build.log
   grep -q "HAVE_LAMINA" /work/me-src/build/CMakeFiles/moonlight.dir/flags.make
   DESTDIR=/work/me-root cmake --install /work/me-src/build
