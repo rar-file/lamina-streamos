@@ -26,6 +26,8 @@ modprobe sch_tbf || true
 # netem and tbf must work here, or the test means nothing
 tc qdisc replace dev veth-h root netem delay 1ms && tc qdisc del dev veth-h root
 tc qdisc replace dev veth-h root tbf rate 6mbit burst 32kb latency 400ms && tc qdisc del dev veth-h root
-ip netns exec "$NS" ping -c 2 -W 3 1.1.1.1
+# (no ping: Azure runners drop outbound ICMP) DNS and HTTPS out of the namespace must work
 ip netns exec "$NS" getent hosts lamina-link.rar.md
+ip netns exec "$NS" curl -sS -m 15 -o /dev/null -w 'lamina-link: HTTP %{http_code}
+' https://lamina-link.rar.md/health
 echo "netns $NS ready (WAN $WAN)"
