@@ -37,7 +37,10 @@ cat >> "$D/perf-sampler.sh" <<'SAMPLER'
 say "sampler started"
 k=""
 while [ -z "$k" ] && [ "$(up)" -lt "$PERF_END_S" ]; do
-  k=$(ls -d /sys/fs/cgroup/user.slice/user-*.slice/session-*.scope 2>/dev/null | head -1); [ -n "$k" ] || sleep 0.5
+  k=$(ls -d /sys/fs/cgroup/user.slice/user-*.slice/session-*.scope 2>/dev/null | head -1)
+  # a kiosk without a login session runs in its own service cgroup
+  [ -n "$k" ] || { [ -e /sys/fs/cgroup/system.slice/lamina-kiosk.service/cgroup.procs ] && [ -s /sys/fs/cgroup/system.slice/lamina-kiosk.service/cgroup.procs ] && k=/sys/fs/cgroup/system.slice/lamina-kiosk.service; }
+  [ -n "$k" ] || sleep 0.5
 done
 [ -n "$k" ] || exit 0
 prev_u=$(awk '/^usage_usec/ {print $2}' "$k/cpu.stat"); prev_t=$(date +%s%N)
