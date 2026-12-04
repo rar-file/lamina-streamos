@@ -79,6 +79,11 @@ jobs:
             | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
           wc -l work/extras/base-packages.txt
           rm -rf work/v070base
+          # ... and only what today's base has too: a new image gets today's base, which is not a
+          # superset of v0.7.0's (modemmanager and libsoup were in v0.7.0's only)
+          bash build/current_base.sh > work/extras/current-base.txt
+          comm -12 work/extras/base-packages.txt work/extras/current-base.txt > work/extras/base-both.txt
+          wc -l work/extras/current-base.txt work/extras/base-both.txt
           # each line: NAME | Debian packages | units to start | (optional) a wpe.yml run whose artifact goes in
           grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
             name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
@@ -87,10 +92,11 @@ jobs:
               gh run download "$wpe" -R "${{ github.repository }}" -D work/wpe-art
               tar -xJf "$(ls work/wpe-art/*/*.tar.xz | head -1)" -C "build/extras/$name"
             fi
-            BASE_PACKAGES=work/extras/base-packages.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
           done
           cat work/extras/extras.list
           ls -la work/extras
+          awk '{printf "extra %s: %.1f MB (download per device, once)\n", $1, $3 / 1048576}' work/extras/extras.list
 
       - name: Build image (virt-customize) and the Lamina layer package
         env:
