@@ -42,7 +42,6 @@ else
         for p in $PKGS; do apt-get install -y "$p" || echo "WARN: package $p not installed"; done
     fi
 fi
-command -v cage
 command -v amixer
 
 echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI)"
@@ -67,7 +66,7 @@ id lamina 2>/dev/null || useradd --create-home --shell /usr/sbin/nologin --comme
 usermod -aG video,render,input,audio lamina
 passwd -l lamina
 install -d /usr/lib/lamina /usr/share/lamina /etc/lamina
-install -m 0755 "$G/lamina-start" "$G/lamina-session" "$G/lamina-splash.py" /usr/lib/lamina/
+install -m 0755 "$G/lamina-start" /usr/lib/lamina/
 install -m 0644 "$G"/fonts/*.ttf /usr/share/lamina/
 sed -e "s|@HOST@|${LAMINA_HOST}|g" -e "s|@LABEL@|${LAMINA_LABEL}|g" -e "s|@RES@|${LAMINA_RES}|g" \
     -e "s|@FPS@|${LAMINA_FPS}|g" -e "s|@BITRATE@|${LAMINA_BITRATE}|g" "$G/stream.conf.in" > /etc/lamina/stream.conf
@@ -80,28 +79,13 @@ echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
 echo "== our scripts must at least parse"
-for f in "$G"/lamina-start "$G"/lamina-session "$G"/lamina-link "$G"/lamina-netd; do bash -n "$f"; done
-python3 -m py_compile "$G/lamina-splash.py"
+for f in "$G"/lamina-start "$G"/lamina-link "$G"/lamina-netd; do bash -n "$f"; done
 
 echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
 install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
 [ -z "$(ls -A /var/lib/lamina/client)" ] || { echo "FATAL: a client identity is baked into the image"; exit 1; }
 rm -rf /home/lamina/.cache/moonlight
 
-echo "== blank cursor theme (no mouse arrow on the status screens; the stream draws the PC's own cursor)"
-python3 - <<'PYCUR'
-import os, struct
-d = "/usr/share/icons/lamina-blank/cursors"
-os.makedirs(d, exist_ok=True)
-w = h = 24; size = 24
-chunk = struct.pack("<9I", 36, 0xFFFD0002, size, 1, w, h, 0, 0, 0) + bytes(w * h * 4)
-head = struct.pack("<4s3I", b"Xcur", 16, 0x10000, 1) + struct.pack("<3I", 0xFFFD0002, size, 28)
-open(f"{d}/default", "wb").write(head + chunk)
-for n in ("left_ptr", "arrow", "top_left_arrow", "text", "xterm", "pointer", "hand1", "hand2", "watch", "wait", "progress", "crosshair"):
-    if not os.path.lexists(f"{d}/{n}"):
-        os.symlink("default", f"{d}/{n}")
-open("/usr/share/icons/lamina-blank/index.theme", "w").write("[Icon Theme]\nName=lamina-blank\n")
-PYCUR
 
 echo "== boot straight into the kiosk, no other way in"
 systemctl enable lamina-kiosk.service lamina-override.service
