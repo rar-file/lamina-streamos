@@ -139,7 +139,10 @@ jobs:
           Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' } | Select-Object FriendlyName, Status, InstanceId
           Get-Process sunshine -ErrorAction SilentlyContinue | Select-Object Name, Id, SessionId, Path
           Get-Content "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.conf"
-          Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 8
+          & sc.exe qc LaminaLink | Select-String BINARY_PATH_NAME | ForEach-Object { ($_ -replace 'authkey-file "[^"]*"', 'authkey-file (key file)').Trim() }
+          Get-ChildItem -Recurse "$env:ProgramData\Lamina Host" | Select-Object FullName, Length
+          Start-Sleep 20
+          if (Test-Path "$env:ProgramData\Lamina Host\hostlink.log") { Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 15 } else { 'no hostlink.log' }
 
       - name: Pair the client (its PIN, through Sunshine's web API) and wait for the stream
         timeout-minutes: 15
@@ -151,10 +154,17 @@ jobs:
           while ((Get-Date) -lt $deadline) {
             if (-not $paired) {
               try {
-                $r = Invoke-RestMethod -Uri https://localhost:47990/api/pin -Method Post -Credential $pair -Authentication Basic `
-                     -SkipCertificateCheck -ContentType application/json -Body (@{ pin = $env:PIN; name = 'ci-lamina' } | ConvertTo-Json)
-                if ("$($r.status)" -eq 'True') { $paired = $true; "$(Get-Date -Format o) paired" }
-              } catch { }
+                # this Sunshine wants the pending pairing's id with the PIN
+                $p = Invoke-RestMethod -Uri https://localhost:47990/api/pin -Method Get -Credential $pair -Authentication Basic -SkipCertificateCheck
+                $pend = @($p.pairings)
+                if ($pend.Count -gt 0) {
+                  $r = Invoke-RestMethod -Uri https://localhost:47990/api/pin -Method Post -Credential $pair -Authentication Basic `
+                       -SkipCertificateCheck -ContentType application/json `
+                       -Body (@{ pairing_id = $pend[0].id; pin = $env:PIN; name = 'ci-lamina' } | ConvertTo-Json)
+                  "$(Get-Date -Format o) PIN sent for pairing $($pend[0].id): $($r | ConvertTo-Json -Compress)"
+                  if ("$($r.status)" -eq 'True') { $paired = $true }
+                }
+              } catch { if (((Get-Date).Second) -lt 4) { "api: $($_.Exception.Message)" } }
             }
             if (Select-String -Path $log -Pattern 'CLIENT CONNECTED' -Quiet) { "$(Get-Date -Format o) stream started"; break }
             Start-Sleep 3
