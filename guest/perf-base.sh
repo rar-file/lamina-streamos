@@ -102,6 +102,45 @@ if [ "$ARCH" = amd64 ]; then
 fi
 echo "perf: firmware $before MB -> $(du -sm /usr/lib/firmware | cut -f1) MB"
 
+echo "== perf: an initramfs with only what can find and mount our root (USB stick, SATA, NVMe, VMs)"
+# MODULES=most also packs every network card (for NFS root), InfiniBand, datacenter storage
+# adapters and filesystems our root never is: 26 MB of modules the boot loader must read from a
+# (slow) USB stick at every boot. This hook drops those classes after initramfs-tools has picked
+# its modules (and before depmod); every storage, USB, MMC, NVMe and VM disk driver stays.
+cat > /etc/initramfs-tools/hooks/zz-lamina-slim <<'HOOK'
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+for K in "$DESTDIR/usr/lib/modules/$version/kernel" "$DESTDIR/lib/modules/$version/kernel"; do
+    [ -d "$K" ] || continue
+    cd "$K" || continue
+    rm -rf drivers/net drivers/infiniband drivers/firewire drivers/watchdog sound net/sunrpc net/ceph \
+        fs/btrfs fs/xfs fs/nfs fs/nfs_common fs/lockd fs/netfs fs/f2fs fs/reiserfs fs/jfs fs/ceph fs/ocfs2 \
+        fs/gfs2 fs/nilfs2 fs/udf fs/smb fs/9p fs/afs fs/orangefs \
+        drivers/scsi/lpfc drivers/scsi/qla2xxx drivers/scsi/qla4xxx drivers/scsi/bfa drivers/scsi/csiostor \
+        drivers/scsi/cxgbi drivers/scsi/qedf drivers/scsi/qedi drivers/scsi/fnic drivers/scsi/libfc \
+        drivers/scsi/fcoe drivers/scsi/bnx2fc drivers/scsi/bnx2i drivers/scsi/be2iscsi drivers/scsi/snic \
+        drivers/scsi/mpt3sas drivers/scsi/mpi3mr drivers/scsi/megaraid drivers/scsi/aacraid \
+        drivers/scsi/smartpqi drivers/scsi/pm8001 drivers/scsi/isci drivers/scsi/mvsas drivers/scsi/aic7xxx \
+        drivers/scsi/aic94xx drivers/scsi/esas2r drivers/scsi/sym53c8xx_2 drivers/scsi/pcmcia
+    rm -f drivers/scsi/hpsa.ko* drivers/scsi/ipr.ko* drivers/scsi/scsi_debug.ko*
+done
+rm -rf "$DESTDIR/usr/lib/firmware/rtl_nic" "$DESTDIR/usr/lib/firmware/bnx2" "$DESTDIR/usr/lib/firmware/bnx2x" \
+       "$DESTDIR/usr/lib/firmware/qed" "$DESTDIR/usr/lib/firmware/cxgb4" "$DESTDIR/usr/lib/firmware/mellanox"
+exit 0
+HOOK
+chmod 0755 /etc/initramfs-tools/hooks/zz-lamina-slim
+before=$(stat -c %s /boot/initrd.img-* | head -1)
+update-initramfs -u -k all
+echo "perf: initramfs $before -> $(stat -c %s /boot/initrd.img-* | head -1) bytes"
+for k in /boot/initrd.img-*; do
+    list=$(lsinitramfs "$k")
+    for m in ext4 jbd2 virtio_blk virtio_scsi ahci libahci sd_mod nvme usb-storage uas xhci-pci ehci-pci mmc_block sdhci-pci vmw_pvscsi; do
+        grep -q "/$m\.ko" <<< "$list" || { echo "FATAL: $m is not in $k"; exit 1; }   # no pipe (pipefail + grep -q)
+    done
+done
+
 echo "== perf: nothing in the background after boot, nothing extra before the first screen"
 # timers that fire soon after boot on a laptop that is often off (man-db alone is seconds of CPU)
 for u in man-db.timer apt-listchanges.timer dpkg-db-backup.timer e2scrub_all.timer e2scrub_reap.service \
