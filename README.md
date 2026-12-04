@@ -21,6 +21,8 @@ the Wi-Fi screen (below), or the PC's desktop. Only the Wi-Fi screen has an appr
 - **Lamina Link** (`guest/lamina-link`, see below): our own private network, so the laptop
   reaches its PC from any Wi-Fi or 4G without anyone's Tailscale account. In VMs too.
 - Real laptops only (never in a VM): `guest/lamina-netd` (Wi-Fi without latency spikes, see below).
+- Socket buffers: `net.core.rmem_max` is 8 MB, so the video socket gets the ~2 MB it asks for (a
+  busy key frame arrives as one burst; the 208 KB default can drop the rest of it).
 
 ## Latency path (and what we cut)
 
@@ -70,9 +72,59 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   baseline + 20 ms (or rttvar above 15 ms) for 2 s. Up (+15%, at least +1 Mbps): only while the
   picture has been still for 1 s (the held frame is then invisible), after 30 s near the
   baseline, at most once per 2 minutes; a level it had to back off from twice becomes a ceiling
-  it no longer probes. The working rate and that ceiling are remembered per network (the default
+  it no longer probes. Loss counts too: more than 5% of the video packets lost in each of 2
+  seconds in a row also steps down (`down_loss`). And a longer route is not a clogged line: if
+  ~6 s after a moderate step down the round trip has not come down and no video was lost, the
+  route itself got slower (e.g. a different network, +80 ms), so the baseline moves there and the
+  previous rate comes back at the next still moment (`up_route_longer`). The overnight
+  end-to-end test (`e2e` branch) found both cases. The working rate and that ceiling are
+  remembered per network (the default
   gateway's MAC address). The meter shows `rate` and `rtt ... base`; the stats report carries
   `bitrate_kbps`, `rtt_base_ms` and each step (`abr_reason`, `abr_from_kbps`, `abr_to_kbps`).
+
+## Lag meter (hidden; Ctrl+Alt+Shift+L)
+
+Off by default. Ctrl+Alt+Shift+L shows/hides a small panel in the top-left corner (the key
+press never reaches the PC). Half-second averages:
+
+| line | meaning | source |
+|---|---|---|
+| mode, buf | pacing mode and the current jitter buffer | pacer |
+| fps, drop | frames on screen per second; drop = frames overtaken by a newer one | page flips |
+| rtt | network round trip | ENet estimate (moonlight-common-c) |
+| host | capture + encode on the PC | Sunshine, sent with every frame |
+| network | first packet .. frame handed to the decoder (transfer + reassembly) | per-frame timestamps |
+| jitter | NETWORK jitter: p95 and max of the transport round trip over ~2 s, above its minimum | ENet RTT samples |
+| late, gaps | late = frames that missed their slot while a jitter buffer was in use; gaps = no new frame for more than 1.5 frame times (the PC had nothing new, e.g. a still desktop): not network | pacer |
+| loss | video packet loss %, frames rebuilt by FEC, frames lost | moonlight-common-c counters |
+| rate, rtt | the bitrate now (adaptive or fixed); round trip now and its baseline | adaptive bitrate |
+| broken | frames withheld as broken, IDR requests, decode errors | decoder |
+| decode | FFmpeg decode | measured |
+| render | drawing into a screen buffer: waiting for a free one, colour conversion, the meter | measured |
+| present | ready (or due) .. on screen, plus the time held by the jitter buffer | page-flip event time |
+| total | **estimated click-to-photon** = rtt + host + network + decode + render + buffer + present + half a stream frame | |
+
+"Half a stream frame" is the average wait for the PC's next capture. Not included: the PC's own
+app/game frame time and the panel's pixel response.
+
+Every 5 s one line goes to the journal (and to the test port in CI):
+`stats stream mode=... buffer=... fps=... late=... jitter_p95=... rtt=... decode=... render=... (wait=... convert=... meter=...) total_est=...`.
+
+**Stats report**: the same numbers are POSTed as JSON every 5 s while streaming to
+`http://<PC>:47901/lamina-stats` (`LAMINA_STATS_PORT`), by default only when the PC is a
+Tailscale address (`LAMINA_STATS_REPORT=auto`; `on`/`off`). Only numbers plus the pacing mode,
+a random per-stream id and the machine type (`oracle` = VirtualBox, `none` = real laptop).
+Also in the report (v0.5): `rx_kbps` (what really arrived on the video socket), `udp_drops`
+(datagrams this machine dropped because a socket buffer was full), the path (`link`/`direct`)
+and each bitrate step (`abr_reason`, `abr_from_kbps`, `abr_to_kbps`).
+
+**Self-test**: `LAMINA_SELFTEST=<seconds>` plays a recorded 1080p60 H.264 stream (4 slices,
+no B-frames, 20 Mbps, like the PC sends; the lower half busy, the upper half mostly still)
+through the real decode/convert/present path at boot, a third of the time in each pacing mode,
+with the meter on, then carries on as normal. Client-side numbers without a PC.
+
+## Lamina Link (our own private network)
+
 - Control server: a self-hosted Headscale at `LAMINA_LINK_SERVER` (`https://lamina-link.rar.md`).
   Data goes peer to peer over WireGuard (direct when NAT allows, otherwise Tailscale's public
   DERP relays), never through that server.
@@ -86,7 +138,7 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   (the `LAMINA_LINK_AUTHKEY` Actions secret; never in the repo), as `lamina-<random>`, finds the
   `lamina-host-*` node and leaves its address for lamina-stream, which tries it first and falls
   back to `LAMINA_HOST`. Once joined, the node stays (keys don't expire); a key only matters for
-  the first join, so an image must be first booted within the key's lifetime (24 h).
+  the first join, so an image must be first booted within the key's lifetime (72 h).
 - **Why a patched Tailscale**: Lamina Link's control server sits behind Cloudflare, which only
   passes WebSocket upgrades and drops Tailscale's own `Upgrade: tailscale-control-protocol`.
   `link/patches/0001` lets our builds speak the same control protocol over a WebSocket (as
