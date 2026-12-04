@@ -330,7 +330,8 @@ image build.
   - On a metered network (NetworkManager's "metered": 4G modems, phone hotspots) the bitrate stays
     under `LAMINA_METERED_BITRATE` (4000).
   - 2-second labels "On 4G" / "Back on Wi-Fi".
-  - A real 4G modem needs `modemmanager` (and its APN set up) in the base image: not added yet.
+  - Real laptops: ModemManager and a mobile broadband profile ("Lamina 4G": APN picked from the
+    provider list, metered, route metric 700) are in the image. Not tested with a real modem yet.
 - **Battery saver** (`guest/lamina-power`, patch 0007):
   - at 20 % on battery (`LAMINA_SAVER_AT`; `LAMINA_SAVER=auto/on/off`), bitrate under
     `LAMINA_SAVER_BITRATE` (5000) and `LAMINA_SAVER_FPS` (30), the new frame rate at a still moment;
