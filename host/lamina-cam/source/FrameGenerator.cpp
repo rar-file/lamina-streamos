@@ -78,6 +78,13 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 	RETURN_IF_FAILED(mediaBuffer->QueryInterface(IID_PPV_ARGS(&buffer2D)));
 	RETURN_IF_FAILED(buffer2D->Lock2DSize(MF2DBuffer_LockFlags_Write, &scanline, &pitch, &start, &length));
 
+	// a camera's pace: at most 30 frames a second (a real webcam's reader waits for the next
+	// frame too; without this a reader that asks non-stop would get hundreds of copies a second)
+	static thread_local ULONGLONG last = 0;
+	auto t = GetTickCount64();
+	if (last && t - last < 33) Sleep((DWORD)(33 - (t - last)));
+	last = GetTickCount64();
+
 	const BYTE* frame = nullptr;
 	auto now = (int64_t)GetTickCount64();
 	if (_shared)
