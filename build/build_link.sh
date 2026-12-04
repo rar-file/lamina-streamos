@@ -4,7 +4,8 @@
 # a WebSocket when TS_CONTROL_WEBSOCKET=1, because Cloudflare only passes WebSocket upgrades):
 #   work/link/out/tailscaled, tailscale     for the image (linux/amd64)
 #   work/link/out/lamina-hostlink.exe       the PC's side (windows/amd64, tsnet)
-#   work/link/out/linkprobe.exe             a quick end-to-end check
+#   work/link/out/linkprobe.exe             a quick end-to-end check (or -get URL through the link)
+#   work/link/out/update-feed               the update feed server (linux, tsnet; runs on the Lamina Link server)
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 TS_VER=1.104.7
@@ -28,6 +29,7 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/update-feed ./cmd/update-feed
   rm -rf tailscale-src
   chmod -R a+rwX /repo/work/link
 '

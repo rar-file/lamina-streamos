@@ -240,6 +240,7 @@ jobs:
           path: |
             work/link/out/lamina-hostlink.exe
             work/link/out/linkprobe.exe
+            work/link/out/update-feed
           retention-days: 14
 
       - name: Upload USB image (also the source of the VirtualBox .ova)
