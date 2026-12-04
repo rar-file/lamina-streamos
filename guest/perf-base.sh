@@ -147,6 +147,9 @@ for u in man-db.timer apt-listchanges.timer dpkg-db-backup.timer e2scrub_all.tim
          fstrim.timer uuidd.socket grub-common.service; do
     systemctl disable "$u" 2>/dev/null || true
 done
+# binfmt_misc: only Debian's python3.13 registers itself there (running .pyc files directly, which
+# nothing here does), and systemd-binfmt took 0.9-1.2 s at every boot (mounting binfmt_misc first)
+systemctl mask systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount
 # the EFI system partition is only needed to update the boot loader: mount it on first use
 # instead of making every boot wait for it (local-fs.target waited 0.9 s for it in CI)
 if grep -qE '^[^#]\S*\s+/boot/efi\s+vfat\s' /etc/fstab; then

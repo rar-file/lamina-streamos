@@ -1,0 +1,18 @@
+# Part of the fixed base: every file of the Lamina layer this boot runs gets its SHA-256 checked
+# after our first screen, at idle priority (lamina-layer checks only the signature and the file
+# list before anything starts). Nothing to do when the layer was clean at its last full check.
+# See /usr/lib/lamina-base/lamina-layer.
+[Unit]
+Description=StreamOS: check every file of the Lamina layer (after the first screen)
+After=lamina-layer.service
+ConditionPathExists=/run/lamina/layer-verify
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/lamina-base/lamina-layer --deferred
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

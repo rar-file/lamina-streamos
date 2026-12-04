@@ -93,8 +93,8 @@ ln -sfn /opt/lamina/doc/lamina-stream /usr/share/doc/lamina-stream
 echo /opt/lamina/local/lib > /etc/ld.so.conf.d/lamina-local.conf
 ldconfig
 install -m 0644 "$G/base/lamina.tmpfiles" /usr/lib/tmpfiles.d/lamina.conf
-install -m 0644 "$G/base/lamina-layer.service" "$G/base/lamina-guard.service" "$G/base/lamina-update.service" /etc/systemd/system/
-systemctl enable lamina-layer.service lamina-guard.service lamina-update.service
+install -m 0644 "$G/base/lamina-layer.service" "$G/base/lamina-layer-verify.service" "$G/base/lamina-guard.service" "$G/base/lamina-update.service" /etc/systemd/system/
+systemctl enable lamina-layer.service lamina-layer-verify.service lamina-guard.service lamina-update.service
 
 echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI), from the layer"
 test -x /usr/local/bin/moonlight

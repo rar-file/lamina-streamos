@@ -9,8 +9,15 @@
 #   SHA256SUMS                  every file of the layer and its SHA-256
 #   manifest.json (+ .sig)      what lamina-update downloaded; signed with Lamina's update key, and
 #                               it carries the SHA-256 of SHA256SUMS ("files_sha256")
-# At every boot the chosen version is re-checked: signature, file list, every file's SHA-256, and
-# nothing extra. A version that fails is not used (rollback to the previous good one).
+# At every boot the chosen version is re-checked before anything of ours starts: signature, the
+# signed file list, nothing missing and nothing extra (a few ms). Every file's SHA-256 (the slow
+# part: ~0.4 s) is checked after our first screen instead, at idle priority, by
+# lamina-layer-verify.service (lamina-layer --deferred); a clean result is kept as a stamp in
+# /var/lib/lamina/update/verified/<version> (the signed file list's SHA-256 + every file's inode,
+# size and mtime), so a layer is hashed again only when a file was touched or the stamp is 7 days
+# old. If the deferred pass finds a changed file, the next boot checks every file BEFORE it starts
+# anything (as for a new layer) and goes back to the previous good version.
+# A version that fails is not used (rollback to the previous good one).
 # /opt/lamina is a read-only bind mount of the chosen folder, so nothing at runtime can change
 # verified files; the base's paths (/usr/lib/lamina, /usr/local/bin/lamina-stream, ...) point into it.
 #
@@ -21,15 +28,17 @@
 # A new version gets at most 2 boots to bring up our first screen (lamina-guard checks); after that
 # it goes on the "bad" list (/var/lib/lamina/update/bad, never tried again) and GOOD runs again.
 #
-#   lamina-layer --check DIR    only check one layer folder (lamina-update uses this; exit 0 = good)
+#   lamina-layer --check DIR    only check one layer folder, every file (lamina-update uses this;
+#                               exit 0 = good)
+#   lamina-layer --deferred     every file of the version this boot runs (lamina-layer-verify.service)
 set -u
 U=/var/lib/lamina/update
 L=/var/lib/lamina/layers
 KEY=${LAMINA_UPDATE_KEY:-/usr/share/lamina-base/update.pub.pem}
 why=""
 
-check_layer() {   # DIR: the folder's files are exactly what its (signed) manifest says
-    local d=$1 v want listed present
+check_layer() {   # DIR [quick]: the folder's files are exactly what its (signed) manifest says
+    local d=$1 mode=${2:-full} v want listed present
     v=$(basename "$d")
     [ "$(cat "$d/VERSION" 2>/dev/null)" = "$v" ] || { why="its VERSION file does not say v$v"; return 1; }
     [ -s "$d/SHA256SUMS" ] || { why="it has no SHA256SUMS"; return 1; }
@@ -48,9 +57,24 @@ check_layer() {   # DIR: the folder's files are exactly what its (signed) manife
     listed=$(sed -n 's/^[0-9a-f]\{64\}  //p' "$d/SHA256SUMS" | LC_ALL=C sort)
     present=$(cd "$d" && find . -type f ! -path ./manifest.json ! -path ./manifest.json.sig ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
     [ "$listed" = "$present" ] || { why="files were added or removed"; return 1; }
-    (cd "$d" && sha256sum --quiet --strict -c SHA256SUMS >/dev/null 2>&1) || { why="a file was changed"; return 1; }
+    if [ "$mode" = full ]; then
+        (cd "$d" && sha256sum --quiet --strict -c SHA256SUMS >/dev/null 2>&1) || { why="a file was changed"; return 1; }
+    fi
     [ -x "$d/libexec/lamina-start" ] && [ -r "$d/etc/defaults.conf" ] || { why="it is incomplete"; return 1; }
     return 0
+}
+
+fingerprint() {   # DIR: the signed file list + every file's inode, size and mtime
+    { sha256sum < "$1/SHA256SUMS"; (cd "$1" && find . -type f -printf '%i %s %T@ %P\n' | LC_ALL=C sort); } |
+        sha256sum | cut -d' ' -f1
+}
+stamp_ok() {      # VERSION: a full check found exactly these files clean, less than 7 days ago
+    local s="$U/verified/$1"
+    [ -s "$s" ] && [ -n "$(find "$s" -mtime -7 2>/dev/null)" ] && [ "$(cat "$s")" = "$(fingerprint "$L/$1")" ]
+}
+stamp() {         # VERSION: its files were just checked, every one
+    mkdir -p "$U/verified"
+    fingerprint "$L/$1" > "$U/verified/$1.tmp" && mv -f "$U/verified/$1.tmp" "$U/verified/$1"
 }
 
 if [ "${1:-}" = --check ]; then
@@ -77,17 +101,48 @@ mark() {   # the journal; and the QEMU test port, which udev may not have made y
 }
 get() { sed -n "s/^$1=\([0-9A-Za-z._-]*\)\$/\1/p" "$U/state" 2>/dev/null | tail -1; }
 is_bad() { grep -qxF -- "$1" "$U/bad" 2>/dev/null; }
-checked=""
+
+if [ "${1:-}" = --deferred ]; then
+    # every file of the version this boot runs, once our first screen is up (or after 2 minutes):
+    # never in the way of the boot. Runs at idle CPU and disk priority (lamina-layer-verify.service).
+    v=$(cat /run/lamina/layer-verify 2>/dev/null)
+    [ -n "$v" ] && [ -d "$L/$v" ] || exit 0
+    for _ in $(seq 240); do [ -e /run/lamina/ui/healthy ] && break; sleep 0.5; done
+    t0=$(date +%s%N)
+    signed=""
+    if check_layer "$L/$v"; then
+        stamp "$v"
+        mark "layer: v$v every file checked after the first screen ($signed, $(wc -l < "$L/$v/SHA256SUMS") files, $(( ($(date +%s%N) - t0) / 1000000 )) ms): clean"
+    else
+        rm -f "$U/verified/$v"
+        : > "$U/fullcheck"
+        sync
+        mark "layer: v$v $why (found after start); the next start checks every file first and goes back if needed"
+    fi
+    for s in "$U"/verified/*; do [ -e "$s" ] && [ ! -d "$L/${s##*/}" ] && rm -f "$s"; done
+    rm -f /run/lamina/layer-verify
+    exit 0
+fi
+
+checked=""; full=""; clean=""
 valid() {   # version $1 is there and its files check out (each version is checked once per boot)
     [ -n "$1" ] && [ -d "$L/$1" ] || { why="it is not on disk"; return 1; }
     case " $checked " in *" $1 "*) return 0 ;; esac
-    local t0 ms
+    local t0 ms mode=quick how
     t0=$(date +%s%N)
     signed=""
-    check_layer "$L/$1" || return 1
+    if [ -e "$U/fullcheck" ]; then
+        mode=full; how="every file (a file was changed since the last start)"
+    elif stamp_ok "$1"; then
+        clean="$clean $1"; how="signature and file list; every file was clean at the last full check"
+    else
+        how="signature and file list; every file after the first screen"
+    fi
+    check_layer "$L/$1" $mode || return 1
     ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-    mark "layer: v$1 files checked ($signed, $(wc -l < "$L/$1/SHA256SUMS") files, $ms ms)"
+    mark "layer: v$1 files checked ($signed, $(wc -l < "$L/$1/SHA256SUMS") files, $ms ms; $how)"
     checked="$checked $1"
+    [ $mode = quick ] || full="$full $1"
 }
 fail() {   # version $1 can't be used: never try it again
     is_bad "$1" || echo "$1" >> "$U/bad"
@@ -159,6 +214,12 @@ if ! mount --bind "$L/$pick" /opt/lamina || ! mount -o remount,bind,ro /opt/lami
 fi
 ldconfig
 mark "layer: v$pick (read-only at /opt/lamina)"
+# every file's SHA-256: done just now (a full check), or clean at the last one, or after the first
+# screen (lamina-layer-verify.service)
+case " $full " in
+    *" $pick "*) stamp "$pick"; rm -f "$U/fullcheck" ;;
+    *) case " $clean " in *" $pick "*) ;; *) echo "$pick" > /run/lamina/layer-verify ;; esac ;;
+esac
 # a layer may need a little setup of its own at boot (only volatile things, under /run)
 if [ -x /opt/lamina/libexec/layer-boot ]; then
     /opt/lamina/libexec/layer-boot || mark "layer: layer-boot failed (rc=$?)"
