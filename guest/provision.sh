@@ -229,7 +229,10 @@ echo "== Lamina Link: our own private network (Headscale), in VMs and on real la
 # the control protocol goes over a WebSocket (Lamina Link's control server sits behind
 # Cloudflare, which only passes WebSocket upgrades). They are part of the Lamina layer (updatable);
 # the base keeps Tailscale's systemd unit and its defaults file.
-cp -a /root/ts-root/. /
+# (files one by one: "cp -a dir/. /" would also copy the build runner's owner and mode onto /,
+# /etc and /etc/systemd themselves; found by the optimiser)
+install -m 0644 /root/ts-root/etc/systemd/system/tailscaled.service /etc/systemd/system/tailscaled.service
+install -m 0644 /root/ts-root/etc/default/tailscaled /etc/default/tailscaled
 rm -rf /root/ts-root
 ln -sfn /opt/lamina/link/tailscaled /usr/sbin/tailscaled
 ln -sfn /opt/lamina/link/tailscale /usr/bin/tailscale
@@ -307,6 +310,13 @@ else
     rm -f /etc/grub.d/01_lamina_lock
 fi
 grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
+
+echo "== the system's own folders belong to root (earlier images had / owned by the CI runner's user)"
+chown root:root / /etc /etc/systemd /etc/systemd/system /etc/default /usr /usr/local /usr/local/bin /usr/local/etc /usr/local/share /var /var/lib /opt
+chmod 0755 / /etc /etc/systemd /etc/systemd/system /etc/default /usr /usr/local /usr/local/bin /usr/local/etc /usr/local/share /var /var/lib /opt
+for d in / /etc /etc/systemd/system /usr /var/lib /opt; do
+    [ "$(stat -c '%u:%g %a' "$d")" = "0:0 755" ] || { echo "FATAL: $d is $(stat -c '%u:%g %a' "$d")"; exit 1; }
+done
 
 echo "== tidy"
 umount /opt/lamina
