@@ -15,14 +15,39 @@ ME_SHA256=bacbccd15ac01708f35da553eb1bcdccbc887545a6cf2bfcea3e87031dc7276c
 mkdir -p dl work
 [ -f dl/me.tar.xz ] || curl -fsSL -o dl/me.tar.xz "$ME_URL"
 echo "$ME_SHA256  dl/me.tar.xz" | sha256sum -c -
-rm -rf work/me-root work/me-src; mkdir -p work/me-root work/me-src
-docker run --rm -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v "$PWD/engine:/engine:ro" debian:trixie bash -euxo pipefail -c '
+# Our own FFmpeg (LGPL-2.1+): the same release as Debian 13's libavcodec61 (7.1.5, so the H.264/HEVC
+# decoders behave the same), built with ONLY what lamina-stream uses: the H.264 + HEVC decoders and
+# parsers, libavutil, libswscale. Debian's libavcodec61 drags in every encoder and codec library
+# (x265, SVT-AV1, aom, codec2, rsvg, ...): ~135 MB on disk for two decoders. It also leaves room for
+# the hardware decoders an ARM laptop needs (V4L2 request API / rkmpp), which Debian's build lacks.
+FF_VER=7.1.5
+FF_SHA256=de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f   # = Debian's ffmpeg_7.1.5.orig.tar.xz
+[ -f dl/ffmpeg.tar.xz ] || curl -fsSL -o dl/ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FF_VER.tar.xz"
+echo "$FF_SHA256  dl/ffmpeg.tar.xz" | sha256sum -c -
+rm -rf work/me-root work/me-src work/ff-src; mkdir -p work/me-root work/me-src work/ff-src
+docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v "$PWD/engine:/engine:ro" debian:trixie bash -euxo pipefail -c '
   APT="-o Acquire::Retries=3"
   apt-get $APT update
-  apt-get $APT install -y --no-install-recommends build-essential cmake pkg-config xz-utils ca-certificates patch \
+  apt-get $APT install -y --no-install-recommends build-essential cmake pkg-config xz-utils ca-certificates patch nasm \
       libopus-dev libexpat1-dev libssl-dev libavahi-client-dev libcurl4-openssl-dev libevdev-dev \
-      libudev-dev libavcodec-dev libavutil-dev libswscale-dev libsdl2-dev uuid-dev \
+      libudev-dev libsdl2-dev uuid-dev \
       libdrm-dev libfreetype-dev libasound2-dev ffmpeg
+  # (the ffmpeg command line is only for recording the self-test clip below; nothing links Debian libav*)
+  ! ls /usr/include/*/libavcodec /usr/include/libavcodec >/dev/null 2>&1 || { echo "Debian libavcodec headers present"; exit 1; }
+  tar -C /work/ff-src --strip-components=1 -xf /dl/ffmpeg.tar.xz
+  FF_CONF="--prefix=/usr/local --enable-shared --disable-static --disable-programs --disable-doc --disable-debug
+    --disable-autodetect --disable-everything --disable-network --enable-pthreads
+    --disable-avformat --disable-avdevice --disable-avfilter --disable-swresample --disable-postproc
+    --enable-decoder=h264,hevc --enable-parser=h264,hevc --enable-libdrm"
+  (cd /work/ff-src && ./configure $FF_CONF && make -j"$(nproc)" && make install && make install DESTDIR=/work/me-root) 2>&1 | tail -25
+  ldconfig
+  rm -rf /work/me-root/usr/local/include /work/me-root/usr/local/lib/pkgconfig /work/me-root/usr/local/share/ffmpeg
+  # LGPL: the licence, the exact source and how it was configured travel inside the image
+  FD=/work/me-root/usr/share/doc/lamina-stream/ffmpeg
+  mkdir -p $FD
+  cp /work/ff-src/COPYING.LGPLv2.1 /work/ff-src/LICENSE.md $FD/
+  printf "FFmpeg %s (LGPL-2.1-or-later), unmodified: https://ffmpeg.org/releases/ffmpeg-%s.tar.xz\nsha256 %s\nconfigured with: %s\n" \
+    "$FF_VER" "$FF_VER" "$(sha256sum /dl/ffmpeg.tar.xz | awk "{print \$1}")" "$(echo $FF_CONF)" > $FD/SOURCE
   tar -C /work/me-src -xf /dl/me.tar.xz
   for p in /engine/patches/*.patch; do
     echo "== applying $p"
@@ -51,7 +76,8 @@ docker run --rm -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v "$PWD/engine:/engine
   # the self-test clip: noise on the lower half makes the encoder spend the whole 20 Mbps (a
   # busy picture); the upper half is mostly still, like a desktop (exercises changed-bands mode)
   mkdir -p /work/me-root/usr/share/lamina
-  ffmpeg -hide_banner -loglevel error -f lavfi \
+  # Debian's ffmpeg command with Debian's own libraries (ours have the same sonames and no encoders)
+  LD_LIBRARY_PATH=/usr/lib/$(gcc -dumpmachine) ffmpeg -hide_banner -loglevel error -f lavfi \
     -i "testsrc2=size=1920x1080:rate=60,split[a][b];[b]crop=1920:540:0:540,noise=alls=12:allf=t+u[n];[a][n]overlay=0:540,format=yuv420p" -frames:v 240 \
     -c:v libx264 -profile:v high -preset veryfast -tune zerolatency -bf 0 -refs 1 -g 240 -keyint_min 240 \
     -sc_threshold 0 -x264-params "slices=4:nal-hrd=cbr" -b:v 20M -maxrate 20M -minrate 20M -bufsize 333k \
