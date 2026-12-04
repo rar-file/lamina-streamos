@@ -178,6 +178,18 @@ jobs:
           Start-Sleep 20
           if (Test-Path "$env:ProgramData\Lamina Host\hostlink.log") { Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 15 } else { 'no hostlink.log' }
 
+      - name: "CI timing: lock on leave after 60 s (the test's Laminas come one after another)"
+        run: |
+          # the product locks 20 s after a streaming Lamina has gone; here the next test Lamina needs
+          # ~20 s to boot and connect, and a locked Windows refuses display mode changes (Sunshine:
+          # "Display device configuration API is temporarily unavailable"), so 60 s while testing
+          $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\LaminaLink'
+          $p = (Get-ItemProperty $k).ImagePath
+          Set-ItemProperty $k -Name ImagePath -Value "$p -lock-after 60s"
+          Restart-Service LaminaLink
+          Start-Sleep 5
+          (Get-Service LaminaLink).Status
+
       - name: "Lamina Cam (info until the Lamina side is in the image): the camera is there for a call app"
         continue-on-error: true
         run: |
@@ -224,27 +236,12 @@ jobs:
           Get-Content "$env:ProgramData\Lamina Host\lamina-cam.log" -Tail 8
           if ($rc -ne 0) { throw "camread exit code $rc" }
 
-      - name: The virtual display at the Lamina's size; then lock the screen mid-stream
+      - name: "The virtual display at the Lamina's size (mid-stream); Sunshine listens on this PC only"
         run: |
-          Start-Sleep 30
+          Start-Sleep 15
           $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
-          Select-String -Path $log -Pattern 'Desktop resolution|Display refresh rate|configuration applied|Capture size|Remapping|encoder|Encoder' | Select-Object -Last 12 | ForEach-Object Line
+          Select-String -Path $log -Pattern 'Desktop resolution|Display refresh rate|configuration applied|Capture size' | Select-Object -Last 8 | ForEach-Object Line
           $want = $env:CLIENT_RES
-          if (-not (Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet)) { "NOTE: no capture at $want yet" }
-          "$(Get-Date -Format o) locking the screen"
-          rundll32.exe user32.dll,LockWorkStation
-          Start-Sleep 5
-          if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue)) {
-            # this step may not run in the desktop's session: lock it from a task in that session
-            $u = (Get-CimInstance Win32_ComputerSystem).UserName
-            "lock via a task as $u"
-            schtasks /create /f /tn LaminaCiLock /tr "rundll32.exe user32.dll,LockWorkStation" /sc once /st 23:59 /ru $u /it | Out-Host
-            schtasks /run /tn LaminaCiLock | Out-Host
-            Start-Sleep 5
-            schtasks /delete /f /tn LaminaCiLock | Out-Host
-          }
-          $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
-          "$(Get-Date -Format o) locked: $locked"
           # mid-stream (the stream's UDP sockets are open now): Sunshine listens on this PC only;
           # only Lamina Link brings a Lamina in
           $sp = (Get-Process sunshine -ErrorAction Stop | Select-Object -First 1).Id
@@ -255,15 +252,11 @@ jobs:
           if ($socks.Count -lt 3) { throw "too few Sunshine sockets seen ($($socks.Count)): is it running?" }
           if ($open.Count) { throw "Sunshine listens beyond this PC: $($open -join ', ')" }
           "Sunshine listens on this PC only ($($socks.Count) sockets, all 127.0.0.1)"
-          "LOCKED=$locked" | Add-Content $env:GITHUB_ENV
           $res = Select-String -Path $log -Pattern "Desktop resolution \[$want\]" -Quiet
           $hz = (Select-String -Path $log -Pattern 'Display refresh rate \[(\d+)Hz\]' | Select-Object -Last 1).Matches.Groups[1].Value
           "capture at the Lamina's size ($want), measured mid-stream: $res, at $hz Hz"
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
-          "CAPTURED_MAIN=$want@$hz" | Add-Content $env:GITHUB_ENV   # the size check below counts it (the log is rewritten later)
-          Start-Sleep 130                     # the client samples for 150 s from the stream's start
-          Select-String -Path $log -Pattern 'Desktop resolution|CLIENT|Error|error|Warning' | Select-Object -Last 15 | ForEach-Object Line
-
+          "CAPTURED_MAIN=$want@$hz" | Add-Content $env:GITHUB_ENV
 
       - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
         timeout-minutes: 16
@@ -287,16 +280,48 @@ jobs:
             Start-Sleep 5
           } while (((Get-Date) - $t0).TotalMinutes -lt 14)
           Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 10 | ForEach-Object Line
-          Select-String -Path $hl -Pattern 'lock' | Select-Object -Last 8 | ForEach-Object Line   # lock on leave
-          if (-not (Select-String -Path $hl -Pattern 'lock: locked session \d+ \(its own lock screen' -Quiet)) {
-            throw "lock on leave did not lock the user's own session (see the lines above)"
-          }
           "captured sizes: $(($seen.Keys | Sort-Object) -join ', '); with refresh: $(($rates.Keys | Sort-Object) -join ', ')"
           foreach ($r in $want) {
             $asked = Select-String -Path $hl -Pattern "asks $r@\d+: ok" -Quiet
             "$r : the Lamina asked for it and Lamina Host made it: $asked; Sunshine captured it: $($seen.ContainsKey($r))"
           }
           if ($missing) { throw "never captured at: $($missing -join ', ')" }
+          # the next Lamina is the last one: the lock test
+          "CONNECTS_BEFORE_LOCK=$(@(Select-String -Path $log -Pattern 'CLIENT CONNECTED').Count)" | Add-Content $env:GITHUB_ENV
+
+      - name: "The last Lamina: the PC locks mid-stream and the picture goes on; when the Lamina has gone, lock on leave locks the user's own session"
+        timeout-minutes: 14
+        run: |
+          $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          $t0 = Get-Date
+          while (@(Select-String -Path $log -Pattern 'CLIENT CONNECTED').Count -le [int]$env:CONNECTS_BEFORE_LOCK -and ((Get-Date) - $t0).TotalMinutes -lt 8) { Start-Sleep 3 }
+          "$(Get-Date -Format o) the last Lamina streams"
+          Start-Sleep 25
+          "$(Get-Date -Format o) locking the screen"
+          rundll32.exe user32.dll,LockWorkStation
+          Start-Sleep 5
+          if (-not (Get-Process LogonUI -ErrorAction SilentlyContinue)) {
+            # this step may not run in the desktop's session: lock it from a task in that session
+            $u = (Get-CimInstance Win32_ComputerSystem).UserName
+            "lock via a task as $u"
+            schtasks /create /f /tn LaminaCiLock /tr "rundll32.exe user32.dll,LockWorkStation" /sc once /st 23:59 /ru $u /it | Out-Host
+            schtasks /run /tn LaminaCiLock | Out-Host
+            Start-Sleep 5
+            schtasks /delete /f /tn LaminaCiLock | Out-Host
+          }
+          $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+          "$(Get-Date -Format o) locked: $locked"
+          "LOCKED=$locked" | Add-Content $env:GITHUB_ENV
+          # lock on leave: once this Lamina has gone (the client samples 150 s), the PC locks the
+          # user's own session (Sunshine keeps running)
+          $n0 = @(Select-String -Path $hl -Pattern 'lock: locked session').Count
+          $t1 = Get-Date
+          while (@(Select-String -Path $hl -Pattern 'lock: locked session').Count -le $n0 -and ((Get-Date) - $t1).TotalMinutes -lt 8) { Start-Sleep 5 }
+          Select-String -Path $hl -Pattern 'lock' | Select-Object -Last 6 | ForEach-Object Line
+          if (-not (Select-String -Path $hl -Pattern 'lock: locked session \d+ \(its own lock screen' -Quiet)) {
+            throw "lock on leave did not lock the user's own session (see the lines above)"
+          }
 
       - name: "Pairing by pattern (info): Lamina Link answered and opened its window in the user's session"
         if: always()
@@ -383,11 +408,48 @@ jobs:
           IMG=$(ls "$PWD"/usb/*.img | head -1)
           qemu-img create -q -f qcow2 -b "$IMG" -F raw client.qcow2
           python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
-            --tag ci-host --pin-fallback --stream-samples 150 \
+            --tag ci-host --pin-fallback --stream-samples 45 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
             --expect "video: the PC sends $CLIENT_RES, exactly this screen's size" \
             || { rm -f override.conf; exit 1; }
           rm -f override.conf
+          cat out/ci-host-samples.txt
+
+      - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          rc=0
+          for R in $CLIENT_RES_MORE; do
+            (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+              "$CI_KEY" "$LINK_NAME" "$PIN" "$R" > override-size.conf)
+            python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$R" --override override-size.conf \
+              --tag "size-$R" --no-shots --stream-samples 20 \
+              --expect "streaming" --expect "screen: the PC's screen is now $R@" --expect "video: the PC sends $R, exactly this screen's size" \
+              || { rc=1; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; }
+            rm -f override-size.conf
+            grep -h "display: \|screen: \|video: the PC sends" "out/size-$R-markers.log" | cut -c1-160
+          done
+          grep -h "screen: \|video: the PC sends" out/ci-host-markers.log | cut -c1-160
+          rm -f override-size.conf
+          # each size is a new Lamina session right after the last one: it must connect at its first
+          # launch (a new mode restarts the virtual display just before it)
+          fails=$(cat out/size-*-markers.log | grep -c "stream: launch failed" || true)
+          echo "first launches that failed: $fails"
+          [ "$fails" -eq 0 ] || rc=1
+          exit $rc
+
+      - name: "The last Lamina: the PC locks mid-stream; the picture goes on (numbers only)"
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+            "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" > override-lock.conf)
+          python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$CLIENT_RES" --override override-lock.conf \
+            --tag lock --no-shots --stream-samples 150 --expect "streaming" \
+            || { rm -f override-lock.conf; exit 1; }
+          rm -f override-lock.conf
+          cp out/lock-samples.txt out/ci-host-samples.txt
           cat out/ci-host-samples.txt
           python3 - <<'PY'
           rows = [l for l in open("out/ci-host-samples.txt") if "mean=" in l]
@@ -407,31 +469,6 @@ jobs:
           print("the desktop and the lock screen both show (no black picture)")
           PY
 
-      - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
-        env:
-          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
-        run: |
-          rc=0
-          for R in $CLIENT_RES_MORE; do
-            (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
-              "$CI_KEY" "$LINK_NAME" "$PIN" "$R" > override-size.conf)
-            python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$R" --override override-size.conf \
-              --tag "size-$R" --no-shots --stream-samples 20 \
-              --expect "streaming" --expect "screen: the PC's screen is now $R@" --expect "video: the PC sends $R, exactly this screen's size" \
-              || { rc=1; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; }
-            rm -f override-size.conf
-            grep -h "display: \|screen: \|video: the PC sends" "out/size-$R-markers.log" | cut -c1-160
-          done
-          grep -h "screen: \|video: the PC sends" out/ci-host-markers.log | cut -c1-160
-          rm -f override-size.conf
-          # each size is a Lamina coming back after lock on leave locked the PC: it must connect at
-          # its first launch (before v0.7.4 the PC's session was disconnected, Sunshine restarted
-          # and the first launch failed: ~25 s more)
-          fails=$(cat out/size-*-markers.log | grep -c "stream: launch failed" || true)
-          echo "launches that failed after the PC had locked itself: $fails"
-          [ "$fails" -eq 0 ] || rc=1
-          exit $rc
-
       - name: "No secrets in the client's results"
         id: nosecrets
         if: always()
@@ -439,7 +476,7 @@ jobs:
           NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
           LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
-          rm -f override.conf
+          rm -f override.conf override-size.conf override-lock.conf
           python3 streamos/build/no_secrets.py out
 
       - name: Upload the client's results (numbers, our own screens, logs)
