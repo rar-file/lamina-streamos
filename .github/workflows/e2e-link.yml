@@ -31,14 +31,12 @@ jobs:
         run: nproc; free -m; df -h / | tail -1
 
       - id: key
-        run: echo "key=e2elink-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh', 'build/e2e_link_hostlink.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=e2elink-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
 
       - id: cache
         uses: actions/cache/restore@v4
         with:
-          path: |
-            work/lamina.qcow2
-            work/link/out/lamina-hostlink
+          path: work/lamina.qcow2
           key: ${{ steps.key.outputs.key }}
 
       - name: Enable KVM
@@ -60,7 +58,7 @@ jobs:
           done
           sudo apt-get remove -y passt || true
 
-      - name: Build the image (no Lamina Link key inside) and lamina-hostlink for Linux
+      - name: Build the image (no Lamina Link key inside)
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           LAMINA_HOST: 192.0.2.1
@@ -70,16 +68,16 @@ jobs:
           LAMINA_BITRATE: "10000"
         run: |
           bash build/build.sh
-          bash build/e2e_link_hostlink.sh
-          python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
+          python3 build/no_secrets.py work/lamina.qcow2 work/provision.log   # the cache holds no key either
 
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            work/lamina.qcow2
-            work/link/out/lamina-hostlink
+          path: work/lamina.qcow2
           key: ${{ steps.key.outputs.key }}
+
+      - name: lamina-hostlink for Linux (only the features it uses, and every feature to compare)
+        run: bash build/e2e_link_hostlink.sh
 
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
@@ -102,6 +100,20 @@ jobs:
           # video packets are full size and loss hits real frames (a still desktop sends almost nothing)
           (DISPLAY=:99 SDL_AUDIODRIVER=dummy nohup ffplay -hide_banner -loglevel error -an -noborder -left 0 -top 0 \
              -x 1280 -y 720 -f lavfi -i "testsrc2=size=1280x720:rate=60,noise=alls=14:allf=t" > work/ffplay.log 2>&1 &)
+          # idle cost, joined and nobody streaming: first lamina-hostlink with every Tailscale feature
+          # (as shipped before; named so no Lamina picks it), then the trimmed one the test uses
+          K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
+          (umask 077; mkdir -p work/hlfull; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$K" > work/hlfull/key)
+          nohup work/link/out/lamina-hostlink-full -dir work/hlfull/state -hostname measure-full -login-server http://127.0.0.1:8080 \
+            -authkey-file work/hlfull/key -stats "" -target 127.0.0.1 -log "$PWD/out/e2e-link/hostlink-full.log" \
+            > out/e2e-link/hostlink-full.stderr 2>&1 &
+          for i in $(seq 60); do grep -q "on Lamina Link as" out/e2e-link/hostlink-full.log 2>/dev/null && break; sleep 1; done
+          rm -f work/hlfull/key
+          sleep 20
+          sudo python3 build/e2e_link_idle.py 120 hostlink-every-feature out/e2e-link lamina-hostlink sunshine
+          echo "state folder (every feature):"; sudo ls -la work/hlfull/state || true
+          pkill -f lamina-hostlink-full || true
+          sleep 2
           K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
           (umask 077; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$K" > work/hl/key)
           nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
@@ -110,6 +122,10 @@ jobs:
           for i in $(seq 60); do grep -q "on Lamina Link as" out/e2e-link/hostlink.log 2>/dev/null && break; sleep 1; done
           rm -f work/hl/key
           cat out/e2e-link/hostlink.log
+          sleep 20
+          sudo python3 build/e2e_link_idle.py 120 hostlink-trimmed out/e2e-link lamina-hostlink sunshine
+          echo "state folder (trimmed):"; sudo ls -la work/hl/state || true
+          sudo chown -R "$(id -u)" out/e2e-link
           (bash build/ci_sunshine.sh pin 4242 3000 > out/e2e-link/acceptpin.log 2>&1 &)
           sleep 3; pgrep -a ffplay || { cat work/ffplay.log; echo "no test picture"; exit 1; }
 
