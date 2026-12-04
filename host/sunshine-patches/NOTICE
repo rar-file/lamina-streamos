@@ -36,5 +36,10 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         ssl::detail::io<shutdown_op> <- ~SunshineHTTPS). The connection is now simply closed
         (every reply states its length, so clients lose nothing).
 
+  0005  A still screen at the client's own frame rate (video.cpp). Sunshine re-sends frames on a
+        still screen to keep a minimum frame rate, which by default was half the client's: a
+        Lamina's picture dropped to ~30 fps whenever little moved (the owner, 4 Dec 2026). With
+        minimum_fps_target 0 (the default) it is now the client's own rate.
+
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.

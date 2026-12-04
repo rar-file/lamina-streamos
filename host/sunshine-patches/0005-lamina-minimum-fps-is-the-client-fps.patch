@@ -1,0 +1,13 @@
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -2431,7 +2431,9 @@
+     });
+ 
+     // set max frame time based on client-requested target framerate.
+-    double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (config.framerate / 2);
++    // Lamina: by default (minimum_fps_target 0) a still screen goes out at the client's own frame
++    // rate, not half of it (half halved a Lamina's frame rate whenever little moved; owner, 4 Dec 2026)
++    double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : config.framerate;
+     std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
+     BOOST_LOG(info) << "Minimum FPS target set to ~"sv << minimum_fps_target << "fps ("sv << max_frametime.count() << "ms)"sv;
+ 
