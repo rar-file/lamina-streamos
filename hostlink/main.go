@@ -52,6 +52,9 @@ func main() {
 	stats := flag.String("stats", "100.73.177.8:47901", "where the stats receiver listens (Lamina's 5-second reports, tcp 47901); empty = off")
 	sunCreds := flag.String("sunshine-creds", "", "file with SUNSHINE_USER= / SUNSHINE_PASS= lines: lets Lamina Host accept pairings (copy the pattern); empty = off")
 	sunCA := flag.String("sunshine-ca", "", "Sunshine's config/credentials/cacert.pem, to pin its web API's TLS")
+	lockOn := flag.Bool("lock-on-leave", true, "lock this PC when its Lamina's lid closes, or when a Lamina that was streaming is gone for -lock-after")
+	lockAfter := flag.Duration("lock-after", 20*time.Second, "how long a streaming Lamina may be silent before this PC locks")
+	lockCmd := flag.String("lock-cmd", "", "lock with this command instead (no shell), e.g. \"loginctl lock-sessions\" on a Linux PC")
 	tryWindow := flag.Bool("try-window", false, "show the pairing window once with the demo pattern 101011100 (top row: left and right; middle: centre and right; bottom: left), print the result, exit")
 	flag.Parse()
 	if *tryWindow {
@@ -114,6 +117,22 @@ func main() {
 		}
 	}
 	log.Printf("on Lamina Link as %s (%s)", *name, ip4)
+	lc, err := s.LocalClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+	// lock on leave: this PC locks when its Lamina's lid closes or the Lamina vanishes
+	pres := newPresence(*lockOn, *lockAfter, lockScreen(*lockCmd))
+	pres.nameOf = func(ip string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if who, err := lc.WhoIs(ctx, ip); err == nil && who.Node != nil {
+			return who.Node.Hostinfo.Hostname()
+		}
+		return ""
+	}
+	go pres.run()
+	log.Printf("lock: %s", pres.mode())
 
 	// With a port offset (a second Sunshine), listen on the standard ports (the first request
 	// always goes to 47989) AND on that Sunshine's own ports, which it hands out itself (HTTPS
@@ -135,7 +154,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("udp %d: %v", p+off, err)
 			}
-			go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset})
+			go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset}, pres.packet)
 		}
 	}
 	if *stats != "" {
@@ -147,24 +166,25 @@ func main() {
 	}
 	log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
 
-	lc, err := s.LocalClient()
-	if err != nil {
-		log.Fatal(err)
-	}
-	// Lamina Host pairing (copy the pattern): on Lamina Link only, tcp 47903
+	// Lamina Host on tcp 47903 (Lamina Link only): /v1/lock (lid closed), /v1/pair (copy the pattern)
+	mux := http.NewServeMux()
+	mux.Handle("/v1/lock", &lockHandler{pres: pres, caller: func(ctx context.Context, remote string) (string, bool) {
+		return laminaCaller(ctx, lc, remote)
+	}})
 	if *sunCreds != "" {
 		sun, err := newSunshine(*sunCreds, *sunCA)
 		if err != nil {
 			log.Printf("pairing off: %v", err)
 		} else {
-			ln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
-			if err != nil {
-				log.Fatalf("tcp %d: %v", pairPort, err)
-			}
-			go http.Serve(ln, &pairer{lc: lc, sun: sun})
+			mux.Handle("/v1/pair", &pairer{lc: lc, sun: sun})
 			log.Printf("pairing: Lamina Host answers on tcp %d (Lamina Link only; copy the pattern)", pairPort)
 		}
 	}
+	hln, err := s.Listen("tcp", fmt.Sprintf(":%d", pairPort))
+	if err != nil {
+		log.Fatalf("tcp %d: %v", pairPort, err)
+	}
+	go http.Serve(hln, mux)
 	for {
 		report(ctx, lc)
 		time.Sleep(30 * time.Second)
@@ -246,10 +266,11 @@ func closeWrite(c net.Conn) {
 
 // One local UDP socket per remote (Lamina) address, so Sunshine sees a stable peer per client
 // and its replies find their way back.
-func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
+func serveUDP(pc net.PacketConn, to *net.UDPAddr, seen func(ip string)) {
 	type sess struct {
 		local          *net.UDPConn
 		last           time.Time
+		lastSeen       time.Time     // last time the presence tracker heard of it
 		pkts, bytes    atomic.Uint64 // PC -> Lamina, since the last report
 		werr           atomic.Uint64 // sends into Lamina Link that failed
 		peakPkts, peak atomic.Uint64 // the busiest 100 ms in the report window
@@ -338,7 +359,16 @@ func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
 			}(s, raddr)
 		}
 		s.last = time.Now()
+		tell := s.last.Sub(s.lastSeen) > 500*time.Millisecond
+		if tell {
+			s.lastSeen = s.last
+		}
 		mu.Unlock()
+		if tell && seen != nil { // a Lamina is streaming (lock on leave)
+			if ua, ok := raddr.(*net.UDPAddr); ok {
+				seen(ua.IP.String())
+			}
+		}
 		s.local.Write(buf[:n])
 	}
 }

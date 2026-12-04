@@ -5,6 +5,7 @@
 #   work/link/out/tailscaled, tailscale     for the image (linux/amd64)
 #   work/link/out/lamina-hostlink.exe       the PC's side (windows/amd64, tsnet)
 #   work/link/out/linkprobe.exe             a quick end-to-end check
+#   work/link/out/lamina-hostlink           the same PC side for a Linux PC (a Lamina cloud PC; CI)
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 TS_VER=1.104.7
@@ -25,9 +26,10 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscale ./cmd/tailscale
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
-  go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules
+  go test -count=1 .                                        # Lamina Host rules: pairing, lock on leave
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink .   # a Linux PC (cloud PC, CI)
   rm -rf tailscale-src
   chmod -R a+rwX /repo/work/link
 '
