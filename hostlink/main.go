@@ -37,7 +37,7 @@ import (
 // Sunshine's ports (base 47989): HTTPS 47984, HTTP 47989, RTSP 48010 (TCP);
 // video 47998, control 47999, audio 48000, mic 48002 (UDP). 48010/udp is harmless if unused.
 var tcpPorts = []int{47984, 47989, 48010}
-var udpPorts = []int{47998, 47999, 48000, 48002, 48010}
+var udpPorts = []int{47998, 47999, 48000, 48002, 48010, 47910} // + 47910: the Lamina's mic and camera (lamina-calls -> lamina-cam.exe)
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "-pair-window" {
