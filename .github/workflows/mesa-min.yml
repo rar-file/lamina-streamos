@@ -1,0 +1,63 @@
+name: mesa-min
+
+# EXPERIMENT (optimiser): how small can the Mesa for the Wi-Fi login page's browser be?
+# Debian 13's Mesa (libgbm1 libegl1 libegl-mesa0 mesa-libgallium) pulls LLVM; this builds Debian's
+# own Mesa source with only panfrost (+kmsro), virgl, svga and softpipe (no LLVM), on x86-64 and
+# arm64, proves it draws GLES2 through EGL with no GPU, and puts both side by side. Numbers only.
+# Started by a push to perf2/mesa-min.
+on:
+  push:
+    branches: [perf2/mesa-min]
+
+permissions:
+  contents: read
+
+jobs:
+  mesa-min:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Debian's own Mesa: what the four packages bring into a base without them"
+        run: |
+          mkdir -p work/mesa-min
+          docker run --rm debian:trixie bash -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -o Acquire::Retries=3 update -qq
+            pk=$(apt-get install --simulate --no-install-recommends libgbm1 libegl1 libegl-mesa0 mesa-libgallium | awk "/^Inst /{print \$2}")
+            for p in $pk; do
+              apt-cache show --no-all-versions "$p" | awk -v p="$p" "/^Installed-Size:/{s=\$2} /^Size:/{z=\$2} END{print s, z, p}"
+            done > /tmp/sizes
+            sort -rn /tmp/sizes | head -15 | awk "{printf \"%8d KB installed  %9d B download  %s\n\", \$1, \$2, \$3}"
+            awk "{s+=\$1; z+=\$2; n++} END{printf \"total: %d packages, %.1f MB installed, %.1f MB to download (.deb)\n\", n, s/1024, z/1048576}" /tmp/sizes
+            echo "(in a bare trixie container: the base already has some of the small ones, e.g. libdrm2, libexpat1, zlib1g)"
+          ' | tee work/mesa-min/debian-mesa.txt
+
+      - name: The small Mesa (Debian's source, our drivers only), built and smoke-tested
+        run: bash build/build_mesa_min.sh
+
+      - name: Results
+        if: always()
+        run: |
+          cat work/mesa-min/debian-mesa.txt || true
+          cat work/mesa-min/*/sizes.txt || true
+          cat work/mesa-min/*/files.txt || true
+
+      - name: "No secrets in the results (the repo is public)"
+        id: nosecrets
+        if: always()
+        run: python3 build/no_secrets.py work/mesa-min
+
+      - name: Upload the numbers
+        if: always() && steps.nosecrets.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-min-${{ matrix.runner }}
+          path: |
+            work/mesa-min/**/*.txt
+          retention-days: 14
