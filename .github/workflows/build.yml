@@ -294,7 +294,7 @@ jobs:
           t = open("out/test/extras-markers.log", errors="replace").read()
           steps = ["update: running v0.7.0", f"update: v{G} ready", f"layer: trying v{G}", "extras: lamina-test is not here yet",
                    f"update: v{G} confirmed", "extras: lamina-test download does not match", "extras: lamina-test ready",
-                   "extras-test: /usr/bin/hello says", "extras: in use: lamina-test (live)", f"update: v{X} ready",
+                   "extras: lamina-test ready", f"update: v{X} ready",
                    f"layer: v{X} failed its first start", "extras: in use: lamina-test (boot)", "extras-test: /usr/bin/hello says"]
           pos = 0
           for st in steps:
@@ -302,6 +302,11 @@ jobs:
               assert i >= 0, f"out of order or missing: {st!r}"
               pos = i + len(st)
               print("ok", st)
+          # used at once (live), before the broken version: the extra's own unit and lamina-extras both say so
+          # (in either order: they run side by side)
+          live = t[t.find("extras: lamina-test ready"):t.find(f"update: v{X} ready")]
+          assert "extras: in use: lamina-test (live)" in live and "extras-test: /usr/bin/hello says" in live, "the extra was not used at once"
+          print("ok the extra was used at once (live)")
           kb = [int(x) for x in re.findall(r"update: found v[0-9.]+ \((\d+) KB\)", t)] + [int(x) for x in re.findall(r"extras: \S+ \((\d+) KB\), downloading", t)]
           print("downloaded by the laptop (layers and extras, KB):", kb, "total", sum(kb), "KB")
           PYX
