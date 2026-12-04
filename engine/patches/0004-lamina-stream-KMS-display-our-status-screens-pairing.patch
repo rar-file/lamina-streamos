@@ -6,17 +6,17 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  16 +
- src/lamina/lamina.h      | 122 ++++++++
- src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 662 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 175 +++++++++++
+ src/lamina/lamina.h      | 126 ++++++++
+ src/lamina/lm_display.c  | 470 +++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 663 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 219 +++++++++++++
  src/lamina/lm_selftest.c | 120 +++++++
- src/lamina/lm_stats.c    | 432 +++++++++++++++++++++++++
+ src/lamina/lm_stats.c    | 483 ++++++++++++++++++++++++++++
  src/lamina/lm_text.c     | 227 ++++++++++++++
  src/lamina/lm_util.c     |  68 ++++
- src/lamina/lm_video.c    | 370 ++++++++++++++++++++++
+ src/lamina/lm_video.c    | 411 ++++++++++++++++++++++++
  src/main.c               |  11 +
- 11 files changed, 2662 insertions(+)
+ 11 files changed, 2814 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -56,10 +56,10 @@ index 2be10fd..0ffd283 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..075bfab
+index 0000000..88685fe
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,126 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -130,7 +130,7 @@ index 0000000..075bfab
 +int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row */
 +
 +/* ------------------------------------------------------------------ lm_stats.c */
-+#define LM_OVERLAY_LINES 13
++#define LM_OVERLAY_LINES 15
 +#define LM_OVERLAY_CHARS 32
 +extern volatile int lm_overlay_on;              /* the lag meter is visible */
 +void stats_start(void);                         /* ticker thread: 500 ms windows, a log line every 5 s */
@@ -146,6 +146,9 @@ index 0000000..075bfab
 +void stats_set_abr(int kbps, double rtt_base_ms, int adaptive);  /* current bitrate + RTT baseline */
 +void stats_flush_log(void);                     /* log (and report) the current 5 s window now */
 +void stats_dropped(void);
++void stats_decode_error(void);
++void stats_idr_request(void);
++void stats_withheld(void);                      /* a broken frame we did not show */
 +void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
 +uint64_t stats_overlay_version(void);
 +void lm_toggle_overlay(void);
@@ -156,7 +159,7 @@ index 0000000..075bfab
 +enum { LM_PACE_FAST, LM_PACE_SMOOTH, LM_PACE_AUTO };
 +extern volatile int lm_pace_mode;
 +extern volatile uint64_t lm_label_until;        /* the mode label is on screen until then */
-+typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late; } lm_pace_snap;
++typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late, gaps; } lm_pace_snap;
 +const char *pacer_mode_name(int mode);
 +void pacer_load(void);                          /* mode from the saved choice, else LAMINA_PACING */
 +void pacer_set_mode(int mode, bool label);
@@ -164,6 +167,7 @@ index 0000000..075bfab
 +void pacer_reset(int fps);                      /* a new stream */
 +uint64_t pacer_due(uint64_t pts_us, uint64_t ready_us, int frame_number);
 +void pacer_snapshot(lm_pace_snap *s);
++void pacer_net_sample(double rtt_ms);           /* network jitter comes from the transport RTT */
 +
 +/* ------------------------------------------------------------------ lm_video.c */
 +extern DECODER_RENDERER_CALLBACKS lamina_video_callbacks;
@@ -184,10 +188,10 @@ index 0000000..075bfab
 +extern void (*evdev_hotkey_handler)(int key);   /* Ctrl+Alt+Shift+<key> */
 diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
 new file mode 100644
-index 0000000..093889d
+index 0000000..c65f9ac
 --- /dev/null
 +++ b/src/lamina/lm_display.c
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,470 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -220,7 +224,10 @@ index 0000000..093889d
 +#include <unistd.h>
 +
 +#define MAXBUF 6
-+enum { B_FREE, B_WRITING, B_READY, B_PENDING, B_FRONT };
++/* B_PREV: the buffer that was on screen until the last flip. Some (virtual) GPUs report a flip
++ * done while the old buffer may still be read (e.g. a VM host copying it lazily), so it is not
++ * handed to a writer until the flip after that. Never draw into anything that might be shown. */
++enum { B_FREE, B_WRITING, B_READY, B_PENDING, B_FRONT, B_PREV };
 +
 +struct dbuf {
 +  lm_canvas c;
@@ -236,7 +243,7 @@ index 0000000..093889d
 +static drmModeModeInfo mode;
 +static struct dbuf bufs[MAXBUF];
 +static int nbuf;
-+static int front = -1, pending = -1;
++static int front = -1, pending = -1, prev = -1;
 +static bool use_async, async_cap_ok, async_allowed = true, flips_work = true;
 +static int wake_pipe[2] = { -1, -1 };
 +static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -401,7 +408,15 @@ index 0000000..093889d
 +
 +/* the buffer i is now on screen (mu held) */
 +static void became_front_locked(int i, uint64_t t_shown) {
-+  if (front >= 0 && front != i && bufs[front].state == B_FRONT) bufs[front].state = B_FREE;
++  if (front >= 0 && front != i && bufs[front].state == B_FRONT) {
++    if (nbuf >= 4) {
++      if (prev >= 0 && prev != i && bufs[prev].state == B_PREV) bufs[prev].state = B_FREE;
++      bufs[front].state = B_PREV;
++      prev = front;
++    } else {
++      bufs[front].state = B_FREE;
++    }
++  }
 +  bufs[i].state = B_FRONT;
 +  front = i;
 +  if (pending == i) pending = -1;
@@ -649,10 +664,10 @@ index 0000000..093889d
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..d6c3a15
+index 0000000..b7f7edf
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,662 @@
+@@ -0,0 +1,663 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1131,6 +1146,7 @@ index 0000000..d6c3a15
 +    uint32_t rtt = 0, var = 0;
 +    if (now - t_conn > 1500000ull && LiGetEstimatedRttInfo(&rtt, &var)) {   /* ENet starts at a fake 500 ms */
 +      abr_sample(rtt, now);
++      pacer_net_sample(rtt);          /* network jitter for the meter and Auto pacing */
 +      stats_set_abr(abr_cur, abr_base, abr_on);
 +      int nk = abr_decide(rtt, var, now);
 +      if (nk) {
@@ -1317,10 +1333,10 @@ index 0000000..d6c3a15
 +}
 diff --git a/src/lamina/lm_pacer.c b/src/lamina/lm_pacer.c
 new file mode 100644
-index 0000000..05a65cc
+index 0000000..5a93266
 --- /dev/null
 +++ b/src/lamina/lm_pacer.c
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,219 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1336,10 +1352,13 @@ index 0000000..05a65cc
 + *
 + *   Fast   : no buffer, every frame shown the moment it is ready (tearing flips if allowed).
 + *   Smooth : a fixed one-frame buffer, vblank-paced.
-+ *   Auto   : no buffer while arrival is steady; when the 95th-percentile jitter over the last
-+ *            ~2 s exceeds half a frame (= inter-arrival p95 > 1.5 frame times) it buffers one
-+ *            frame, above 1.5 frames of jitter two; after 3 s of calm it eases back to zero.
-+ * "late" counts frames that came more than half a frame after their slot (a visible hitch).
++ *   Auto   : no buffer while the NETWORK is steady; when network jitter (95th percentile of the
++ *            transport round trip over ~2 s, above its minimum) exceeds half a frame it buffers
++ *            one frame, above 1.5 frames two; after 3 s of calm it eases back to zero.
++ * Network jitter comes from the transport (ENet round-trip samples), NOT from the gaps between
++ * frames: a still desktop makes the PC send fewer frames, which is not jitter and must not make
++ * Auto buffer. Those cadence gaps are counted separately ("gaps": no new frame for more than 1.5
++ * frame times). "late" counts frames that missed their slot while a buffer was in use.
 + */
 +
 +#define _GNU_SOURCE
@@ -1364,12 +1383,22 @@ index 0000000..05a65cc
 +static int64_t offset;
 +static double buf_us, p95_us, max_us;
 +static uint64_t calm_since;
-+static unsigned late_total;
++static unsigned late_total, gaps_total;
++static uint64_t last_ready;
++#define NET_SAMPLES 64
++static struct { uint64_t t; double rtt; } net[NET_SAMPLES];
++static int net_head, net_count;
++static double net_p95, net_max;
 +static uint64_t last_pts;
 +static bool have_pts;
 +static int since_stats;
 +
 +static const char *names[3] = { "Fast", "Smooth", "Auto" };
++
++static int cmp_dbl_fwd(const void *a, const void *b) {
++  double x = *(const double *)a, y = *(const double *)b;
++  return x < y ? -1 : x > y;
++}
 +static const char *STATE = "/var/lib/lamina/state/pacing";
 +
 +const char *pacer_mode_name(int mode) { return mode >= 0 && mode < 3 ? names[mode] : "?"; }
@@ -1410,8 +1439,35 @@ index 0000000..05a65cc
 +  if (f) { fprintf(f, "%s\n", names[next]); fclose(f); }
 +}
 +
++/* one transport round-trip sample (ms), ~10 per second while streaming */
++void pacer_net_sample(double rtt_ms) {
++  static double v[NET_SAMPLES];
++  uint64_t now = lm_now_us();
++  pthread_mutex_lock(&mu);
++  net[net_head].t = now;
++  net[net_head].rtt = rtt_ms;
++  net_head = (net_head + 1) % NET_SAMPLES;
++  if (net_count < NET_SAMPLES) net_count++;
++  int n = 0;
++  double lo = 1e9;
++  for (int k = 0; k < net_count; k++) {
++    int i = (net_head - 1 - k + NET_SAMPLES) % NET_SAMPLES;
++    if (net[i].t + WIN_US < now) break;
++    v[n++] = net[i].rtt;
++    if (net[i].rtt < lo) lo = net[i].rtt;
++  }
++  if (n > 0) {
++    qsort(v, (size_t)n, sizeof(double), cmp_dbl_fwd);
++    net_p95 = (v[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1] - lo) * 1000.0;   /* microseconds */
++    net_max = (v[n - 1] - lo) * 1000.0;
++  }
++  pthread_mutex_unlock(&mu);
++}
++
 +void pacer_reset(int fps) {
 +  pthread_mutex_lock(&mu);
++  net_count = 0;
++  last_ready = 0;
 +  period_us = 1000000ull / (uint64_t)(fps > 0 ? fps : 60);
 +  head = count = 0;
 +  have_pts = false;
@@ -1462,10 +1518,13 @@ index 0000000..05a65cc
 +  }
 +  if (++since_stats >= 8) { since_stats = 0; window_stats(); }
 +
++  if (last_ready && ready_us - last_ready > period_us * 3 / 2) gaps_total++;   /* no new frame: PC side */
++  last_ready = ready_us;
++
 +  double P = (double)period_us, target = 0;
 +  int mode = lm_pace_mode;
 +  if (mode == LM_PACE_SMOOTH) target = P;
-+  else if (mode == LM_PACE_AUTO) target = p95_us > 1.5 * P ? 2 * P : p95_us > 0.5 * P ? P : 0;
++  else if (mode == LM_PACE_AUTO) target = net_p95 > 1.5 * P ? 2 * P : net_p95 > 0.5 * P ? P : 0;
 +  if (mode != LM_PACE_AUTO || target > buf_us) {
 +    buf_us = target;                  /* grow at once */
 +    calm_since = 0;
@@ -1481,7 +1540,7 @@ index 0000000..05a65cc
 +
 +  uint64_t slot = (uint64_t)((int64_t)pts_us + offset);
 +  uint64_t due = slot + (uint64_t)buf_us;
-+  if (ready_us > due + period_us / 2) late_total++;
++  if (buf_us > 0 && ready_us > due + period_us / 2) late_total++;   /* missed its slot */
 +  pthread_mutex_unlock(&mu);
 +  if (mode == LM_PACE_FAST || due <= ready_us) return 0;
 +  return due;
@@ -1491,9 +1550,10 @@ index 0000000..05a65cc
 +  pthread_mutex_lock(&mu);
 +  s->mode = lm_pace_mode;
 +  s->buffer_ms = buf_us / 1000.0;
-+  s->jitter_p95_ms = p95_us / 1000.0;
-+  s->jitter_max_ms = max_us / 1000.0;
++  s->jitter_p95_ms = net_p95 / 1000.0;     /* network jitter (transport RTT), not frame cadence */
++  s->jitter_max_ms = net_max / 1000.0;
 +  s->late = late_total;
++  s->gaps = gaps_total;
 +  pthread_mutex_unlock(&mu);
 +}
 diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
@@ -1624,10 +1684,10 @@ index 0000000..c15e114
 +}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
 new file mode 100644
-index 0000000..dee8671
+index 0000000..7b741a7
 --- /dev/null
 +++ b/src/lamina/lm_stats.c
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,483 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1670,6 +1730,8 @@ index 0000000..dee8671
 +  double host, xfer, queue, decode, render, present, pipeline, buffer;   /* sums, microseconds */
 +  double wait, convert, overlay;
 +  unsigned n_host, n_frame, n_present, n_parts, dropped;
++  unsigned decode_errors, idr_requests, withheld;
++  LI_VIDEO_NET_STATS net0;           /* moonlight-common-c's counters at the window start */
 +  uint64_t start;
 +};
 +
@@ -1769,10 +1831,27 @@ index 0000000..dee8671
 +}
 +
 +/* ------------------------------------------------------------------ accounting */
++static int net_ok;                  /* LiGetVideoNetStats() only while a connection exists */
++
 +static void acc_reset(struct acc *a) {
 +  memset(a, 0, sizeof(*a));
 +  a->start = lm_now_us();
++  if (net_ok) LiGetVideoNetStats(&a->net0);
 +}
++
++static void count(int what) {
++  pthread_mutex_lock(&mu);
++  struct acc *as[2] = { &win, &logw };
++  for (int i = 0; i < 2; i++) {
++    if (what == 0) as[i]->decode_errors++;
++    else if (what == 1) as[i]->idr_requests++;
++    else as[i]->withheld++;
++  }
++  pthread_mutex_unlock(&mu);
++}
++void stats_decode_error(void) { count(0); }
++void stats_idr_request(void) { count(1); }
++void stats_withheld(void) { count(2); }
 +
 +void stats_frame(uint64_t host_us, uint64_t xfer_us, uint64_t queue_us, uint64_t decode_us, uint64_t render_us) {
 +  pthread_mutex_lock(&mu);
@@ -1825,6 +1904,13 @@ index 0000000..dee8671
 +  pthread_mutex_lock(&rtt_mu);
 +  rtt_allowed = on;
 +  pthread_mutex_unlock(&rtt_mu);
++  pthread_mutex_lock(&mu);
++  net_ok = on;
++  if (on) {                          /* a (new) connection: counters start from zero */
++    memset(&win.net0, 0, sizeof(win.net0));
++    memset(&logw.net0, 0, sizeof(logw.net0));
++  }
++  pthread_mutex_unlock(&mu);
 +}
 +
 +void stats_set_fps(int fps) { stream_fps = fps > 0 ? fps : 60; }
@@ -1863,6 +1949,9 @@ index 0000000..dee8671
 +struct avg {
 +  double fps, host, xfer, queue, decode, render, present, pipeline, buffer, wait, convert, overlay;
 +  unsigned dropped, frames;
++  unsigned decode_errors, idr_requests, withheld;
++  double loss_pct;
++  unsigned fec_recovered, frames_lost;
 +  bool any;
 +};
 +
@@ -1873,6 +1962,21 @@ index 0000000..dee8671
 +  r.fps = dt > 0 ? a->n_present / dt : 0;
 +  r.dropped = a->dropped;
 +  r.frames = a->n_present;
++  r.decode_errors = a->decode_errors;
++  r.idr_requests = a->idr_requests;
++  r.withheld = a->withheld;
++  if (net_ok) {
++    LI_VIDEO_NET_STATS n;
++    LiGetVideoNetStats(&n);
++    if (n.dataPackets < a->net0.dataPackets || n.missingPackets < a->net0.missingPackets ||
++        n.fecRecoveredFrames < a->net0.fecRecoveredFrames || n.unrecoverableFrames < a->net0.unrecoverableFrames ||
++        n.droppedFrames < a->net0.droppedFrames)
++      memset((void *)&a->net0, 0, sizeof(a->net0));   /* the connection restarted (bitrate switch) */
++    uint64_t pk = n.dataPackets - a->net0.dataPackets, miss = n.missingPackets - a->net0.missingPackets;
++    r.loss_pct = pk ? 100.0 * (double)miss / (double)pk : 0;
++    r.fec_recovered = (unsigned)(n.fecRecoveredFrames - a->net0.fecRecoveredFrames);
++    r.frames_lost = (unsigned)((n.unrecoverableFrames - a->net0.unrecoverableFrames) + (n.droppedFrames - a->net0.droppedFrames));
++  }
 +  if (a->n_host) r.host = a->host / a->n_host / 1000.0;
 +  if (a->n_frame) {
 +    r.xfer = a->xfer / a->n_frame / 1000.0;
@@ -1914,15 +2018,18 @@ index 0000000..dee8671
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "host       -- ms");
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "network %5.1f ms", s->xfer + s->queue);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "jitter  p95 %.1f max %.1f", ps->jitter_p95_ms, ps->jitter_max_ms);
-+    snprintf(l[n++], LM_OVERLAY_CHARS, "late    %u  total %u", late_win, ps->late);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "late    %u  gaps %u", late_win, ps->gaps);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "loss    %.1f%%  fec %u lost %u", s->loss_pct, s->fec_recovered, s->frames_lost);
++    snprintf(l[n++], LM_OVERLAY_CHARS, "broken  %u  idr %u err %u", s->withheld, s->idr_requests, s->decode_errors);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "decode  %5.1f ms", s->decode);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "render  %5.1f ms", s->render);
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "present %5.1f ms", s->present + s->buffer);
 +    if (act == 1) snprintf(l[n++], LM_OVERLAY_CHARS, "total   %5.1f ms est.", estimate(s, have_rtt ? rtt : 0));
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "client  %5.1f ms", s->pipeline);
 +  } else {
-+    const char *names[] = { "fps", "rtt", "host", "network", "jitter", "late", "decode", "render", "present", "total" };
-+    for (int i = 0; i < 10 && n < LM_OVERLAY_LINES; i++)
++    const char *names[] = { "fps", "rtt", "host", "network", "jitter", "late", "loss", "broken", "decode", "render",
++                            "present", "total" };
++    for (int i = 0; i < 12 && n < LM_OVERLAY_LINES; i++)
 +      snprintf(l[n++], LM_OVERLAY_CHARS, "%-7s    --", names[i]);
 +  }
 +  pthread_mutex_lock(&mu);
@@ -1939,10 +2046,12 @@ index 0000000..dee8671
 +  double total = estimate(s, have_rtt ? rtt : 0);
 +  lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
 +          "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
-+          "present=%.1f client=%.1f total_est=%.1f overlay=%d",
++          "present=%.1f client=%.1f total_est=%.1f overlay=%d gaps=%u loss_pct=%.2f fec_recovered=%u frames_lost=%u "
++          "decode_errors=%u idr_requests=%u withheld=%u",
 +          kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
 +          ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
-+          s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on);
++          s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on, ps->gaps, s->loss_pct,
++          s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld);
 +  if (!report_on) return;
 +  char sess[12];
 +  pthread_mutex_lock(&mu);
@@ -1958,11 +2067,13 @@ index 0000000..dee8671
 +           "\"buffer_ms\":%.2f,\"jitter_p95_ms\":%.2f,\"jitter_max_ms\":%.2f,\"rtt_ms\":%s,\"rttvar_ms\":%u,"
 +           "\"host_ms\":%.2f,\"xfer_ms\":%.2f,\"queue_ms\":%.2f,\"decode_ms\":%.2f,\"render_ms\":%.2f,"
 +           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d,"
-+           "\"bitrate_kbps\":%d,\"rtt_base_ms\":%.1f,\"adaptive\":%d}",
++           "\"bitrate_kbps\":%d,\"rtt_base_ms\":%.1f,\"adaptive\":%d,\"gaps_total\":%u,\"loss_pct\":%.2f,"
++           "\"fec_recovered\":%u,\"frames_lost\":%u,\"decode_errors\":%u,\"idr_requests\":%u,\"withheld_corrupt\":%u}",
 +           kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
 +           info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
 +           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on,
-+           abr_kbps ? abr_kbps : info_kbps, abr_base_ms, abr_adaptive);
++           abr_kbps ? abr_kbps : info_kbps, abr_base_ms, abr_adaptive, ps->gaps, s->loss_pct, s->fec_recovered,
++           s->frames_lost, s->decode_errors, s->idr_requests, s->withheld);
 +  pthread_mutex_lock(&rep_mu);
 +  snprintf(rep_body, sizeof(rep_body), "%s", body);
 +  rep_pending = 1;
@@ -2369,10 +2480,10 @@ index 0000000..a49f183
 +}
 diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
 new file mode 100644
-index 0000000..e7b706f
+index 0000000..716f745
 --- /dev/null
 +++ b/src/lamina/lm_video.c
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,411 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -2409,6 +2520,19 @@ index 0000000..e7b706f
 +static int dst_x, dst_y, dst_w, dst_h;
 +static AVFrame *last_f;        /* newest decoded frame (self-test bench) */
 +
++/* Broken frames are never shown. A decode error, or a frame FFmpeg marks corrupt, means the
++ * picture (and everything that references it) is damaged: keep the last good frame on screen,
++ * flush the decoder, ask the PC for a fresh IDR frame (moonlight-common-c then drops frames until
++ * it arrives), and withhold every frame until a clean IDR decodes. */
++static int need_key;
++static uint64_t last_idr_request;
++
++static int request_idr(void) {
++  last_idr_request = lm_now_us();
++  stats_idr_request();
++  return DR_NEED_IDR;
++}
++
 +/* Changed bands only. A desktop is mostly still between frames: compare each 16-row band of
 + * the new frame with the previous one (cheap, in RAM) and convert/write only the bands that
 + * changed since that screen buffer was last written. Any other writer (status screen, bench)
@@ -2429,6 +2553,7 @@ index 0000000..e7b706f
 +
 +static int lv_setup(int videoFormat, int width, int height, int redrawRate, void *context, int drFlags) {
 +  (void)context; (void)drFlags;
++  need_key = 0;                       /* moonlight-common-c starts every stream with an IDR frame */
 +  long n = sysconf(_SC_NPROCESSORS_ONLN);
 +  int threads = n < 2 ? 1 : (n > SLICES_PER_FRAME ? SLICES_PER_FRAME : (int)n);
 +  if (ffmpeg_init(videoFormat, width, height, SLICE_THREADING, 2, threads) < 0) {
@@ -2689,11 +2814,38 @@ index 0000000..e7b706f
 +    len += e->length;
 +  }
 +  memset((char *)buf + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
-+  if (ffmpeg_decode(buf, len) < 0)
-+    return DR_NEED_IDR;
++  if (ffmpeg_decode(buf, len) < 0) {
++    stats_decode_error();
++    ffmpeg_flush();
++    need_key = 1;
++    return request_idr();
++  }
 +  AVFrame *f = ffmpeg_get_frame(false);
 +  uint64_t t1 = lm_now_us();
-+  if (f == NULL || lm_video_blocked)
++  if (f == NULL) {
++    if (ffmpeg_last_error < 0) {
++      stats_decode_error();
++      ffmpeg_flush();
++      need_key = 1;
++      return request_idr();
++    }
++    return DR_OK;
++  }
++  if ((f->flags & AV_FRAME_FLAG_CORRUPT) || f->decode_error_flags) {
++    stats_withheld();
++    ffmpeg_flush();
++    need_key = 1;
++    return request_idr();
++  }
++  if (need_key) {
++    if (du->frameType == FRAME_TYPE_IDR && (f->flags & AV_FRAME_FLAG_KEY)) {
++      need_key = 0;                  /* clean again */
++    } else {
++      stats_withheld();
++      return lm_now_us() - last_idr_request > 500000ull ? request_idr() : DR_OK;
++    }
++  }
++  if (lm_video_blocked)
 +    return DR_OK;
 +  last_f = f;
 +

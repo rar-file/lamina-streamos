@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Thu, 3 Dec 2026 00:00:00 +0000
+Subject: [PATCH] moonlight-common-c: DSCP marks on video/audio sockets; video
+ loss and FEC counters
+
+---
+ .../moonlight-common-c/src/Limelight.h        | 10 ++++++++++
+ .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++++++++
+ .../moonlight-common-c/src/RtpVideoQueue.c    | 20 +++++++++++++++++++
+ .../src/VideoDepacketizer.c                   |  4 ++++
+ 4 files changed, 45 insertions(+)
+
+diff --git a/third_party/moonlight-common-c/src/Limelight.h b/third_party/moonlight-common-c/src/Limelight.h
+index ac87a4b..a878e2e 100644
+--- a/third_party/moonlight-common-c/src/Limelight.h
++++ b/third_party/moonlight-common-c/src/Limelight.h
+@@ -841,6 +841,16 @@ int LiSendHighResHScrollEvent(short scrollAmount);
+ // It should only ever be compared with the return value from a previous call to itself.
+ uint64_t LiGetMicroseconds(void);
+ 
++// Lamina: video network counters since the connection started (for a lag meter / stats report).
++typedef struct _LI_VIDEO_NET_STATS {
++    uint64_t dataPackets;          // video data packets the frames needed
++    uint64_t missingPackets;       // of those, how many never arrived (recovered by FEC or not)
++    uint64_t fecRecoveredFrames;   // frames rebuilt from parity packets
++    uint64_t unrecoverableFrames;  // frames that could not be completed (dropped)
++    uint64_t droppedFrames;        // frames that never arrived at all
++} LI_VIDEO_NET_STATS, *PLI_VIDEO_NET_STATS;
++void LiGetVideoNetStats(PLI_VIDEO_NET_STATS stats);
++
+ // This function returns a time in milliseconds with an implementation-defined epoch.
+ // It should only ever be compared with the return value from a previous call to itself.
+ uint64_t LiGetMillis(void);
+diff --git a/third_party/moonlight-common-c/src/PlatformSockets.c b/third_party/moonlight-common-c/src/PlatformSockets.c
+index 56f9b9c..1b93f0a 100644
+--- a/third_party/moonlight-common-c/src/PlatformSockets.c
++++ b/third_party/moonlight-common-c/src/PlatformSockets.c
+@@ -284,6 +284,17 @@ static void setSocketQos(SOCKET s, int socketQosType) {
+     if (setsockopt(s, SOL_SOCKET, SO_PRIORITY, (char*)&value, sizeof(value)) < 0) {
+         Limelog("setsockopt(SO_PRIORITY, %d) failed: %d\n", value, (int)LastSocketError());
+     }
++#ifdef IP_TOS
++    // Lamina: DSCP too (video AF41, audio EF), so Wi-Fi uplinks and LAN switches can prioritise.
++    // The control stream (input) is already marked EF. Inside a VPN tunnel these marks stay on
++    // the inner packets only.
++    {
++        int tos = socketQosType == SOCK_QOS_TYPE_AUDIO ? (46 << 2) : socketQosType == SOCK_QOS_TYPE_VIDEO ? (34 << 2) : 0;
++        if (tos && setsockopt(s, IPPROTO_IP, IP_TOS, (char*)&tos, sizeof(tos)) < 0) {
++            Limelog("setsockopt(IP_TOS, %d) failed: %d\n", tos, (int)LastSocketError());
++        }
++    }
++#endif
+ #endif
+ }
+ 
+diff --git a/third_party/moonlight-common-c/src/RtpVideoQueue.c b/third_party/moonlight-common-c/src/RtpVideoQueue.c
+index c34d2a1..1c8235e 100644
+--- a/third_party/moonlight-common-c/src/RtpVideoQueue.c
++++ b/third_party/moonlight-common-c/src/RtpVideoQueue.c
+@@ -1,4 +1,11 @@
+ #include "Limelight-internal.h"
++
++// Lamina: video network counters (read with LiGetVideoNetStats)
++LI_VIDEO_NET_STATS LiVideoNetStats;
++
++void LiGetVideoNetStats(PLI_VIDEO_NET_STATS stats) {
++    *stats = LiVideoNetStats;
++}
+ #include "rs.h"
+ 
+ #if defined(LC_DEBUG) && !defined(LC_FUZZING)
+@@ -17,6 +24,7 @@
+ #define PTS_DIVISOR 90
+ 
+ void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
++    memset(&LiVideoNetStats, 0, sizeof(LiVideoNetStats));   // Lamina: per connection
+     reed_solomon_init();
+     memset(queue, 0, sizeof(*queue));
+ 
+@@ -247,6 +255,7 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
+     if (queue->receivedDataPackets == queue->bufferDataPackets) {
+ #endif
+         // We've received a full frame with no need for FEC.
++        LiVideoNetStats.dataPackets += queue->bufferDataPackets;
+         return 0;
+     }
+ 
+@@ -334,6 +343,12 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
+     // If this fails, something is probably wrong with our FEC state.
+     LC_ASSERT(ret == 0);
+ 
++    if (ret == 0 && queue->bufferDataPackets != queue->receivedDataPackets) {
++        LiVideoNetStats.dataPackets += queue->bufferDataPackets;
++        LiVideoNetStats.missingPackets += queue->bufferDataPackets - queue->receivedDataPackets;
++        LiVideoNetStats.fecRecoveredFrames++;
++    }
++
+     if (queue->bufferDataPackets != queue->receivedDataPackets) {
+ #ifdef FEC_VERBOSE
+         Limelog("Recovered %d video data shards from frame %d\n",
+@@ -595,6 +610,11 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
+         if (queue->pendingFecBlockList.count != 0) {
+             // Report the final status of the FEC queue before dropping this frame
+             reportFinalFrameFecStatus(queue);
++            LiVideoNetStats.unrecoverableFrames++;
++            if (queue->bufferDataPackets > queue->receivedDataPackets) {
++                LiVideoNetStats.dataPackets += queue->bufferDataPackets;
++                LiVideoNetStats.missingPackets += queue->bufferDataPackets - queue->receivedDataPackets;
++            }
+ 
+             if (queue->multiFecLastBlockNumber != 0) {
+                 Limelog("Unrecoverable frame %d (block %d of %d): %d+%d=%d received < %d needed\n",
+diff --git a/third_party/moonlight-common-c/src/VideoDepacketizer.c b/third_party/moonlight-common-c/src/VideoDepacketizer.c
+index 364dcec..37b6fb5 100644
+--- a/third_party/moonlight-common-c/src/VideoDepacketizer.c
++++ b/third_party/moonlight-common-c/src/VideoDepacketizer.c
+@@ -813,6 +813,10 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
+                         frameIndex - 1);
+             }
+ 
++            {
++                extern LI_VIDEO_NET_STATS LiVideoNetStats;   // Lamina: RtpVideoQueue.c
++                LiVideoNetStats.droppedFrames += frameIndex - nextFrameNumber;
++            }
+             nextFrameNumber = frameIndex;
+ 
+             // Wait until next complete frame

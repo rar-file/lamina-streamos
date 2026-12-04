@@ -7,9 +7,10 @@ Subject: [PATCH] Low-latency decode and present (FFmpeg slice threads only, no
 ---
  src/sdl.c          | 87 ++++++++++++++++++++++++++++++++++++++++------
  src/sdl.h          |  9 +++++
- src/video/ffmpeg.c | 16 +++++++--
+ src/video/ffmpeg.c | 30 ++++++++++++----
+ src/video/ffmpeg.h |  2 ++
  src/video/sdl.c    | 36 +++++++++++++++----
- 4 files changed, 128 insertions(+), 20 deletions(-)
+ 5 files changed, 141 insertions(+), 23 deletions(-)
 
 diff --git a/src/sdl.c b/src/sdl.c
 index 25567de..4a9834a 100644
@@ -170,7 +171,7 @@ index 65345ba..d117613 100644
 +
  #endif /* HAVE_SDL */
 diff --git a/src/video/ffmpeg.c b/src/video/ffmpeg.c
-index 0839416..62abe2c 100644
+index 0839416..530d423 100644
 --- a/src/video/ffmpeg.c
 +++ b/src/video/ffmpeg.c
 @@ -61,8 +61,15 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
@@ -191,7 +192,16 @@ index 0839416..62abe2c 100644
        if (ffmpeg_decoder == SOFTWARE) {
          if (try == 0) decoder = avcodec_find_decoder_by_name("h264_nvv4l2"); // Tegra
          if (try == 1) decoder = avcodec_find_decoder_by_name("h264_nvmpi"); // Tegra
-@@ -109,10 +116,12 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+@@ -102,17 +109,18 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+     // Use low delay decoding
+     decoder_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+ 
+-    // Allow display of corrupt frames and frames missing references
+-    decoder_ctx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
+-    decoder_ctx->flags2 |= AV_CODEC_FLAG2_SHOW_ALL;
++    // Lamina: never hand out corrupt frames or frames with missing references (upstream allowed
++    // both). After a loss we keep the last good picture and ask the PC for a fresh IDR frame.
+ 
      // Report decoding errors to allow us to request a key frame
      decoder_ctx->err_recognition = AV_EF_EXPLODE;
  
@@ -204,7 +214,7 @@ index 0839416..62abe2c 100644
        decoder_ctx->thread_count = 1;
      }
  
-@@ -126,9 +135,10 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
+@@ -126,9 +134,10 @@ int ffmpeg_init(int videoFormat, int width, int height, int perf_lvl, int buffer
        avcodec_free_context(&decoder_ctx);
        continue;
      }
@@ -216,6 +226,35 @@ index 0839416..62abe2c 100644
      printf("Couldn't find decoder\n");
      return -1;
    }
+@@ -173,8 +182,17 @@ void ffmpeg_destroy(void) {
+   }
+ }
+ 
++int ffmpeg_last_error;
++
++// Lamina: drop whatever the decoder still holds from a damaged stretch
++void ffmpeg_flush(void) {
++  if (decoder_ctx)
++    avcodec_flush_buffers(decoder_ctx);
++}
++
+ AVFrame* ffmpeg_get_frame(bool native_frame) {
+   int err = avcodec_receive_frame(decoder_ctx, dec_frames[next_frame]);
++  ffmpeg_last_error = (err == AVERROR(EAGAIN)) ? 0 : err;
+   if (err == 0) {
+     current_frame = next_frame;
+     next_frame = (current_frame+1) % dec_frames_cnt;
+diff --git a/src/video/ffmpeg.h b/src/video/ffmpeg.h
+index a6e9af8..12bad89 100644
+--- a/src/video/ffmpeg.h
++++ b/src/video/ffmpeg.h
+@@ -35,4 +35,6 @@ void ffmpeg_destroy(void);
+ 
+ int ffmpeg_draw_frame(AVFrame *pict);
+ AVFrame* ffmpeg_get_frame(bool native_frame);
++void ffmpeg_flush(void);
++extern int ffmpeg_last_error;   // last avcodec_receive_frame() error (0 = none / no frame yet)
+ int ffmpeg_decode(unsigned char* indata, int inlen);
 diff --git a/src/video/sdl.c b/src/video/sdl.c
 index 1a7f6cf..4f830c9 100644
 --- a/src/video/sdl.c

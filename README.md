@@ -31,6 +31,11 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   receive thread the moment they complete (no decode queue). Upstream also re-opened and leaked a
   second decoder; fixed.
 - **No compositor**: the decoder writes straight into the buffer that is flipped onto the screen.
+- **Never a broken frame**: a frame that fails to decode, or that FFmpeg marks corrupt, is not
+  shown, and neither is anything after it until a clean IDR frame arrives. The last good frame
+  stays on screen, the decoder is flushed, and the PC is asked for a fresh IDR frame. (Upstream
+  displayed corrupt frames and frames with missing references: the one-frame purple grid after a
+  lost packet.) A buffer that was on screen is not drawn into again until the flip after next.
 - **Changed bands only**: a desktop is mostly still from one frame to the next, so each 16-row
   band of a new frame is compared with the previous one (in RAM) and only bands that changed
   since that screen buffer was last written are converted and written (`LAMINA_PARTIAL=0` turns
@@ -42,10 +47,11 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
     queued.
   - **Smooth**: a fixed one-frame jitter buffer, flips on vblank. Frames that arrive unevenly
     are shown evenly, for one more frame of delay.
-  - **Auto** (default): no buffer while frames arrive evenly. When frame arrival gets jittery
-    (95th percentile over ~2 s more than half a frame late, i.e. inter-arrival p95 > 1.5 frame
-    times) it buffers one frame, above 1.5 frames of jitter two; after 3 s of calm it eases back
-    to zero.
+  - **Auto** (default): no buffer while the network is steady. When NETWORK jitter (95th
+    percentile of the transport round trip over ~2 s, above its minimum) exceeds half a frame it
+    buffers one frame, above 1.5 frames two; after 3 s of calm it eases back to zero. Gaps
+    between frames on a still desktop are the PC sending fewer frames, not jitter, and never make
+    Auto buffer.
   How: every frame carries the PC's capture time (RTP timestamp). `ready - capture` is a fixed
   offset plus jitter; the smallest value over 2 s is "on time", and a frame is shown at
   `capture + on-time offset + buffer`.
@@ -77,8 +83,10 @@ press never reaches the PC). Half-second averages:
 | rtt | network round trip | ENet estimate (moonlight-common-c) |
 | host | capture + encode on the PC | Sunshine, sent with every frame |
 | network | first packet .. frame handed to the decoder (transfer + reassembly) | per-frame timestamps |
-| jitter | frame arrival jitter, p95 and max over ~2 s (ms later than the on-time frames) | capture vs. ready times |
-| late | frames more than half a frame after their slot (visible hitches): last 0.5 s, and total | pacer |
+| jitter | NETWORK jitter: p95 and max of the transport round trip over ~2 s, above its minimum | ENet RTT samples |
+| late, gaps | late = frames that missed their slot while a jitter buffer was in use; gaps = no new frame for more than 1.5 frame times (the PC had nothing new, e.g. a still desktop): not network | pacer |
+| loss | video packet loss %, frames rebuilt by FEC, frames lost | moonlight-common-c counters |
+| broken | frames withheld as broken, IDR requests, decode errors | decoder |
 | decode | FFmpeg decode | measured |
 | render | drawing into a screen buffer: waiting for a free one, colour conversion, the meter | measured |
 | present | ready (or due) .. on screen, plus the time held by the jitter buffer | page-flip event time |
