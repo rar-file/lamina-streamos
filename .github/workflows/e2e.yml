@@ -67,8 +67,19 @@ jobs:
           rm -f work/override-e2e.conf
           sudo chown -R "$(id -u)" out/e2e
 
-      - name: Upload numbers and text logs (no pictures)
+      - name: "No secrets in the results (the repo is public)"
+        id: nosecrets
         if: always()
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_E2E_PIN
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_E2E_PIN: ${{ secrets.LAMINA_E2E_PIN }}
+        run: |
+          rm -f work/override-e2e.conf
+          python3 build/no_secrets.py out/e2e
+
+      - name: Upload numbers and text logs (no pictures)
+        if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: e2e
