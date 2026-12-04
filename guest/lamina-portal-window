@@ -8,9 +8,9 @@
 # ("Can't find source path /run/user/999", CI run 9); the login page needs no session bus.
 unset DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=/run/lamina-portal
-if [ -x /opt/lamina-portal/bin/lamina-portal-wpe ]; then
-    exec /opt/lamina-portal/bin/lamina-portal-wpe
-fi
+for w in /usr/lib/lamina-portal/bin/lamina-portal-wpe /opt/lamina-portal/bin/lamina-portal-wpe; do
+    [ -x "$w" ] && exec "$w"
+done
 # cage's Wayland socket goes in the unit's own runtime folder too ("Unable to open Wayland socket",
 # CI runs 5-7)
 exec /usr/bin/cage -d -- /usr/lib/lamina/lamina-portal-browser

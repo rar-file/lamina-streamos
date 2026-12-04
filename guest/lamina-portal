@@ -153,7 +153,8 @@ def sandbox(on, c):
 
 
 def open_browser(url, name, c):
-    if not os.access("/opt/lamina-portal/bin/lamina-portal-wpe", os.X_OK) and subprocess.run(
+    if not any(os.access(w, os.X_OK) for w in ("/usr/lib/lamina-portal/bin/lamina-portal-wpe",
+                                                "/opt/lamina-portal/bin/lamina-portal-wpe")) and subprocess.run(
             ["python3", "-c", 'import gi; gi.require_version("WebKit", "6.0")'], capture_output=True).returncode:
         mark("portal: a login page is in the way, but this image has no browser for it")
         return False

@@ -229,15 +229,18 @@ install -d /usr/share/fonts/truetype/lamina
 install -m 0644 "$G"/fonts/*.ttf /usr/share/fonts/truetype/lamina/
 fc-cache -f /usr/share/fonts/truetype/lamina >/dev/null 2>&1 || true
 python3 -m py_compile /usr/lib/lamina/lamina-portal /usr/lib/lamina/lamina-portal-browser && rm -rf /usr/lib/lamina/__pycache__
-if [ -d "$G/portal-wpe/opt/lamina-portal" ]; then
+WPE_DIR=""
+[ -d "$G/portal-wpe/opt/lamina-portal" ] && WPE_DIR=/opt/lamina-portal            # builds before 4 Dec evening
+[ -d "$G/portal-wpe/usr/lib/lamina-portal" ] && WPE_DIR=/usr/lib/lamina-portal    # the lamina-web extra's place
+if [ -n "$WPE_DIR" ]; then
     # our minimal WPE WebKit (portal/build_wpe.sh on feat/wpe; a test image: feat.yml puts it here)
-    rm -rf /opt/lamina-portal && cp -a "$G/portal-wpe/opt/lamina-portal" /opt/ && chown -R root:root /opt/lamina-portal
+    rm -rf "$WPE_DIR" && mkdir -p "$(dirname "$WPE_DIR")" && cp -a "$G/portal-wpe$WPE_DIR" "$WPE_DIR" && chown -R root:root "$WPE_DIR"
     rm -rf "$G/portal-wpe"
-    missing=$(for f in /opt/lamina-portal/bin/* /opt/lamina-portal/libexec/wpe-webkit-2.0/* /opt/lamina-portal/lib/*.so*; do
+    missing=$(for f in "$WPE_DIR"/bin/* "$WPE_DIR"/libexec/wpe-webkit-2.0/* "$WPE_DIR"/lib/*.so*; do
                   ldd "$f" 2>/dev/null; done | grep "not found" | sort -u || true)
     [ -z "$missing" ] || { echo "WPE for the login page: libraries missing: $missing"; exit 1; }
     test -x /usr/bin/bwrap || { echo "WPE for the login page: no /usr/bin/bwrap (WebKit's sandbox)"; exit 1; }
-    echo "WPE for the login page: ok, $(du -sm /opt/lamina-portal | cut -f1) MB, every library found"
+    echo "WPE for the login page: ok, $(du -sm "$WPE_DIR" | cut -f1) MB in $WPE_DIR, every library found"
 else
     python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("WebKit", "6.0")' && echo "WebKit for the login page: ok"
 fi
