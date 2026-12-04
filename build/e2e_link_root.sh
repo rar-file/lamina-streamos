@@ -10,6 +10,8 @@
 #       packet N        restart the stream with N-byte video packets (LAMINA_LINK_PACKET_SIZE)
 #       ping TAG N      N round trips to the PC through Lamina Link (ICMP, else a TCP handshake)
 # and reports on the markers port as "lamina-test: ...". Numbers only.
+# tailscaled tells about every disco ping and pong (why a path is direct or relayed)
+grep -q '^TS_DEBUG_DISCO=' /etc/default/tailscaled 2>/dev/null || echo 'TS_DEBUG_DISCO=true' >> /etc/default/tailscaled
 cat > /run/lamina/e2e-agent.py <<'EOT'
 import json, os, re, socket, struct, subprocess, threading, time
 
@@ -59,7 +61,7 @@ def pc_peer(st):
 
 
 def pathwatch():
-    last_state, last_path = None, None
+    last_state, last_path, last_eps, last_dump = None, None, None, 0.0
     while True:
         try:
             st = localapi("/localapi/v0/status")
@@ -77,6 +79,12 @@ def pathwatch():
             if path != last_path:
                 mark(f"path {path}")
                 last_path = path
+            # where each side can be reached (to see why a path is direct or relayed)
+            eps = " ".join(sorted((p or {}).get("Addrs") or [])) if p else ""
+            if p and (eps != last_eps or (path.startswith("relay") and time.monotonic() - last_dump > 30)):
+                me = " ".join(sorted((st.get("Self") or {}).get("Addrs") or []))
+                mark(f"endpoints PC=[{eps}] self=[{me}]")
+                last_eps, last_dump = eps, time.monotonic()
         except Exception as e:  # noqa: BLE001
             if last_state != "error":
                 mark(f"tailscale status: {type(e).__name__}")

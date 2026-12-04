@@ -116,8 +116,10 @@ jobs:
           sleep 2
           K=$(bash build/ci_headscale.sh key); echo "::add-mask::$K"
           (umask 077; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$K" > work/hl/key)
-          nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
+          # TS_DEBUG_DISCO + -verbose: every disco ping/pong in hostlink-tsnet.log (why a path is direct or relayed)
+          TS_DEBUG_DISCO=true nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
             -authkey-file work/hl/key -stats "" -target 127.0.0.1 -log "$PWD/out/e2e-link/hostlink.log" \
+            -verbose "$PWD/out/e2e-link/hostlink-tsnet.log" \
             > out/e2e-link/hostlink.stderr 2>&1 &
           for i in $(seq 60); do grep -q "on Lamina Link as" out/e2e-link/hostlink.log 2>/dev/null && break; sleep 1; done
           rm -f work/hl/key

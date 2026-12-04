@@ -34,6 +34,32 @@ os.makedirs(a.out, exist_ok=True)
 P = lambda n: os.path.abspath(os.path.join(a.out, n))
 PIN = re.compile(r"(?i)\b(pin)\s+\d{4}\b")
 
+def udp_probe():
+    """can a UDP packet go from the Lamina's namespace to the runner and back (a direct path's basis)?"""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("10.200.0.1", 0))
+    srv.settimeout(8)
+    port = srv.getsockname()[1]
+
+    def echo():
+        try:
+            data, peer = srv.recvfrom(64)
+            srv.sendto(data, peer)
+        except OSError:
+            pass
+    th = threading.Thread(target=echo)
+    th.start()
+    code = (f"import socket;s=socket.socket(2,2);s.settimeout(4);s.sendto(b'lamina',('10.200.0.1',{port}));"
+            "print(s.recvfrom(64)[0].decode())")
+    r = subprocess.run(["ip", "netns", "exec", a.ns, "python3", "-c", code], capture_output=True, text=True, timeout=15)
+    th.join()
+    srv.close()
+    return "ok" if r.stdout.strip() == "lamina" else f"failed: {r.stderr.strip()[-200:]}"
+
+
+UDP_PROBE = udp_probe()
+print("udp probe namespace -> runner -> namespace:", UDP_PROBE, flush=True)
+
 xres, yres = a.res.split("x")
 for f in ("markers.log", "journal.log", "serial.log"):
     open(P(f), "w").close()
@@ -237,7 +263,7 @@ def first(pattern, since=None):
     return None
 
 
-result = {"connect": {}, "packets": [], "loss": [], "path": {}}
+result = {"udp_probe": UDP_PROBE, "connect": {}, "packets": [], "loss": [], "path": {}}
 cur_size = None
 try:
     ok = wait_for(r"stats stream ", a.wait_stream)
@@ -355,6 +381,7 @@ result["path_changes"] = [{"host_s": round(t, 2), "path": l.split("lamina-test: 
                           if "lamina-test: path " in l]
 json.dump(result, open(P("e2e-link-result.json"), "w"), indent=1)
 with open(P("e2e-link-summary.txt"), "w") as f:
+    f.write(f"UDP from the Lamina's namespace to the runner and back: {result['udp_probe']}\n\n")
     f.write("CONNECT (seconds since the VM started)\n")
     for k, v in result["connect"].get("host_s", {}).items():
         f.write(f"  {k:20} {v}\n")
