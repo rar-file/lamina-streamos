@@ -16,7 +16,9 @@ echo "${LAMINA_TEST_BATTERY:-80 Charging}" > /run/lamina-test/battery
 echo 100 > /run/lamina-test/backlight/max_brightness
 echo 100 > /run/lamina-test/backlight/brightness
 
-if [ -n "$(grep -il 52:54:00:44:00:01 /sys/class/net/*/address 2>/dev/null)" ]; then
+# (written whether or not that card is there yet: it matches by MAC, and on v0.7's quicker boot this
+# runs before the network cards are probed; a profile for a card that never comes does nothing)
+if [ -n "${LAMINA_TEST_4G:-1}" ]; then
     cat > /run/NetworkManager/system-connections/lamina-4g.nmconnection <<'EOF'
 [connection]
 id=lamina-test-4g
@@ -35,6 +37,8 @@ EOF
 fi
 
 if [ -n "${LAMINA_TEST_SHAPE_DOWN:-}" ]; then
+  (   # in the background, once the "Wi-Fi" card is there (v0.7 runs this before the cards are probed)
+    for _ in $(seq 100); do grep -qil 52:54:00:57:00:01 /sys/class/net/*/address 2>/dev/null && break; sleep 0.1; done
     IF=$(basename "$(dirname "$(grep -il 52:54:00:57:00:01 /sys/class/net/*/address | head -1)")")
     modprobe ifb numifbs=1; modprobe sch_netem
     ip link set ifb0 up
@@ -43,6 +47,7 @@ if [ -n "${LAMINA_TEST_SHAPE_DOWN:-}" ]; then
     tc qdisc add dev ifb0 root netem delay 4ms rate "$LAMINA_TEST_SHAPE_DOWN" limit "${LAMINA_TEST_SHAPE_QUEUE:-300}"
     [ -n "${LAMINA_TEST_SHAPE_UP:-}" ] && tc qdisc add dev "$IF" root netem rate "$LAMINA_TEST_SHAPE_UP" limit "${LAMINA_TEST_SHAPE_QUEUE:-300}"
     tc -s qdisc show
+  ) > /run/lamina-test/shape.log 2>&1 &
 fi
 
 modprobe uinput
