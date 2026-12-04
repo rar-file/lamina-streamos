@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: back on Wi-Fi, the rate it had comes back 10 s
+ after the change of network (no new session while old-path packets are in
+ flight)
+
+---
+ src/lamina/lm_kiosk.c | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 635fc54..79c2832 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -809,7 +809,9 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   bool failed = false;
+   power_state();
+   unsigned power_seen = power_seq();
+-  int capped_from = 0, fps_pending = 0;
++  int capped_from = 0, fps_pending = 0, lift_kbps = 0;
++  uint64_t lift_at = 0;
++  char lift_iface[32] = "";
+   bool gap_log = lm_env_int("LAMINA_GAP_LOG", 0) != 0;
+   uint64_t gap_rx = 0, gap_t = 0;
+   for (;;) {
+@@ -845,11 +847,13 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+         }
+       } else if (nmax > was) {
+         abr_floor = lm_env_int("LAMINA_ABR_FLOOR", 3000) < abr_max ? lm_env_int("LAMINA_ABR_FLOOR", 3000) : abr_max;
+-        if (capped_from > abr_cur) {                   /* back on Wi-Fi / mains: the rate it had */
+-          abr_restore_kbps = capped_from < nmax ? capped_from : nmax;
+-          snprintf(abr_restore_why, sizeof(abr_restore_why), "cap_lifted");
+-          if (!abr_on) { abr_forced = abr_restore_kbps; snprintf(abr_forced_why, sizeof(abr_forced_why), "cap_lifted"); }
+-        }
++        if (capped_from > abr_cur) {                   /* back on Wi-Fi / mains: the rate it had, */
++          lift_kbps = capped_from < nmax ? capped_from : nmax;
++          lift_at = lm_now_us() + (caps.iface[0] && strcmp(caps.iface, lift_iface) ? 10000000ull : 0);
++        }                                              /* 10 s after a change of network: packets of
++                                                        * the old path still in flight must not meet a
++                                                        * new session (Sunshine ends a session on one
++                                                        * packet it cannot decrypt, seen in CI) */
+         capped_from = 0;
+       }
+       int want = caps_fps(&caps, fps_cfg);
+@@ -857,6 +861,13 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       lm_mark("stream: limits now %d kbps, %d fps (%s%s)", abr_max, want, caps.metered ? "metered network" : "not metered",
+               caps.saver ? ", battery saver" : "");
+     }
++    snprintf(lift_iface, sizeof(lift_iface), "%s", caps.iface);
++    if (lift_kbps && lm_now_us() >= lift_at) {
++      abr_restore_kbps = lift_kbps;
++      snprintf(abr_restore_why, sizeof(abr_restore_why), "cap_lifted");
++      if (!abr_on) { abr_forced = abr_restore_kbps; snprintf(abr_forced_why, sizeof(abr_forced_why), "cap_lifted"); }
++      lift_kbps = 0;
++    }
+     if (fps_pending && lm_now_us() - lm_last_motion_us >= 1000000ull) {   /* a new frame rate: at a still moment */
+       int from = cfg->stream.fps;
+       cfg->stream.fps = fps_pending;

@@ -57,5 +57,8 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
   0010  libgamestream: the private key is read again whenever the keys are (a Lamina switched off
         and on again gets new keys while lamina-stream runs; pairing failed with the old one);
         instant resume retries the PC every second, back to back.
+  0011  Back on Wi-Fi after 4G, the bitrate it had comes back only 10 s after the change of
+        network: a new stream session while packets of the old path are still in flight made the
+        PC end the session (Sunshine: "Failed to verify tag").
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.
