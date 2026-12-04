@@ -489,7 +489,29 @@ int main(void) {
     int want = mic_on && live && last_addr && (always || t < want_until);
     if (want && !pcm) {
       pcm = mic_open(dev);
-      if (pcm) mark("mic: on");
+      if (pcm) {
+        mark("mic: on");
+        /* diagnosis (test 10): start it ourselves and say exactly what the kernel answers */
+        static int diag;
+        if (diag++ < 3) {
+          int e1 = snd_pcm_prepare(pcm);
+          int e2 = snd_pcm_start(pcm);
+          mark("mic: prepare %d, start %d (%s), state %s", e1, e2, e2 < 0 ? snd_strerror(e2) : "ok",
+               snd_pcm_state_name(snd_pcm_state(pcm)));
+          int pw = snd_pcm_wait(pcm, 1000);
+          snd_pcm_sframes_t av = snd_pcm_avail(pcm);
+          mark("mic: wait %d, avail %ld, state %s", pw, (long)av, snd_pcm_state_name(snd_pcm_state(pcm)));
+          FILE *pf = fopen("/proc/asound/Loopback/cable#0", "r");
+          if (pf) {
+            char buf[1200];
+            size_t n = fread(buf, 1, sizeof(buf) - 1, pf);
+            fclose(pf);
+            buf[n] = 0;
+            for (char *q = buf; *q; q++) if (*q == 10 || *q == 9) *q = 32;
+            mark("mic: cable %.700s", buf);
+          }
+        }
+      }
       else { sleep(1); continue; }
     } else if (!want && pcm) {
       snd_pcm_close(pcm);
