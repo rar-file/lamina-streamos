@@ -73,6 +73,7 @@ jobs:
           bash build/build.sh
           grep -E "WARN|WebKit for the login page" work/provision.log | head -20 || true
           ls -la work/lamina.qcow2 work/link/out/
+          python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -153,8 +154,14 @@ jobs:
           cp work/sunshine/*.log out/feat/ 2>/dev/null || true
           bash build/ci_headscale.sh hs nodes list > out/feat/nodes.txt 2>&1 || true
           tail -40 out/feat/hostlink.log || true
-      - uses: actions/upload-artifact@v4
+      - name: "No secrets in anything that is uploaded (public repo): no Lamina Link key (not even the throwaway ones), no password"
+        id: nosecrets
         if: always()
+        env:
+          NO_SECRETS_VARS: SUN_PASS
+        run: python3 build/no_secrets.py out/feat
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
         with:
           name: feat
           path: out/feat/
@@ -218,8 +225,12 @@ jobs:
           bash build/ci_headscale.sh logs 100 > out/cloudpc/headscale.log 2>&1 || true
           bash build/ci_headscale.sh hs nodes list > out/cloudpc/nodes.txt 2>&1 || true
           grep -E "CLOUDPC|casper|overlay" out/cloudpc/cloudpc-pc-serial.log | tail -60 || true
-      - uses: actions/upload-artifact@v4
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
         if: always()
+        run: python3 build/no_secrets.py out/cloudpc
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
         with:
           name: cloudpc
           path: out/cloudpc/

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] libgamestream: reload the private key when the keys changed
+ (switched off and on again: pairing failed with the stale key); resume: 1 s
+ tries back to back
+
+---
+ libgamestream/client.c | 4 ++++
+ src/lamina/lm_kiosk.c  | 4 ++--
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/libgamestream/client.c b/libgamestream/client.c
+index 06e701a..de1a8b7 100644
+--- a/libgamestream/client.c
++++ b/libgamestream/client.c
+@@ -162,6 +162,10 @@ static int load_cert(const char* keyDirectory) {
+     return GS_FAILED;
+   }
+ 
++  if (privateKey) { // Lamina: the keys can change under a running kiosk (switched off, then on again)
++    EVP_PKEY_free(privateKey);
++    privateKey = NULL;
++  }
+   PEM_read_PrivateKey(fd, &privateKey, NULL, NULL);
+   fclose(fd);
+ 
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 5ce322d..a246f66 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -739,11 +739,11 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+   bool ok = false;
+   int tries = 0;
+   while (lm_now_us() - now < 20000000ull) {
+-    http_set_timeout(2);
++    http_set_timeout(1);              /* short tries, back to back: the network comes back any moment */
+     tries++;
+     if (gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask) == GS_OK) { ok = true; break; }
+     if (tries == 1) lm_mark("power: the PC did not answer yet (%s), retrying", gs_error ? gs_error : "?");
+-    usleep(100000);
++    usleep(30000);
+   }
+   if (!ok) {
+     lm_mark("power: could not resume the PC's session after %d tries", tries);

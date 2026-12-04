@@ -54,5 +54,8 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
   0009  A hotel/cafe Wi-Fi login page: while /run/lamina/portal is there (lamina-portal found a
         login page in the way), lamina-stream steps aside (exit 4) so the sandboxed login window
         can have the screen; lamina-start brings it back once the window is closed.
+  0010  libgamestream: the private key is read again whenever the keys are (a Lamina switched off
+        and on again gets new keys while lamina-stream runs; pairing failed with the old one);
+        instant resume retries the PC every second, back to back.
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.
