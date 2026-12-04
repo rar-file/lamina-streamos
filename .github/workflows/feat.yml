@@ -195,10 +195,14 @@ jobs:
             timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xorriso && break
             sleep 5
           done
+      - uses: actions/cache@v4
+        with:
+          path: dl/mint.iso
+          key: mint-22.3-cinnamon-a081ab202cfda17f
       - name: Linux Mint 22.3 Cinnamon ISO
         run: |
           mkdir -p dl
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o dl/mint.iso https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
+          [ -f dl/mint.iso ] || curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o dl/mint.iso https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
           echo "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4  dl/mint.iso" | sha256sum -c -
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
