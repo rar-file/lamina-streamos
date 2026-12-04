@@ -5,6 +5,10 @@
 # files + the host driver's own libraries, read-only: no NVIDIA container toolkit, no docker restart.
 #
 #   lamina-cloudpc-docker build                 build the image (lamina-cloudpc:mint22) from $BASE/image
+#   lamina-cloudpc-docker variant N fbc|legal   which image N runs (kept in $BASE/pcs/N/variant): fbc =
+#                                               the INTERNAL-ONLY NvFBC image (owner decision, 4 Dec
+#                                               2026; never for a sold service), legal = the default;
+#                                               fbc falls back to legal by itself if the driver changes
 #   lamina-cloudpc-docker build-fbc             INTERNAL EXPERIMENT ONLY, never shipped or sold:
 #                                               lamina-cloudpc:mint22-fbc-experiment, with a patched COPY
 #                                               of NVIDIA's libnvidia-fbc (the server's file is untouched);
@@ -33,6 +37,7 @@
 # (root only): passwords are made here and never printed.
 set -euo pipefail
 BASE=${BASE:-/opt/lamina-cloudpc}
+IMAGE_SET=${IMAGE:-}
 IMAGE=${IMAGE:-lamina-cloudpc:mint22}
 LINK_SERVER=${LINK_SERVER:-https://lamina-link.rar.md}
 MEM=${MEM:-2560m}
@@ -86,8 +91,30 @@ streaming() {
     [ $(( (b - a) / 3 )) -gt 50 ]
 }
 
+# pick_variant N: sets IMAGE and CAPTURE from $BASE/pcs/N/variant ("fbc" or "legal"; IMAGE/CAPTURE
+# given by hand win). The fbc variant (INTERNAL ONLY: a patched copy of NVIDIA's libnvidia-fbc inside
+# its own image) is used only while the server's driver is the version that copy was made from;
+# otherwise the legal image, and a notice in $BASE/FBC-FALLBACK.txt.
+pick_variant() {
+    local n=$1 want have v
+    [ -n "${IMAGE_SET:-}" ] && return 0
+    want=$(cat "$BASE/pcs/$n/variant" 2>/dev/null || echo legal)
+    if [ "$want" = fbc ]; then
+        have=$(cat "$BASE/image-fbc/driver-version" 2>/dev/null)
+        v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
+        if [ -n "$have" ] && [ "$have" = "$v" ] && docker image inspect lamina-cloudpc:mint22-fbc-experiment > /dev/null 2>&1; then
+            IMAGE=lamina-cloudpc:mint22-fbc-experiment; CAPTURE=${CAPTURE:-nvfbc}
+            rm -f "$BASE/FBC-FALLBACK.txt"
+            return 0
+        fi
+        echo "$(date '+%F %T') cloud PC $n: the server's NVIDIA driver is ${v:-?} but the patched NvFBC copy was made for ${have:-?}: running the LEGAL image with X11 capture (rebuild with build-fbc to use NvFBC again)" | tee -a "$BASE/FBC-FALLBACK.txt" >&2
+    fi
+    IMAGE=lamina-cloudpc:mint22; CAPTURE=${CAPTURE:-x11}
+}
+
 run_pc() {
     local n=$1 c; c=$(cname "$n")
+    pick_variant "$n"
     local -a g; mapfile -t g < <(gpu_args)
     # Lamina's own scripts come from $BASE/image, read-only: a fix to one needs no image rebuild
     local -a sc=()
@@ -121,6 +148,17 @@ build-fbc)
     cp "$LIBDIR/libnvidia-fbc.so.$v" "$d/"          # a copy: the server's own file is never changed
     docker build -t lamina-cloudpc:mint22-fbc-experiment "$d"
     rm -f "$d/libnvidia-fbc.so.$v"
+    echo "$v" > "$d/driver-version"      # pick_variant uses the fbc image only with this driver
+    ;;
+variant)
+    # variant N fbc|legal: which image cloud PC N runs from now on (restarts it; refused while streaming)
+    n=${2:?N}; w=${3:?fbc or legal}
+    case "$w" in fbc|legal) ;; *) die "variant: fbc or legal" ;; esac
+    ! streaming "$n" || { echo "cloud PC $n is streaming: not switched"; exit 3; }
+    echo "$w" > "$BASE/pcs/$n/variant"
+    docker rm -f "$(cname "$n")" > /dev/null 2>&1 || true
+    run_pc "$n"
+    docker inspect -f "cloud PC $n: {{.Config.Image}}" "$(cname "$n")"
     ;;
 create)
     n=${2:?N}; name=${3:-}

@@ -23,6 +23,17 @@ mkdir -p "$ID/hostlink" "$ID/sunshine" /var/log/lamina
 chown "$U:" /home/$U
 install -d -o "$U" -g "$U" /home/$U/.config
 [ -L /home/$U/.config/sunshine ] || { rm -rf /home/$U/.config/sunshine; ln -s "$ID/sunshine" /home/$U/.config/sunshine; }
+# NvFBC (the INTERNAL-ONLY image's patched copy of NVIDIA's libnvidia-fbc) only while the server's
+# driver is the version that copy was made from; otherwise X11 capture, and a note
+if [ "${LAMINA_CAPTURE:-x11}" = nvfbc ]; then
+    kv=$(grep -o '[0-9]\+\.[0-9]\+\.[0-9]\+' /proc/driver/nvidia/version 2>/dev/null | head -1)
+    fv=$(ls /usr/lib/x86_64-linux-gnu/libnvidia-fbc.so.*.*.* 2>/dev/null | head -1 | sed 's/.*libnvidia-fbc\.so\.//')
+    if [ -z "$kv" ] || [ "$kv" != "$fv" ]; then
+        log "NvFBC: the driver is ${kv:-?}, the patched copy ${fv:-none}: X11 capture instead"
+        echo "$(date '+%F %T') driver ${kv:-?}, patched NvFBC copy ${fv:-none}: X11 capture" >> "$ID/fbc-fallback.log"
+        LAMINA_CAPTURE=x11
+    fi
+fi
 cat > "$ID/sunshine/sunshine.conf" <<EOF
 sunshine_name = Cloud PC
 capture = ${LAMINA_CAPTURE:-x11}
