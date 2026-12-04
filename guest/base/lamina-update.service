@@ -1,0 +1,16 @@
+# Updates: signed Lamina layers from our feed (on Lamina Link), tried at the next start.
+# The program itself is part of the Lamina layer (/usr/lib/lamina = /opt/lamina/libexec).
+[Unit]
+Description=StreamOS: updates
+After=lamina-layer.service network-online.target tailscaled.service lamina-link.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/lib/lamina/lamina-update
+Restart=always
+RestartSec=60
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

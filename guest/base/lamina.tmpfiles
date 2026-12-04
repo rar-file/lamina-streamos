@@ -1,0 +1,5 @@
+# /run/lamina: the kiosk's runtime notes. ui/ is where lamina-stream says "first screen drawn"
+# (lamina-guard reads it); update/ is where the updater says it is alive.
+d /run/lamina 0755 root root -
+d /run/lamina/ui 0775 root lamina -
+d /run/lamina/update 0755 root root -

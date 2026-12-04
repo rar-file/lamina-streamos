@@ -7,13 +7,11 @@
 #   2. The v0 path, used only if this machine has no usable KMS display (lamina-stream exits 3)
 #      or lamina-stream keeps crashing: cage + lamina-session + our splash, same patched engine.
 set -u
-set -a
+# settings: the layer's defaults, this laptop's stream.conf, a test run's overrides
 # shellcheck source=/dev/null
-. /etc/lamina/stream.conf
-# test hook: a QEMU test run can override settings (written by lamina-override.service)
-# shellcheck source=/dev/null
-[ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
-set +a
+. /usr/lib/lamina/lamina-conf.sh
+# the engine's own libraries live in the Lamina layer (ldconfig knows them too; this is a spare)
+export LD_LIBRARY_PATH=/opt/lamina/local/lib
 RUN="${XDG_RUNTIME_DIR:-/tmp}/lamina"
 mkdir -p "$RUN"
 

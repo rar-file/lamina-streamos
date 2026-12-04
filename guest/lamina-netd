@@ -17,7 +17,7 @@ set -u
 LOCKS=/var/lib/lamina/netd-locks
 log() { logger -t lamina-netd -- "$*"; }
 
-nft -f /etc/lamina/qos.nft 2>/dev/null && log "DSCP EF on Tailscale's outer packets" || log "nft rules not loaded"
+nft -f /usr/share/lamina/qos.nft 2>/dev/null && log "DSCP EF on Tailscale's outer packets" || log "nft rules not loaded"
 
 # a new boot: lift the locks we set last time (choose the best access point again)
 touch "$LOCKS"

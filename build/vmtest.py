@@ -4,7 +4,7 @@ take screenshots over QMP. Disks are opened with -snapshot, so the image is neve
 
 usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080] [--tag NAME]
                  [--uefi] [--secureboot] [--usb] [--expect TEXT ...] [--meter-test]
-                 [--no-net] [--root-script FILE] [--wifi-test] [--pair-test DIR]
+                 [--no-net] [--root-script FILE] [--wifi-test] [--pair-test DIR] [--update-test]
 
   --override FILE   pass FILE as fw_cfg opt/lamina/stream.conf (the guest's test hook)
   --uefi            q35 + OVMF (UEFI) instead of pc + SeaBIOS
@@ -22,6 +22,15 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
   --pair-test DIR   copy the pattern: read the 3x3 pattern off the Lamina's screen (like a person),
                     write it to DIR/pattern.txt for fakehost.py --pair (the fake Lamina Host); then
                     Ctrl+Alt+Shift+P must bring the classic PIN screen
+  --pin-fallback    when the pattern screen comes up, press Ctrl+Alt+Shift+P (the PIN screen; a test
+                    run's LAMINA_PIN is then accepted on the PC's side)
+  --stream-samples N  a REAL PC's picture: never saved. No screenshots at all once the stream is
+                    up; every 5 s for N seconds a screendump is reduced to numbers (mean light
+                    level, spread, share of near-black pixels) and deleted at once; then the run
+                    ends. Writes OUTDIR/<tag>-samples.txt
+  --update-test     the guest updates itself and restarts (several boots in one run): no periodic
+                    screenshots (a deliberately broken version shows no screen of ours); one is
+                    taken when "Updated to v..." is drawn
 
 Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
 be empty unless the meter was switched on (it is off by default). Screens taken while the
@@ -46,6 +55,9 @@ ap.add_argument("--no-net", action="store_true")
 ap.add_argument("--root-script")
 ap.add_argument("--wifi-test", action="store_true")
 ap.add_argument("--pair-test")
+ap.add_argument("--update-test", action="store_true")
+ap.add_argument("--pin-fallback", action="store_true")
+ap.add_argument("--stream-samples", type=int, default=0)
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -263,7 +275,8 @@ def wifi_tests():
 
 
 timeline, seen, last_periodic = [], 0, 0.0
-want = [("splash shown", "connecting"), ("pin ", "pin"), ("paired", "paired"), ("streaming", "streaming")]
+want = [("splash shown", "connecting"), ("pin ", "pin"), ("paired", "paired"), ("streaming", "streaming"),
+        ("update note shown", "updated")]
 taken = set()
 in_selftest, selftest_grace, selftest_shot_due = False, 0.0, None
 meter_shots = []
@@ -298,6 +311,34 @@ def hotkey_tests():
     time.sleep(4.0); shot("label-gone")
 
 
+if a.stream_samples:
+    want = [w for w in want if w[1] != "streaming"]      # never a picture of the PC's screen
+samples, stream_t0, next_sample = [], None, 0.0
+
+
+def sample_numbers(now):
+    """screendump -> numbers -> the picture is deleted at once (privacy: numbers only)"""
+    tmp = P("sample-tmp.png")
+    r = qcmd({"execute": "screendump", "arguments": {"filename": tmp, "format": "png"}})
+    try:
+        from PIL import Image, ImageStat
+        img = Image.open(tmp).convert("L")
+        st = ImageStat.Stat(img)
+        hist = img.histogram()
+        dark = sum(hist[:16]) / (img.width * img.height)
+        row = f"t+{now - stream_t0:6.1f}s size={img.width}x{img.height} mean={st.mean[0]:.1f} sd={st.stddev[0]:.1f} dark={dark:.3f}"
+        img.close()
+    except Exception as e:
+        row = f"t+{now - stream_t0:6.1f}s no sample ({e} {r.get('error', '')})"
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    samples.append(row)
+    print(f"[{now:6.1f}s] sample {row}", flush=True)
+
+
 end = t0 + a.seconds
 while time.monotonic() < end and vm.poll() is None:
     time.sleep(0.25)
@@ -316,10 +357,15 @@ while time.monotonic() < end and vm.poll() is None:
         for key, name in want:
             if key in line and name not in taken:
                 taken.add(name)
-                d = now + (6.0 if name == "streaming" else 2.0)    # let the frame settle
+                d = now + (6.0 if name == "streaming" else 0.8 if name == "updated" else 2.0)    # let the frame settle
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
                     pending += [[d + 0.2, hotkey_tests]]
+        if a.pin_fallback and "pattern drawn: Copy this pattern" in line and "pinfb" not in taken:
+            taken.add("pinfb")
+            pending.append([now + 2.0, lambda: hotkey("p")])
+        if a.stream_samples and stream_t0 is None and line.rstrip().endswith(" streaming"):
+            stream_t0, next_sample = now, now + 3.0
         if a.pair_test and "pattern drawn: Copy this pattern" in line and "pattern" not in taken:
             taken.add("pattern")
             pending.append([now + 0.3, pair_tests])
@@ -337,12 +383,22 @@ while time.monotonic() < end and vm.poll() is None:
     if selftest_shot_due is not None and now >= selftest_shot_due:
         selftest_shot_due = None
         shot("selftest-video", video=True)
-    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test:   # these tests take their own pictures
+    if stream_t0 is not None:
+        if now >= next_sample:
+            next_sample = now + 5.0
+            sample_numbers(now)
+        if now - stream_t0 >= a.stream_samples:
+            break
+        continue
+    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test and not a.update_test and not a.stream_samples:
         last_periodic = now
         video = in_selftest or now < selftest_grace
         shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
 dead = vm.poll() is not None
-shot("final")
+if not a.stream_samples:
+    shot("final")
+else:
+    open(P("samples.txt"), "w").write("\n".join(samples) + "\n")
 try:
     qcmd({"execute": "quit"})
 except Exception:
@@ -408,8 +464,10 @@ if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
     bad.append("Wi-Fi screen test never ran (the screen did not come up by itself)")
 if dead:
     bad.append("QEMU exited early")
+if a.stream_samples and not samples:
+    bad.append("the stream never started (no samples)")
 
-summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing", "wifi"))]
+summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing", "wifi", "update", "layer:", "guard:", "version:"))]
 open(P("summary.txt"), "w").write("\n".join(summary) + "\n")
 print("---- summary\n" + "\n".join(summary), flush=True)
 if bad:

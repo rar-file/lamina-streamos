@@ -4,7 +4,8 @@
 #   "genericcloud" kernel lacks) + virt-customize. No cloud-init at first boot: everything is
 #   installed here and the image boots straight into the kiosk.
 # Inputs (env): LAMINA_HOST LAMINA_LABEL LAMINA_RES LAMINA_FPS LAMINA_BITRATE
-# Output: work/lamina.qcow2
+#               LAMINA_UPDATE_SIGNING_KEY (secret, optional: signs the Lamina layer's manifest)
+# Output: work/lamina.qcow2; work/layer/ (the Lamina layer package, also in work/feed/stable/)
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,31 +28,24 @@ TS_VER=1.104.7
 TS_SHA256=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c
 [ -f dl/tailscale.tgz ] || curl -fsSL -o dl/tailscale.tgz "https://pkgs.tailscale.com/stable/tailscale_${TS_VER}_amd64.tgz"
 echo "$TS_SHA256  dl/tailscale.tgz" | sha256sum -c -
-rm -rf work/ts-root work/ts; mkdir -p work/ts work/ts-root/usr/sbin work/ts-root/usr/bin work/ts-root/etc/systemd/system work/ts-root/etc/default
+rm -rf work/ts-root work/ts; mkdir -p work/ts work/ts-root/etc/systemd/system work/ts-root/etc/default
 tar -C work/ts -xzf dl/tailscale.tgz
-# the daemon + CLI are OUR build (build_link.sh: tailscale.com + link/patches); the tarball only
-# provides the systemd unit and its defaults file
+# the daemon + CLI are OUR build (build_link.sh: tailscale.com + link/patches) and go into the
+# Lamina layer; the tarball only provides the systemd unit and its defaults file (base)
 bash build/build_link.sh
-install -m 0755 work/link/out/tailscaled work/ts-root/usr/sbin/tailscaled
-install -m 0755 work/link/out/tailscale work/ts-root/usr/bin/tailscale
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.service" work/ts-root/etc/systemd/system/
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.defaults" work/ts-root/etc/default/tailscaled
+
+# The Lamina layer: everything StreamOS updates, as one signed package (work/layer)
+LAYER_VERSION=${LAYER_VERSION:-$(cat guest/VERSION)} bash build/build_layer.sh
 
 # All packages are fetched here (normal network) and installed OFFLINE inside the image:
 # the libguestfs appliance's network is unreliable on GitHub runners.
 bash build/fetch_debs.sh
 
-# Lamina Link pre-auth key (a CI secret; never in the repo, never in a log)
-set +x
-LINK_ARGS=()
-if [ -n "${LAMINA_LINK_AUTHKEY:-}" ]; then
-    (umask 077; printf '%s' "$LAMINA_LINK_AUTHKEY" > work/link.key)
-    LINK_ARGS=(--upload work/link.key:/etc/lamina/link.key --chmod 0600:/etc/lamina/link.key)
-    echo "Lamina Link key: baked in"
-else
-    echo "Lamina Link key: none (the image uses LAMINA_HOST only)"
-fi
-set -x
+# No Lamina Link key ever enters CI or the image built here: the image has an empty "seed slot"
+# (/var/lib/lamina/seed.bin), and the delivery PC writes the key into it (build/inject_seed.py)
+# when it makes the .ova / USB image for someone. lamina-layer takes it at the first boot.
 
 cp dl/debian.qcow2 work/lamina.qcow2
 # 4 GiB: room for laptop firmware; the root partition is the last one, so it simply grows.
@@ -61,12 +55,10 @@ sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network 
     --run-command 'growpart /dev/sda 1 && resize2fs /dev/sda1 || echo "WARN: root not grown"' \
     --copy-in guest:/root \
     --copy-in dl/debs:/root \
-    --copy-in work/me-root:/root \
+    --copy-in work/layer:/root \
     --copy-in work/ts-root:/root \
     --run-command "LAMINA_HOST='$LAMINA_HOST' LAMINA_LABEL='$LAMINA_LABEL' LAMINA_RES='$LAMINA_RES' LAMINA_FPS='$LAMINA_FPS' LAMINA_BITRATE='$LAMINA_BITRATE' bash /root/guest/provision.sh" \
-    "${LINK_ARGS[@]}" \
     2>&1 | tee work/customize.log
-rm -f work/link.key
 sudo -E virt-copy-out -a work/lamina.qcow2 /var/lib/lamina/provision.log work/
 sudo chmod a+r work/provision.log
 grep -q 'provision done' work/provision.log

@@ -5,12 +5,9 @@
 # /run/lamina/link-host for lamina-stream (which tries it first, then LAMINA_HOST).
 # Works in VMs too: the VM joins Lamina Link itself, independent of the host's own Tailscale.
 set -u
-set -a
+# settings: the layer's defaults, this laptop's stream.conf, a test run's overrides
 # shellcheck source=/dev/null
-. /etc/lamina/stream.conf
-# shellcheck source=/dev/null
-[ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
-set +a
+. /usr/lib/lamina/lamina-conf.sh
 OUT=/run/lamina/link-host
 mkdir -p /run/lamina
 mark() {

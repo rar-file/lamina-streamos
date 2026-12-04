@@ -1,0 +1,12 @@
+# Part of the fixed base: on the first start of a new Lamina layer, keep it only if our first
+# screen comes up (else go back to the previous version). See /usr/lib/lamina-base/lamina-guard.
+[Unit]
+Description=StreamOS: keep a new Lamina layer only if it starts properly
+After=lamina-layer.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/lamina-base/lamina-guard
+
+[Install]
+WantedBy=multi-user.target
