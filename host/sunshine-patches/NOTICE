@@ -1,0 +1,19 @@
+Lamina Host (prototype): Sunshine with Lamina's patches
+
+Sunshine is Copyright (C) LizardByte and contributors, licensed under the GNU General Public
+License v3.0 (https://github.com/LizardByte/Sunshine). These patches are under the same licence.
+The build (.github/workflows/lamina-host.yml) uses Sunshine's source at exactly
+  commit 63d35f702ee9e362e43263742981836ec0710384 (version 2026.914, the one this PC runs)
+and applies the patches below, in order. Nothing else of Sunshine is changed or redistributed.
+
+  0001  Live bitrate. A client can change the bitrate of the running stream with control-stream
+        message 0x5501 (payload: the client's configured Kbps, LE32), adjusted exactly like the
+        configured bitrate at stream setup (FEC share, audio, overhead). The encoder applies it
+        between two frames: native NVENC reconfigures in place (nvEncReconfigureEncoder, no reset,
+        no IDR frame), the VBV buffer scaling with the bitrate. The host advertises this with bit
+        0x40000000 of x-ss-general.featureFlags in its DESCRIBE reply, and only while native NVENC
+        is the chosen encoder; other encoders keep today's behaviour (Lamina's client then falls
+        back to a quick reconnect).
+
+Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
+folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.

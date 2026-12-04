@@ -1,0 +1,116 @@
+name: lamina-host
+
+# Lamina Host prototype: Sunshine (GPL-3.0, LizardByte) at the exact commit the PC runs, plus our
+# patches from host/sunshine-patches (see its NOTICE), built like Sunshine's own Windows CI
+# (MSYS2 UCRT64). Output: a portable zip (artifact "lamina-host"). Started by a push to the
+# "lamina-host" branch.
+on:
+  push:
+    branches: [lamina-host]
+
+permissions:
+  contents: read
+
+env:
+  SUNSHINE_COMMIT: 63d35f702ee9e362e43263742981836ec0710384
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Keep line endings as they are
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          path: lamina
+
+      - name: Sunshine source (exact commit)
+        uses: actions/checkout@v4
+        with:
+          repository: LizardByte/Sunshine
+          ref: ${{ env.SUNSHINE_COMMIT }}
+          path: sunshine
+          submodules: recursive
+
+      - name: Apply Lamina's patches
+        shell: pwsh
+        run: |
+          cd sunshine
+          foreach ($p in Get-ChildItem ../lamina/host/sunshine-patches/*.patch | Sort-Object Name) {
+            git apply --verbose $p.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch failed: $($p.Name)" }
+          }
+          git diff --stat
+
+      - name: MSYS2 (UCRT64) and Sunshine's build dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            git
+            wget
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-jinja2
+
+      - name: Node.js (Sunshine's web UI is built with npm)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Node path
+        shell: pwsh
+        run: |
+          $n = Split-Path -Parent (Get-Command node).Source
+          echo "NODEJS_PATH=$n" >> $env:GITHUB_ENV
+
+      - name: Build
+        working-directory: sunshine
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:$(cygpath "$NODEJS_PATH")"
+          cmake -B build -G Ninja -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF \
+            -DSUNSHINE_ASSETS_DIR=assets \
+            -DSUNSHINE_PUBLISHER_NAME="Lamina (prototype; Sunshine by LizardByte)"
+          ninja -C build 2>&1 | tail -n 300
+          test -f build/sunshine.exe
+
+      - name: Portable zip
+        working-directory: sunshine/build
+        run: |
+          cpack -G ZIP || true
+          mkdir -p ../../out
+          ls -la cpack_artifacts || true
+          if ls cpack_artifacts/*.zip >/dev/null 2>&1; then cp cpack_artifacts/*.zip ../../out/lamina-host-sunshine.zip; fi
+          cp sunshine.exe ../../out/
+          cp ../../lamina/host/sunshine-patches/NOTICE ../../out/LAMINA-NOTICE.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lamina-host
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
