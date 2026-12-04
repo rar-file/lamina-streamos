@@ -58,7 +58,12 @@ ap.add_argument("--pin-fallback", action="store_true")
 ap.add_argument("--stream-samples", type=int, default=0)
 # the PC switcher: "steps" = at the first PIN screen press Ctrl+Alt+Shift+N three times (A -> B -> A
 # -> B), each label and each new PC checked; "one" = only one PC online: N keeps it and says its name
-ap.add_argument("--switch-test", choices=["steps", "one"])
+ap.add_argument("--switch-test", choices=["steps", "one", "real"])
+# "real" (the robot on production Lamina Link): after a line with --switch-after (and once
+# --switch-need has been seen), press N twice and note each label; no screenshots at all
+ap.add_argument("--switch-after", default=None)
+ap.add_argument("--switch-need", default=None)
+ap.add_argument("--no-shots", action="store_true", help="never take a screenshot (numbers only)")
 ap.add_argument("--persist", action="store_true", help="keep what the guest writes (no -snapshot): several boots in a row")
 a = ap.parse_args()
 if a.secureboot:
@@ -135,6 +140,8 @@ wifi_shots = set() # screenshots of the Wi-Fi screen (its wordmark sits where th
 
 
 def shot(name, video=False):
+    if a.no_shots:
+        return
     path = P(name + ".png")
     r = qcmd({"execute": "screendump", "arguments": {"filename": path, "format": "png"}})
     if video:
@@ -259,7 +266,23 @@ def switch_press(want_label, want_connect, shot_name):
     print(f"[{time.monotonic()-t0:6.1f}s] switch: {row}", flush=True)
 
 
+def switch_real():
+    """the real PCs: N twice; each label and how long it took, numbers only"""
+    for k in range(2):
+        n_lab = markers_text().count("label shown: ")
+        t = time.monotonic()
+        hotkey("n")
+        ok = wait_marker("label shown: ", n_lab, 10)
+        lines = [l for l in markers_text().splitlines() if "label shown: " in l]
+        lab = lines[-1].split("label shown: ", 1)[1].split(" (status screen")[0] if ok and lines else ""
+        switch_log.append(f"N {k + 1}: label {'shown' if ok else 'MISSING'} after {time.monotonic() - t:.2f} s ({len(lab)} characters)")
+        print(f"[{time.monotonic()-t0:6.1f}s] switch: {switch_log[-1]}", flush=True)
+        time.sleep(8.0)                                  # its connection (probe only) settles
+
+
 def switch_tests():
+    if a.switch_test == "real":
+        return switch_real()
     if a.switch_test == "steps":
         switch_press("Cloud PC", "connect: Cloud PC at", "switch1")
         switch_press("CI PC A", "connect: CI PC A at", "switch2")
@@ -396,7 +419,11 @@ while time.monotonic() < end and vm.poll() is None:
             pending.append([now + 2.0, lambda: hotkey("p")])
         if a.stream_samples and stream_t0 is None and line.rstrip().endswith(" streaming"):
             stream_t0, next_sample = now, now + 3.0
-        if a.switch_test and line.rstrip().split(" ")[-2:-1] == ["pin"] and "switch" not in taken:
+        if a.switch_test == "real" and a.switch_after and a.switch_after in line and "switch" not in taken \
+                and (not a.switch_need or a.switch_need in markers_text()):
+            taken.add("switch")
+            pending.append([now + 3.0, switch_tests])
+        if a.switch_test in ("steps", "one") and line.rstrip().split(" ")[-2:-1] == ["pin"] and "switch" not in taken:
             taken.add("switch")
             pending.append([now + 2.5, switch_tests])
         if a.pair_test and "pattern drawn: Copy this pattern" in line and "pattern" not in taken:
@@ -496,7 +523,7 @@ if a.pair_test and not any(b.endswith("-pattern.png") for b in wifi_shots):
     bad.append("pairing pattern test never ran (no pattern screen)")
 if a.switch_test:
     open(P("switch.txt"), "w").write("\n".join(switch_log) + "\n")
-    need = 3 if a.switch_test == "steps" else 1
+    need = 3 if a.switch_test == "steps" else 2 if a.switch_test == "real" else 1
     if len(switch_log) < need or any("MISSING" in r for r in switch_log):
         bad.append(f"PC switcher: {switch_log or 'never ran (no PIN screen)'}")
 if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
