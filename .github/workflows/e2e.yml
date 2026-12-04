@@ -1,0 +1,77 @@
+name: e2e-stream
+
+# End-to-end over the internet: a GitHub runner boots a StreamOS image built by build.yml, joins
+# Lamina Link, pairs with the real PC (whose side accepts the PIN through Sunshine's API) and
+# streams for about six minutes while tc netem puts trouble on the VM's link in phases.
+# NUMBERS ONLY: the stream shows a real desktop, so nothing here takes a screenshot.
+# Started by a push to the "e2e" branch (params in e2e/params.env).
+on:
+  push:
+    branches: [e2e]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parameters
+        run: cat e2e/params.env | tee -a "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xz-utils && break
+            sleep 5
+          done
+
+      - name: The image under test (USB artifact of a green build run)
+        uses: actions/download-artifact@v4
+        with:
+          name: usb
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: img
+
+      - name: Unpack
+        run: |
+          cd img && sha256sum -c ./*.sha256 && xz -d -T0 ./*.img.xz && ls -la
+
+      - name: Network namespace for the VM (trouble on its link only)
+        run: sudo bash build/e2e_netns.sh
+
+      - name: Stream end to end with network trouble
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          PIN: ${{ secrets.LAMINA_E2E_PIN }}
+        run: |
+          mkdir -p work out/e2e
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_LAGMETER=0\nLAMINA_PACING=auto\n' "$CI_KEY" "$PIN" > work/override-e2e.conf)
+          sudo python3 build/e2e.py img/*.img out/e2e --override work/override-e2e.conf --phases "$PHASES" \
+            || { rm -f work/override-e2e.conf; exit 1; }
+          rm -f work/override-e2e.conf
+          sudo chown -R "$(id -u)" out/e2e
+
+      - name: Upload numbers and text logs (no pictures)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e
+          path: |
+            out/e2e/*.log
+            out/e2e/*.txt
+            out/e2e/*.json
+          if-no-files-found: warn
+          retention-days: 14
