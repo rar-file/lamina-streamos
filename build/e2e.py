@@ -42,7 +42,7 @@ def tc(spec):
 xres, yres = a.res.split("x")
 cmd = ["ip", "netns", "exec", a.ns, "qemu-system-x86_64", "-machine", "pc,accel=kvm", "-cpu", "host", "-smp", "2",
        "-m", "2048", "-drive", f"file={a.disk},if=virtio,format=raw", "-snapshot",
-       "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+       "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
        "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
        "-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64", "-display", "none",
        "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
