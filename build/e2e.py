@@ -27,16 +27,24 @@ TROUBLE = {   # what each phase puts on the PC -> VM direction (the stream)
     "base": None, "rest": None,
     "delay": "netem delay 80ms 20ms distribution normal",          # (a) +80 ms, +-20 ms jitter (netem reorders!)
     "longer": "netem delay 80ms",                                    # (a2) +80 ms, no jitter: a longer route
+    # (a3) +80 ms +-20 ms jitter WITHOUT reordering: netem's documented way, a plain pfifo child
+    "jitter": ["root handle 1: netem delay 80ms 20ms distribution normal", "parent 1:1 pfifo limit 10000"],
+    # mild reordering: 3% of the packets overtake the rest by ~4 ms (what a real path might do)
+    "reorder": "netem delay 4ms reorder 3% 50%",
     "loss": "netem loss 2%",                                         # (b) 2 % packet loss
     "rate": "tbf rate 6mbit burst 32kb latency 400ms",               # (c) 6 Mbit/s, deep queue (bufferbloat)
 }
 DESC = {"base": "no trouble", "rest": "trouble removed", "delay": "+80 ms delay, +-20 ms jitter", "longer": "+80 ms delay, no jitter",
+        "jitter": "+80 +-20 ms, no reordering", "reorder": "3% of packets 4 ms out of order",
         "loss": "2 % packet loss", "rate": "6 Mbit/s with a 400 ms queue"}
 
 
 def tc(spec):
     subprocess.run(["tc", "qdisc", "del", "dev", a.dev, "root"], stderr=subprocess.DEVNULL)
-    if spec:
+    if isinstance(spec, list):                      # a qdisc tree: each item names its own parent
+        for item in spec:
+            subprocess.run(["tc", "qdisc", "add", "dev", a.dev] + item.split(), check=True)
+    elif spec:
         subprocess.run(["tc", "qdisc", "add", "dev", a.dev, "root"] + spec.split(), check=True)
 
 
