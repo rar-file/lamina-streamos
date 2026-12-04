@@ -112,6 +112,6 @@ if [ -r "$U" ] && grep -q '^After=.*network.target' "$U"; then
 fi
 # first boot does not redo what the build already did (ldconfig, hwdb, journal catalog: 0.3+ s)
 ldconfig
-/usr/lib/systemd/systemd-update-done
-ls -la --time-style=full-iso /etc/.updated /var/.updated
+/usr/lib/systemd/systemd-update-done || echo "WARN: systemd-update-done failed (first boot redoes ldconfig/hwdb)"
+ls -la --time-style=full-iso /usr /etc/.updated /var/.updated || true
 echo "perf-base done"
