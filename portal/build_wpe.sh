@@ -47,9 +47,14 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
     -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_REMOTE_INSPECTOR=OFF -DENABLE_GPU_PROCESS=OFF
   cmake --build build -j"$JOBS"
   DESTDIR=/out cmake --install build --strip
-  # the launcher, against what was just installed under /out (its .pc files say /opt/lamina-portal;
-  # the sysroot maps that to /out/opt/lamina-portal); then the headers and .pc files go
-  export PKG_CONFIG_PATH=/out/opt/lamina-portal/lib/pkgconfig PKG_CONFIG_SYSROOT_DIR=/out
+  # the launcher, against what was just installed under /out: copies of its .pc files pointed at
+  # /out/opt/lamina-portal (a pkg-config sysroot would move the system ones, glib, too); then the
+  # headers and .pc files go
+  mkdir -p /tmp/pc
+  for f in /out/opt/lamina-portal/lib/pkgconfig/*.pc; do
+    sed "s|/opt/lamina-portal|/out/opt/lamina-portal|g" "$f" > "/tmp/pc/$(basename "$f")"
+  done
+  export PKG_CONFIG_PATH=/tmp/pc
   pkg-config --list-all | grep -i wpe
   mkdir -p /out/opt/lamina-portal/bin
   gcc -Os -o /out/opt/lamina-portal/bin/lamina-portal-wpe /repo/portal/lamina-portal-wpe.c \
