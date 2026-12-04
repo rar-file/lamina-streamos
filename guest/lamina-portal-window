@@ -1,7 +1,7 @@
 #!/bin/sh
 # lamina-portal-window: what lamina-portal-kiosk.service runs on tty2 (as the user lamina-portal):
 # our minimal WPE WebKit browser straight on the screen. It comes as the lamina-web extra
-# (/usr/lib/lamina-portal, portal/build_wpe.sh on feat/wpe).
+# (/usr/lib/lamina-portal, portal/build_wpe.sh on feat/wpe), with its own minimal Mesa beside it.
 # The session's runtime folder (/run/user/<uid>) is mounted by logind after this unit's sandbox (its
 # own mount namespace) exists, so inside it the folder is an empty, unreadable directory: nothing may
 # point there. WebKit's own sandbox (bubblewrap) binds the session bus socket if one is named
@@ -11,4 +11,17 @@ export XDG_RUNTIME_DIR=/run/lamina-portal
 # libepoxy finds EGL with dlopen("libEGL.so.1"), which does not look at the browser's own library
 # folder (its rpath): the extra's EGL lives there
 export LD_LIBRARY_PATH=/usr/lib/lamina-portal/lib
+# In a VM (the owner's VirtualBox: vmwgfx, QEMU: bochs/virtio) software rendering: Mesa's svga/virgl
+# need the VM's 3D on, and a login page needs no GPU. On a real Lamina, Mesa picks (panfrost).
+virt=$(systemd-detect-virt 2>/dev/null || echo none)
+drm=$(basename "$(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null)" 2>/dev/null)
+if [ "$virt" != none ]; then
+    export MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+    how="software (kms_swrast: a $virt VM)"
+else
+    how="Mesa's choice for this GPU"
+fi
+echo "lamina-portal-window: renderer $how; display ${drm:-?}"
+# Mesa says which driver it loaded (one or two lines, in the journal)
+export EGL_LOG_LEVEL=info
 exec /usr/lib/lamina-portal/bin/lamina-portal-wpe
