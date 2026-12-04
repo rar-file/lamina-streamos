@@ -22,7 +22,8 @@
 #                                               sessions, fps and latency (to $BASE/sample-N.log)
 #   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb|lamina-stats
 #
-# Limits per cloud PC: MEM (default 2560m), CPUS (default 3). Settings live in $BASE/pcs/N/config
+# Limits per cloud PC: MEM (default 2560m), CPUS (default 3). SCREEN=gpu (default: the desktop on the
+# NVIDIA GPU, when $BASE/nvidia-files.txt exists) or SCREEN=dummy (software screen, NVENC only). Settings live in $BASE/pcs/N/config
 # (root only): passwords are made here and never printed.
 set -euo pipefail
 BASE=${BASE:-/opt/lamina-cloudpc}
@@ -43,10 +44,28 @@ gpu_args() {
     for d in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia-modeset; do
         [ -e "$d" ] && a+=(--device "$d")
     done
-    for l in $NVLIBS; do
-        [ -f "$LIBDIR/$l.so.$v" ] || continue
-        a+=(-v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.$v:ro" -v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.1:ro")
-    done
+    if [ "${SCREEN:-gpu}" = gpu ] && [ -f "$BASE/nvidia-files.txt" ]; then
+        # the desktop on the GPU: the NVIDIA X driver, GL, CUDA and NVENC, all the host driver's own
+        # files (nvidia-files.txt, made by nvlist.sh), read-only; the GPU's DRM nodes (X needs its
+        # modesetting permission); the virtual monitor (xorg-nvidia.conf + its EDID)
+        while read -r f; do
+            [ "$f" = /lib ] && continue
+            [ -e "$f" ] && a+=(-v "$f:$f:ro")
+        done < "$BASE/nvidia-files.txt"
+        local bus n l
+        bus=$(nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader | head -1 | sed 's/^0000//' | tr 'A-F' 'a-f')
+        for n in card render; do
+            l=$(readlink -f "/dev/dri/by-path/pci-$bus-$n" 2>/dev/null)
+            [ -n "$l" ] && [ -e "$l" ] && a+=(--device "$l")
+        done
+        a+=(-v "$BASE/image/xorg-nvidia.conf:/etc/X11/lamina-nvidia.conf.in:ro"
+            -v "$BASE/image/lamina-edid.bin:/etc/X11/lamina-edid.bin:ro")
+    else
+        for l in $NVLIBS; do            # NVENC only (the screen stays Xorg's dummy driver)
+            [ -f "$LIBDIR/$l.so.$v" ] || continue
+            a+=(-v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.$v:ro" -v "$LIBDIR/$l.so.$v:$LIBDIR/$l.so.1:ro")
+        done
+    fi
     printf '%s\n' "${a[@]}"
 }
 

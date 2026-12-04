@@ -15,6 +15,12 @@ fi
 [ "$F" -ge 24 ] && [ "$F" -le 240 ] || F=60
 OUT=$(xrandr --query | awk '/ connected/{print $1; exit}')
 [ -n "$OUT" ] || { log "no screen"; exit 0; }
+# a mode the screen has (the NVIDIA screen lists them by size, with their rates): the screen takes
+# exactly that size, so nothing else is captured
+if xrandr --output "$OUT" --mode "${W}x${H}" --rate "$F" --pos 0x0 --fb "${W}x${H}" 2>/dev/null; then
+    log "${1:-do}: $OUT is now ${W}x${H} at $F"
+    exit 0
+fi
 MODE="${W}x${H}_${F}"
 if ! xrandr --query | grep -q "^ *${MODE} "; then
     # CVT reduced-blanking timings (the dummy screen takes any; the pixel clock sets the rate)
@@ -24,7 +30,7 @@ if ! xrandr --query | grep -q "^ *${MODE} "; then
     [ -n "$line" ] && xrandr --newmode "$MODE" $line 2>/dev/null
     xrandr --addmode "$OUT" "$MODE" 2>/dev/null
 fi
-if xrandr --output "$OUT" --mode "$MODE" 2>/dev/null; then
+if xrandr --output "$OUT" --mode "$MODE" --pos 0x0 --fb "${W}x${H}" 2>/dev/null; then
     log "${1:-do}: $OUT is now $MODE"
 else
     xrandr --output "$OUT" --mode "${W}x${H}" 2>/dev/null && log "${1:-do}: $OUT is now ${W}x${H}" || log "${1:-do}: could not set $MODE"

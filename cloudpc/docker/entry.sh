@@ -44,7 +44,19 @@ chmod 0666 /dev/uinput 2>/dev/null
 # system D-Bus, the screen
 mkdir -p /run/dbus && rm -f /run/dbus/pid && dbus-daemon --system --fork
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
-/usr/lib/xorg/Xorg :0 -config /etc/X11/lamina-dummy.conf -noreset -nolisten tcp -novtswitch -sharevts \
+# the screen: on the server's NVIDIA GPU when the container has it (the desktop composites on the
+# GPU), else Xorg's dummy driver (software)
+XCONF=/etc/X11/lamina-dummy.conf
+nv=$(ls -d /sys/bus/pci/drivers/nvidia/0000:* 2>/dev/null | head -1)
+if [ -e /dev/nvidiactl ] && [ -n "$nv" ] && [ -f /usr/lib/x86_64-linux-gnu/nvidia/xorg/nvidia_drv.so ]    && [ -f /etc/X11/lamina-nvidia.conf.in ] && [ -f /etc/X11/lamina-edid.bin ]; then
+    ldconfig
+    bus=${nv##*/}                                   # 0000:01:00.0 -> PCI:1:0:0
+    b=$((16#$(echo "$bus" | cut -d: -f2))); d=$((16#$(echo "$bus" | cut -d: -f3 | cut -d. -f1))); f=${bus##*.}
+    sed "s/@BUSID@/PCI:$b:$d:$f/" /etc/X11/lamina-nvidia.conf.in > /run/lamina-xorg.conf
+    XCONF=/run/lamina-xorg.conf
+    log "screen: NVIDIA GPU at $bus"
+fi
+/usr/lib/xorg/Xorg :0 -config "$XCONF" -noreset -nolisten tcp -novtswitch -sharevts \
     -logfile /var/log/lamina/xorg.log > /var/log/lamina/xorg.out 2>&1 &
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.2; done
 DISPLAY=:0 xrandr -s "$RES" 2>/dev/null || log "screen: no mode $RES"
