@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  actions: read        # the login page's WPE browser: the latest good build from wpe.yml (feat/wpe)
 
 jobs:
   image:
@@ -30,7 +31,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=featimg-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the login page's browser: our minimal WPE WebKit (wpe.yml on feat/wpe, its latest good
+          # build) when there is one, else WebKitGTK (test images only)
+          WPE_RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow wpe.yml --branch feat/wpe --status success -L 1 \
+                    --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+          echo "wpe_run=$WPE_RUN" >> "$GITHUB_OUTPUT"
+          echo "key=featimg-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/fetch_debs.sh') }}-wpe${WPE_RUN:-none}" >> "$GITHUB_OUTPUT"
       - id: have
         uses: actions/cache/restore@v4
         with:
@@ -71,10 +80,19 @@ jobs:
           LAMINA_FPS: "30"
           LAMINA_BITRATE: "10000"
           GO_CACHE: dl/gocache
-          EXTRA_PACKAGES_FILE: guest/packages-portal-webkitgtk.txt   # the login page's browser: test images only
+          GH_TOKEN: ${{ github.token }}
+          WPE_RUN: ${{ steps.key.outputs.wpe_run }}
         run: |
+          # the login page's browser (test images only): WPE into guest/portal-wpe (provision.sh puts
+          # it in /opt/lamina-portal) with only what the base lacks (libsoup), else WebKitGTK
+          export EXTRA_PACKAGES_FILE=guest/packages-portal-webkitgtk.txt
+          if [ -n "$WPE_RUN" ] && gh run download "$WPE_RUN" -R "$GITHUB_REPOSITORY" -n lamina-portal-wpe-amd64 -D dl/wpe; then
+            mkdir -p guest/portal-wpe && tar -C guest/portal-wpe -xJf dl/wpe/lamina-portal-wpe-amd64.tar.xz
+            export EXTRA_PACKAGES_FILE=guest/packages-portal-wpe.txt
+            echo "login page browser: WPE from wpe.yml run $WPE_RUN"
+          fi
           bash build/build.sh
-          grep -E "WARN|WebKit for the login page" work/provision.log | head -20 || true
+          grep -E "WARN|WebKit for the login page|WPE for the login page" work/provision.log | head -20 || true
           ls -la work/lamina.qcow2 work/link/out/
           python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
       - if: steps.have.outputs.cache-hit != 'true'

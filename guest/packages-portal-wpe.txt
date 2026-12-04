@@ -1,0 +1,4 @@
+# The hotel/cafe Wi-Fi login page's browser, our minimal WPE WebKit (/opt/lamina-portal, from
+# portal/build_wpe.sh with its own slim ICU, libxml2 and HarfBuzz): the only runtime library it
+# needs that the base lacks (Debian trixie, measured 4 Dec 2026). Test images (feat.yml) for now.
+libsoup-3.0-0
