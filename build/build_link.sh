@@ -43,12 +43,24 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$TS_TAGS" -ldflags "-s -w" -o /repo/work/link/out/tailscaled ./cmd/tailscaled
   ln -sf tailscaled /repo/work/link/out/tailscale
   /repo/work/link/out/tailscale version | head -1        # the CLI really is in there (argv[0] = tailscale)
+  # The tsnet programs (lamina-hostlink, linkprobe, update-feed): only the features they use (tsnet
+  # needs serve + acme to compile), and above all WITHOUT logtail, which would upload their logs to
+  # log.tailscale.com. lamina-hostlink.exe 22.8 -> 19.1 MB. (perf2/hostlink-min, by the optimiser)
+  HL_KEEP=netstack,portmapper,nattraversal,udptransport,health,ipnbus,cachenetmap,dnsresolvecache,bakedroots,useproxy,serve,acme
+  HL_TAGS=$(GOOS= GOARCH= go run ./cmd/featuretags --min --add=$HL_KEEP)
+  echo "tsnet programs build tags: $HL_TAGS"
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
   go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules
-  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
-  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
-  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/update-feed ./cmd/update-feed
+  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
+  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/update-feed ./cmd/update-feed
+  # no log uploads from anything we build: built without logtail, and its uploader is not inside
+  for b in tailscaled lamina-hostlink.exe linkprobe.exe update-feed; do
+    go version -m /repo/work/link/out/$b | grep -q ts_omit_logtail || { echo "FATAL: $b built with logtail"; exit 1; }
+    if grep -aq "logtail.(\*Logger).upload" /repo/work/link/out/$b; then echo "FATAL: logtail uploader in $b"; exit 1; fi
+  done
+  echo "no logtail in tailscaled, lamina-hostlink, linkprobe, update-feed"
   rm -rf tailscale-src
   chmod -R a+rwX /repo/work/link
 '
