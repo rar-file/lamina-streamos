@@ -1,0 +1,222 @@
+#!/usr/bin/python3 -I
+"""lamina-power (root): the lid.
+
+Lid closed  -> 1. tell lamina-stream ("sleep" in /run/lamina/power): it stops the stream cleanly
+                  and covers the screen with the plain wordmark;
+               2. at the same time tell the PC (Lamina Host, POST /v1/lock over Lamina Link): it
+                  locks itself;
+               3. suspend to RAM ourselves (/sys/power/state). Nothing else is told: Lamina Link
+                  (tailscaled) and the network stay as they are, so they are still there on wake.
+Lid opened  -> the machine wakes (the lid is a wake source); "awake" in /run/lamina/power and
+               lamina-stream goes straight back into the PC's session (instant resume).
+
+logind's own lid handling is off (HandleLidSwitch=ignore): logind would announce the sleep and
+NetworkManager would take every network down and up again around it, which costs seconds on wake.
+With an outside screen plugged in and the laptop's own panel present (docked: the second screen),
+closing the lid does nothing.
+
+Settings (stream.conf): LAMINA_LID_SLEEP=on/off. Lock on leave is the PC's setting (Lamina Host
+-lock-on-leave); the Lamina always says it is leaving.
+"""
+import fcntl, glob, json, os, re, select, struct, threading, time, urllib.request
+
+RUN = "/run/lamina"
+POWER = os.environ.get("LAMINA_POWER_FILE", RUN + "/power")
+EV_SW, SW_LID = 0x05, 0x00
+EVENT = struct.Struct("qqHHi")            # struct input_event (64-bit: timeval, type, code, value)
+EVIOCGSW = 0x8008451B                     # _IOR('E', 0x1b, 8 bytes)
+
+
+def conf():
+    """stream.conf + the test override, like the shell scripts read them"""
+    out = {}
+    for path in ("/opt/lamina/etc/defaults.conf", "/etc/lamina/stream.conf", RUN + "/override.conf"):
+        try:
+            for line in open(path, encoding="utf-8", errors="replace"):
+                m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip().strip('"')
+        except OSError:
+            pass
+    return out
+
+
+def mark(text):
+    print(text, flush=True)                        # the journal (lamina-power.service)
+    try:                                           # and the QEMU test port, when there is one
+        with open("/proc/uptime") as u:
+            up = u.read().split()[0]
+        with open("/dev/virtio-ports/lamina.markers", "w") as m:
+            m.write(f"LAMINA {up} {text}\n")
+    except OSError:
+        pass
+
+
+seq = 0
+
+
+def last_said():
+    """what the file says now (we may have been restarted): (state, seq)"""
+    try:
+        w = open(POWER).read().split()
+        return w[0], int(w[1])
+    except (OSError, IndexError, ValueError):
+        return "", 0
+
+
+def say(state):
+    """/run/lamina/power: '<state> <seq> <CLOCK_MONOTONIC us>' (lamina-stream reads it)"""
+    global seq
+    seq += 1
+    os.makedirs(RUN, exist_ok=True)
+    tmp = POWER + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f"{state} {seq} {time.monotonic_ns() // 1000}\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, POWER)
+
+
+def session():
+    for p in glob.glob("/run/user/*/lamina/session"):
+        try:
+            return open(p).read().strip()
+        except OSError:
+            pass
+    return ""
+
+
+def lid_devices():
+    """input devices that report a lid switch (SW_LID = bit 0 of the 'sw' capability bitmap)"""
+    out = []
+    for cap in glob.glob("/sys/class/input/event*/device/capabilities/sw"):
+        try:
+            words = open(cap).read().split()
+        except OSError:
+            continue
+        if words and int(words[-1], 16) & (1 << SW_LID):
+            out.append("/dev/input/" + cap.split("/")[4])
+    return sorted(out)
+
+
+def lid_closed(fd):
+    buf = bytearray(8)
+    try:
+        fcntl.ioctl(fd, EVIOCGSW, buf)
+    except OSError:
+        return False
+    return bool(buf[0] & 1)
+
+
+def docked():
+    """the laptop's own panel is there and another screen is connected (the second screen)"""
+    internal, external = False, False
+    for st in glob.glob("/sys/class/drm/card*-*/status"):
+        name = st.split("/")[-2].split("-", 1)[1]
+        try:
+            on = open(st).read().strip() == "connected"
+        except OSError:
+            continue
+        if re.match(r"(eDP|LVDS|DSI)", name):
+            internal = True
+        elif on:
+            external = True
+    return internal and external
+
+
+def tell_pc():
+    """Lamina Host on the PC locks itself (only reachable over Lamina Link)"""
+    try:
+        ip = open(RUN + "/link-host").read().split()[0]
+    except (OSError, IndexError):
+        mark("lid: no PC on Lamina Link to tell")
+        return
+    t = time.monotonic()
+    try:
+        req = urllib.request.Request(f"http://{ip}:47903/v1/lock", data=b'{"reason":"lid"}', method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=1.5) as r:
+            ans = json.loads(r.read(200) or b"{}").get("result", "?")
+        mark(f"lid: told the PC, it says {ans} ({(time.monotonic() - t) * 1000:.0f} ms)")
+    except Exception as e:  # noqa: BLE001 (never let this stop the sleep)
+        mark(f"lid: could not tell the PC ({type(e).__name__}: {e})")
+
+
+def sleep_now():
+    t0 = time.monotonic()
+    say("sleep")
+    pc = threading.Thread(target=tell_pc, daemon=True)
+    pc.start()
+    if session() == "streaming":                       # lamina-stream stops it and covers the screen
+        while session() != "sleeping" and time.monotonic() - t0 < 1.5:
+            time.sleep(0.02)
+    pc.join(max(0.0, 1.6 - (time.monotonic() - t0)))
+    mark(f"lid: going to sleep ({(time.monotonic() - t0) * 1000:.0f} ms after the lid closed, stream {session() or 'idle'})")
+    t1 = time.monotonic()
+    try:
+        with open("/sys/power/state", "w") as f:       # returns once the machine is awake again
+            f.write("mem")
+        ok = "slept"
+    except OSError as e:
+        ok = f"could not sleep ({e})"
+    say("awake")
+    mark(f"lid: awake ({ok}; the machine was {time.monotonic() - t1:.1f} s in suspend; "
+         f"mem_sleep {open('/sys/power/mem_sleep').read().strip() if os.path.exists('/sys/power/mem_sleep') else '?'})")
+
+
+def main():
+    if conf().get("LAMINA_LID_SLEEP", "on") == "off":
+        mark("lid: sleeping on lid close is off")
+        while True:
+            time.sleep(3600)
+    global seq
+    state, seq = last_said()                   # restarted? carry on counting (lamina-stream compares)
+    if state == "sleep":                       # we died between "sleep" and "awake": it is awake now
+        say("awake")
+    fds = {}
+    last_scan = 0.0
+    while True:
+        if time.monotonic() - last_scan > 3:           # lid devices can appear later (and in tests)
+            last_scan = time.monotonic()
+            for dev in lid_devices():
+                if dev not in fds:
+                    try:
+                        fds[dev] = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                        mark(f"lid: watching {dev} ({'closed' if lid_closed(fds[dev]) else 'open'})")
+                    except OSError as e:
+                        mark(f"lid: cannot open {dev}: {e}")
+        if not fds:
+            time.sleep(3)
+            continue
+        r, _, _ = select.select(list(fds.values()), [], [], 3)
+        for fd in r:
+            try:
+                data = os.read(fd, EVENT.size * 64)
+            except OSError:
+                for k, v in list(fds.items()):
+                    if v == fd:
+                        os.close(fd); del fds[k]
+                continue
+            closed = None
+            for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                _, _, typ, code, value = EVENT.unpack_from(data, i)
+                if typ == EV_SW and code == SW_LID:
+                    closed = bool(value)
+            if closed is None:
+                continue
+            if not closed:
+                mark("lid: opened")
+                continue
+            mark("lid: closed")
+            if docked():
+                mark("lid: an outside screen is in use: staying awake")
+                continue
+            for _ in range(3):                            # woke up with the lid still shut: back to sleep
+                sleep_now()
+                time.sleep(2)
+                if not lid_closed(fd):
+                    break
+                mark("lid: still closed after waking, sleeping again")
+
+
+if __name__ == "__main__":
+    main()

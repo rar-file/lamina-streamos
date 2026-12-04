@@ -38,5 +38,9 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         asking again (OPTIONS and DESCRIBE skipped: 4 round trips less per switch); live bitrate
         on a Lamina Host (LiLaminaSetBitrate: control message 0x5501, when the host advertises
         feature flag 0x40000000).
+  0006  Lid and lost/stolen (lm_power.c): lid closed (lamina-power says "sleep") stops the
+        stream cleanly and covers the screen; lid opened goes straight back into the PC's
+        session (/resume + stream setup, retried quickly, no probe or app list); a Lamina
+        switched off by its owner on Lamina Link reaches no PC at all.
 
 Moonlight and GameStream names belong to their owners; StreamOS is not affiliated with them.

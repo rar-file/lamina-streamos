@@ -1,0 +1,13 @@
+# The lid: closed = the PC locks itself and this laptop sleeps; opened = straight back into the
+# PC's session (lamina-power; logind's own lid handling is off).
+[Unit]
+Description=StreamOS: the lid (sleep on close, instant resume on open)
+After=lamina-override.service systemd-udevd.service
+
+[Service]
+ExecStart=/usr/lib/lamina/lamina-power
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
