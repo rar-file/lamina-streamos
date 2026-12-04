@@ -38,8 +38,6 @@ jobs:
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
       IMG: lamina_streamos_v0_7
-      # Lamina Link pre-auth key baked into the image (Actions secret; never in the repo or a log)
-      LAMINA_LINK_AUTHKEY: ${{ secrets.LAMINA_LINK_AUTHKEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,6 +110,17 @@ jobs:
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-uefi --uefi --usb \
             --override work/override-shipped.conf \
             --expect "display: " --expect "splash shown: Connecting to your PC..."
+
+      - name: "Test boot 4b: the delivery seed (a key written into the image by the delivery PC is taken at the first boot)"
+        run: |
+          cp --sparse=always "out/usb/$IMG.img" work/seedtest.img
+          printf 'ci-dummy-seed-key-not-a-real-key-0000\n' > work/seedtest.key
+          python3 build/inject_seed.py work/seedtest.img --check
+          python3 build/inject_seed.py work/seedtest.img work/seedtest.key
+          python3 build/inject_seed.py work/seedtest.img --check | grep -q "1 seed slot(s): filled"
+          python3 build/vmtest.py work/seedtest.img out/test --seconds 60 --res "$LAMINA_RES" --tag seed \
+            --override work/override-shipped.conf --expect "seed: Lamina Link key installed from the delivery seed" --expect "splash shown"
+          rm -f work/seedtest.img work/seedtest.key
 
       - name: "Test boot 7: the Wi-Fi screen, simulated Wi-Fi (no wired network): list, wrong password, join, hotkey, Esc"
         run: |
@@ -218,6 +227,17 @@ jobs:
             || { rm -f work/override-link.conf; exit 1; }
           rm -f work/override-link.conf
 
+      - name: "No secrets in anything that is uploaded (the repo is public): no Lamina Link key, no CI secret"
+        id: nosecrets
+        if: always()
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_UPDATE_SIGNING_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
+        run: |
+          rm -f work/override-link.conf work/seedtest.img work/seedtest.key
+          python3 build/no_secrets.py out/test out/usb work/provision.log work/customize.log work/feed work/link/out
+
       - name: Compress USB image
         run: |
           cd out/usb
@@ -226,7 +246,7 @@ jobs:
           ls -la
 
       - name: Upload test results
-        if: always()
+        if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: test

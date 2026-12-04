@@ -43,17 +43,9 @@ LAYER_VERSION=${LAYER_VERSION:-$(cat guest/VERSION)} bash build/build_layer.sh
 # the libguestfs appliance's network is unreliable on GitHub runners.
 bash build/fetch_debs.sh
 
-# Lamina Link pre-auth key (a CI secret; never in the repo, never in a log)
-set +x
-LINK_ARGS=()
-if [ -n "${LAMINA_LINK_AUTHKEY:-}" ]; then
-    (umask 077; printf '%s' "$LAMINA_LINK_AUTHKEY" > work/link.key)
-    LINK_ARGS=(--upload work/link.key:/etc/lamina/link.key --chmod 0600:/etc/lamina/link.key)
-    echo "Lamina Link key: baked in"
-else
-    echo "Lamina Link key: none (the image uses LAMINA_HOST only)"
-fi
-set -x
+# No Lamina Link key ever enters CI or the image built here: the image has an empty "seed slot"
+# (/var/lib/lamina/seed.bin), and the delivery PC writes the key into it (build/inject_seed.py)
+# when it makes the .ova / USB image for someone. lamina-layer takes it at the first boot.
 
 cp dl/debian.qcow2 work/lamina.qcow2
 # 4 GiB: room for laptop firmware; the root partition is the last one, so it simply grows.
@@ -66,9 +58,7 @@ sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network 
     --copy-in work/layer:/root \
     --copy-in work/ts-root:/root \
     --run-command "LAMINA_HOST='$LAMINA_HOST' LAMINA_LABEL='$LAMINA_LABEL' LAMINA_RES='$LAMINA_RES' LAMINA_FPS='$LAMINA_FPS' LAMINA_BITRATE='$LAMINA_BITRATE' bash /root/guest/provision.sh" \
-    "${LINK_ARGS[@]}" \
     2>&1 | tee work/customize.log
-rm -f work/link.key
 sudo -E virt-copy-out -a work/lamina.qcow2 /var/lib/lamina/provision.log work/
 sudo chmod a+r work/provision.log
 grep -q 'provision done' work/provision.log

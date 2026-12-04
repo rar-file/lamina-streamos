@@ -94,6 +94,21 @@ fail() {   # version $1 can't be used: never try it again
     echo "$(date -u +%FT%TZ) v$1 not used: $2" >> "$U/history"
 }
 
+# The seed slot: the delivery PC may have written this laptop's Lamina Link key into it (CI never
+# does). Install it for lamina-link and empty the slot again (the same 4 KiB, header only).
+SEED=/var/lib/lamina/seed.bin
+if [ -s "$SEED" ] && grep -aq '^KEY=' "$SEED"; then
+    key=$(grep -a -m1 '^KEY=' "$SEED" | cut -d= -f2- | tr -cd 'A-Za-z0-9_-')
+    if [ -n "$key" ]; then
+        mkdir -p /etc/lamina
+        (umask 077; printf '%s' "$key" > /etc/lamina/link.key.new) && mv -f /etc/lamina/link.key.new /etc/lamina/link.key
+        mark "seed: Lamina Link key installed from the delivery seed"
+    fi
+    key=""
+    (umask 077; { printf 'LAMINA-SEED-SLOT-v1\n'; head -c 4076 /dev/zero; } > "$SEED.new") && mv -f "$SEED.new" "$SEED"
+    sync
+fi
+
 exec 9>"$U/lock"
 flock -w 30 9 || mark "layer: state lock busy, going on anyway"
 

@@ -9,6 +9,21 @@ below), or the PC's desktop. The Wi-Fi screen (option A of `design/wifi_options.
 and pairing by copying a pattern (option A of `design/pairing_options.png`, 4 Dec 2026) have
 approved designs; everything else stays deliberately plain.
 
+## Licences
+
+This repository holds Lamina's own code together with other projects' code and patches to
+them. The other projects' code keeps its own licence and notices:
+
+- **moonlight-embedded** and **moonlight-common-c** (GPL-3.0): our patches are in
+  `engine/patches`, with `engine/NOTICE`.
+- **Tailscale** (BSD-3-Clause): our patch is in `link/patches`, with `link/NOTICE`.
+- **Sunshine** (GPL-3.0): the Lamina Host patches are on the `lamina-host` branch
+  (`host/sunshine-patches/NOTICE`).
+- **Virtual Display Driver** (MIT): its licence text is in the installer
+  (`host/installer/licenses`).
+
+Lamina's own code has no licence yet. The owner will decide.
+
 ## What runs
 
 - **lamina-stream** (`engine/`): Moonlight Embedded 2.7.1 + our patches (GPL-3.0, see
@@ -147,11 +162,16 @@ with the meter on, then carries on as normal. Client-side numbers without a PC.
   47998/47999/48000/48002/48010) to `127.0.0.1`, plus tcp 47901 to the stats receiver. The
   PC's own Tailscale client is not touched. It logs, every 30 s, each Lamina's path (direct or
   relay) and a ping time.
-- **The laptop/VM**: `lamina-link` joins with a short-lived pre-auth key baked in at build time
-  (the `LAMINA_LINK_AUTHKEY` Actions secret; never in the repo), as `lamina-<random>`, finds the
-  `lamina-host-*` node and leaves its address for lamina-stream, which tries it first and falls
-  back to `LAMINA_HOST`. Once joined, the node stays (keys don't expire); a key only matters for
-  the first join, so an image must be first booted within the key's lifetime (72 h).
+- **The laptop/VM**: `lamina-link` joins with a pre-auth key, as `lamina-<random>`. It finds the
+  `lamina-host-*` node (or exactly `LAMINA_LINK_PC`) and leaves its address for lamina-stream,
+  which tries it first and falls back to `LAMINA_HOST`. Once joined, the node stays (Lamina
+  Link's nodes don't expire). A key only matters for the first join.
+- **No key ever enters CI or a CI-built image.** The image has an empty "seed slot" (one 4 KiB
+  block, `/var/lib/lamina/seed.bin`). The delivery PC writes the key into it with
+  `build/inject_seed.py` when it makes an .ova or USB image for someone. `lamina-layer` installs
+  it as `/etc/lamina/link.key` at the first boot and empties the slot. Before anything is
+  uploaded, every workflow runs `build/no_secrets.py`, which fails the run if any file holds a
+  Lamina Link key or a CI secret.
 - **Why a patched Tailscale**: Lamina Link's control server sits behind Cloudflare, which only
   passes WebSocket upgrades and drops Tailscale's own `Upgrade: tailscale-control-protocol`.
   `link/patches/0001` lets our builds speak the same control protocol over a WebSocket (as

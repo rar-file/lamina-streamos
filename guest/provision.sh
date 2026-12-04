@@ -131,6 +131,14 @@ python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /usr/lib/lamina
 test -s /usr/share/lamina/LaminaPixel.ttf
 test -s /opt/lamina/etc/defaults.conf
 
+echo "== the seed slot: the delivery PC writes this laptop's Lamina Link key here (never CI)"
+# one 4 KiB block: a header line, then zeros; build/inject_seed.py finds it in the raw image
+# and fills in "KEY=..." in place; lamina-layer installs it as /etc/lamina/link.key at the first
+# boot and empties the slot again.
+python3 -c 'import sys; h = b"LAMINA-SEED-SLOT-v1\n"; open(sys.argv[1], "wb").write(h + bytes(4096 - len(h)))' /var/lib/lamina/seed.bin
+chmod 0600 /var/lib/lamina/seed.bin
+test ! -e /etc/lamina/link.key || { echo "FATAL: a Lamina Link key is in the image"; exit 1; }
+
 echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
 install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
 [ -z "$(ls -A /var/lib/lamina/client)" ] || { echo "FATAL: a client identity is baked into the image"; exit 1; }
