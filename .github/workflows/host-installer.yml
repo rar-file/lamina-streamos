@@ -33,7 +33,7 @@ jobs:
 
       - name: Settings
         run: |
-          Get-Content inst/host/installer/ci.env | Where-Object { $_ -match '^[A-Z_]+=' } | Add-Content $env:GITHUB_ENV
+          Get-Content inst/host/installer/ci.env | Where-Object { $_ -match '^[A-Z0-9_]+=' } | Add-Content $env:GITHUB_ENV
           "LINK_NAME=ci-host-${{ github.run_id }}" | Add-Content $env:GITHUB_ENV
           "PIN=$('{0:D4}' -f (${{ github.run_id }} % 10000))" | Add-Content $env:GITHUB_ENV
 
@@ -214,7 +214,7 @@ jobs:
 
       - name: Settings
         run: |
-          grep -E '^[A-Z_]+=' inst/host/installer/ci.env >> "$GITHUB_ENV"
+          grep -E '^[A-Z0-9_]+=' inst/host/installer/ci.env >> "$GITHUB_ENV"
           echo "LINK_NAME=ci-host-${{ github.run_id }}" >> "$GITHUB_ENV"
           echo "PIN=$(printf '%04d' $(( ${{ github.run_id }} % 10000 )))" >> "$GITHUB_ENV"
 
