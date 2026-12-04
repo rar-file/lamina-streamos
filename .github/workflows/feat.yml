@@ -121,6 +121,8 @@ jobs:
 
   lid-lock-resume-off:
     needs: [image, lamina-host]
+    # the stock leg runs even when the Lamina Host build failed (its leg then stops at the cache)
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     # the PC: Sunshine 2026.914 as released ("stock"), and Lamina Host (the same + our patches,

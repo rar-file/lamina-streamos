@@ -18,6 +18,9 @@ git diff --stat
 # our patches compile with warnings Sunshine's CI would treat as errors; symbols for gdb
 sed -i 's/-DBUILD_WERROR=ON/-DBUILD_WERROR=OFF/; s/-DCMAKE_BUILD_TYPE=Release/-DCMAKE_BUILD_TYPE=RelWithDebInfo/' scripts/linux_build.sh
 grep -q RelWithDebInfo scripts/linux_build.sh
+# its metadata validation fetches screenshots from the web (one is gone: the build stopped there)
+perl -0pi -e 's/function run_step_validation\(\) \{\n/function run_step_validation() {\n  echo "validation skipped (Lamina CI)"; return 0\n/' scripts/linux_build.sh
+grep -q "validation skipped" scripts/linux_build.sh
 export CCACHE_DIR=${CCACHE_DIR:-$ROOT/dl/ccache-host} CCACHE_MAXSIZE=2G
 export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
 sudo apt-get install -y -qq ccache >/dev/null
