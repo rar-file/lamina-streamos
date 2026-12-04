@@ -87,6 +87,13 @@ jobs:
     needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    # the runner's Sunshine with PulseAudio (sound) and without: in run 6 its HTTPS stopped answering
+    # for 2 min after a stream start, and it later aborted inside libpulse
+    strategy:
+      fail-fast: false
+      matrix:
+        sound: [pulse, none]
+    name: lid-lock-resume-off (${{ matrix.sound }})
     steps:
       - uses: actions/checkout@v4
       - name: Runner
@@ -106,7 +113,7 @@ jobs:
       - name: Install tools
         run: |
           for i in 1 2 3; do
-            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils && break
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils gdb && break
             sleep 5
           done
       - name: Throwaway Lamina Link (Headscale, production version)
@@ -119,7 +126,7 @@ jobs:
           echo "SUN_PASS=$P" >> "$GITHUB_ENV"
       - name: Start the PC side (Sunshine, lamina-hostlink with lock on leave)
         run: |
-          bash build/ci_sunshine.sh start
+          SUN_SOUND=${{ matrix.sound }} bash build/ci_sunshine.sh start
           mkdir -p out/feat work/hl
           printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/hl/key
           printf '#!/bin/sh\necho "locked $(date +%%T.%%N)" >> %s/out/feat/locks.txt\n' "$PWD" > work/ci_lock.sh
@@ -130,7 +137,7 @@ jobs:
           for i in $(seq 60); do grep -q "on Lamina Link as" out/feat/hostlink.log 2>/dev/null && break; sleep 1; done
           cat out/feat/hostlink.log
           (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)
-          (python3 build/sunshine_health.py out/feat/sunshine-health.log > /dev/null 2>&1 &)
+          (python3 build/sunshine_health.py out/feat/sunshine-health.log out/feat/sunshine-stacks.txt > /dev/null 2>&1 &)
       - name: "Feature test: lid (lock + sleep + instant resume), switched off and back on, vanished"
         run: |
           (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
@@ -154,6 +161,8 @@ jobs:
           rm -f out/feat/*.sock
           bash build/ci_headscale.sh logs 150 > out/feat/headscale.log 2>&1 || true
           cp work/sunshine/*.log out/feat/ 2>/dev/null || true
+          # Sunshine's debug log prints each pairing step's values: not uploaded
+          sed -i -E '/ (salt|clientchallenge|serverchallengeresp|clientpairingsecret|clientcert|serverchallenge|pairingsecret) -- /d; /BEGIN CERTIFICATE/,/END CERTIFICATE/d' out/feat/sunshine.log 2>/dev/null || true
           bash build/ci_headscale.sh hs nodes list > out/feat/nodes.txt 2>&1 || true
           tail -40 out/feat/hostlink.log || true
       - name: "No secrets in anything that is uploaded (public repo): no Lamina Link key (not even the throwaway ones), no password"
@@ -165,12 +174,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.nosecrets.outcome == 'success'
         with:
-          name: feat
+          name: feat-${{ matrix.sound }}
           path: out/feat/
           retention-days: 14
 
   cloud-pc:
     needs: image
+    if: ${{ !contains(github.event.head_commit.message, '[no cloudpc]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:

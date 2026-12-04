@@ -24,9 +24,8 @@ RuntimeDirectory=lamina-portal
 ExecStart=/usr/lib/lamina/lamina-portal-window
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=strict
-# its session's runtime folder (the Wayland socket lives there)
-ReadWritePaths=/run/user
+# (no ProtectSystem=strict: with it cage could not make its Wayland socket in the session's runtime
+# folder, seen in CI; the user has no write access to the system anyway)
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/lamina -/etc/lamina -/var/lib/tailscale -/run/tailscale -/var/run/tailscale -/etc/NetworkManager/system-connections
 Restart=no
