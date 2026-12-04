@@ -16,6 +16,8 @@
 #   lamina-cloudpc-docker pin N PIN [--wait S]  accept a Lamina's pairing PIN (Sunshine's web API,
 #                                               inside): the newest pending request, waiting up to
 #                                               S s (default 60) for one to arrive
+#   lamina-cloudpc-docker apps N                Sunshine reads its apps again (after apps.py), through its
+#                                               own web API: no restart (refused while streaming)
 #   lamina-cloudpc-docker sample N              every 5 s: its CPU/RAM and the GPU's load, NVENC
 #                                               sessions, fps and latency (to $BASE/sample-N.log)
 #   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb|lamina-stats
@@ -48,12 +50,21 @@ gpu_args() {
     printf '%s\n' "${a[@]}"
 }
 
+# streaming N: true while cloud PC N sends a stream (more than 50 UDP packets a second)
+streaming() {
+    local c a b; c=$(cname "$1")
+    a=$(docker exec "$c" awk '/^Udp:/{n++; if (n==2) print $5}' /proc/net/snmp 2>/dev/null) || return 1
+    sleep 3
+    b=$(docker exec "$c" awk '/^Udp:/{n++; if (n==2) print $5}' /proc/net/snmp 2>/dev/null) || return 1
+    [ $(( (b - a) / 3 )) -gt 50 ]
+}
+
 run_pc() {
     local n=$1 c; c=$(cname "$n")
     local -a g; mapfile -t g < <(gpu_args)
     # Lamina's own scripts come from $BASE/image, read-only: a fix to one needs no image rebuild
     local -a sc=()
-    for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py; do
+    for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py robot_motion.sh; do
         [ -f "$BASE/image/$f" ] && sc+=(-v "$BASE/image/$f:/opt/lamina/$f:ro")
     done
     docker run -d --name "$c" --hostname "cloudpc-$n" --restart unless-stopped \
@@ -99,11 +110,13 @@ update)
     n=${2:?N}
     # $BASE/hold-N: someone may be pairing or streaming; restart only by hand (rm the file)
     [ ! -e "$BASE/hold-$n" ] || { echo "cloud PC $n is on hold ($BASE/hold-$n): not restarted"; exit 0; }
+    ! streaming "$n" || { echo "cloud PC $n is streaming: not restarted (FORCE=1 to override)"; [ "${FORCE:-0}" = 1 ] || exit 3; }
     docker rm -f "$(cname "$n")" > /dev/null 2>&1 || true
     run_pc "$n"
     ;;
 reset)
     n=${2:?N}; c=$(cname "$n")
+    ! streaming "$n" || { echo "cloud PC $n is streaming: not reset (FORCE=1 to override)"; [ "${FORCE:-0}" = 1 ] || exit 3; }
     docker rm -f "$c" > /dev/null 2>&1 || true
     docker volume rm "$c-home" > /dev/null 2>&1 || true
     docker volume create "$c-home" > /dev/null
@@ -160,6 +173,25 @@ EOF
 )
     printf '%s\n%s\n' "$SUN_USER" "$SUN_PASS" | docker exec -i "$c" python3 -c "$PY" "$pin" "$wait"
     ;;
+apps)
+    n=${2:?N}; c=$(cname "$n")
+    ! streaming "$n" || { echo "cloud PC $n is streaming: apps not reloaded"; exit 3; }
+    docker exec "$c" sh -c 'python3 /opt/lamina/apps.py /var/lib/lamina-id/sunshine/apps.json; chown mint: /var/lib/lamina-id/sunshine/apps.json'
+    # shellcheck source=/dev/null
+    . "$BASE/pcs/$n/config"
+    PY=$(cat <<'EOF'
+import base64, json, ssl, sys, urllib.request
+user, pw = sys.stdin.readline().strip(), sys.stdin.readline().strip()
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+desk = json.load(open("/var/lib/lamina-id/sunshine/apps.json"))["apps"][0]
+req = urllib.request.Request("https://127.0.0.1:47990/api/apps", method="POST", data=json.dumps(dict(desk, index=0)).encode(),
+                             headers={"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode(),
+                                      "Content-Type": "application/json"})
+print("apps reloaded:", urllib.request.urlopen(req, context=ctx, timeout=10).read().decode()[:60])
+EOF
+)
+    printf '%s\n%s\n' "$SUN_USER" "$SUN_PASS" | docker exec -i "$c" python3 -c "$PY"
+    ;;
 sample)
     n=${2:?N}; c=$(cname "$n")
     while true; do
@@ -178,5 +210,5 @@ logs)
     esac
     ;;
 *)
-    sed -n '2,28p' "$0"; exit 2 ;;
+    sed -n '2,30p' "$0"; exit 2 ;;
 esac

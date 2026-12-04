@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends /tmp/sunshine.d
 # compositor kept one core busy at idle); Mint's own artwork (wallpaper, themes, defaults)
 COPY xorg-dummy.conf /etc/X11/lamina-dummy.conf
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      xserver-xorg-core xserver-xorg-video-dummy mint-artwork mint-cursor-themes \
+      xserver-xorg-core xserver-xorg-video-dummy mint-artwork mint-cursor-themes mpv \
  && rm -rf /var/lib/apt/lists/*
 
 # the desktop user "mint", uid 1000 (the base image's own uid-1000 user is renamed)
@@ -34,7 +34,7 @@ RUN u=$(getent passwd 1000 | cut -d: -f1); \
     id mint >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash mint; \
     usermod -aG sudo -s /bin/bash mint
 COPY lamina-hostlink /usr/local/bin/lamina-hostlink
-COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py /opt/lamina/
+COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py robot_motion.sh /opt/lamina/
 RUN chmod 0755 /usr/local/bin/lamina-hostlink /opt/lamina/*.sh /opt/lamina/*.py
 
 ENTRYPOINT ["/opt/lamina/entry.sh"]

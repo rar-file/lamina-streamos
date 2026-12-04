@@ -1,0 +1,137 @@
+name: robot
+
+# The robot Lamina: a StreamOS VM on a GitHub runner joins the PRODUCTION Lamina Link with the CI's
+# ephemeral key and streams our cloud PC (lamina-host-cloud) for a few minutes; numbers only.
+# build/robot.env says which nodes and how. The owner's PCs are never paired or streamed (robot.py
+# refuses anything but lamina-host-cloud*). Started by a push to "feat/robot".
+on:
+  push:
+    branches: [feat/robot]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robot
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=featimg-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: have
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Enable KVM
+        if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        if: steps.have.outputs.cache-hit != 'true'
+        timeout-minutes: 12
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get $APT update && timeout 360 sudo apt-get $APT install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 apt-utils xz-utils && break
+            sleep 5
+          done
+          sudo apt-get remove -y passt || true
+      - name: Go caches (Lamina Link build)
+        if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: dl/gocache
+          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
+          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: Build the image (no Lamina Link key inside)
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          LAMINA_HOST: 192.0.2.1
+          LAMINA_LABEL: your PC
+          LAMINA_RES: 1280x720
+          LAMINA_FPS: "30"
+          LAMINA_BITRATE: "10000"
+          GO_CACHE: dl/gocache
+          EXTRA_PACKAGES_FILE: guest/packages-portal-webkitgtk.txt   # the login page's browser: test images only
+        run: |
+          bash build/build.sh
+          grep -E "WARN|WebKit for the login page" work/provision.log | head -20 || true
+          ls -la work/lamina.qcow2 work/link/out/
+          python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+
+  robot:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils && break
+            sleep 5
+          done
+      - name: "Robot Lamina: stream the cloud PC over production Lamina Link"
+        env:
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_ROBOT_IDENTITY: ${{ secrets.LAMINA_ROBOT_IDENTITY }}
+        run: |
+          . build/robot.env
+          rc=0
+          for h in $ROBOT_HOSTS; do
+            node=${h%%:*}; mode=${h##*:}
+            [ "$mode" = stream ] || { echo "$node: $mode (not streamed by this job)"; continue; }
+            sudo -E python3 build/robot.py work/lamina.qcow2 out/robot --node "$node"               --seconds "$ROBOT_SECONDS" --res "$ROBOT_RES" --fps "$ROBOT_FPS" || rc=1
+          done
+          exit $rc
+      - name: Logs
+        if: always()
+        run: sudo chown -R "$(id -u)" out || true; rm -f out/robot/*.sock; ls -la out/robot || true
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        if: always()
+        env:
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_ROBOT_IDENTITY: ${{ secrets.LAMINA_ROBOT_IDENTITY }}
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_ROBOT_IDENTITY
+        run: python3 build/no_secrets.py out/robot
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
+        with:
+          name: robot
+          path: |
+            out/robot/*.json
+            out/robot/*markers.log
+          retention-days: 14
