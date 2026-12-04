@@ -159,4 +159,5 @@ def main():
         print(f"  {datetime.datetime.fromtimestamp(t, datetime.timezone.utc):%H:%M:%S.%f}"[:-3] + f" {msg}")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -12,12 +12,13 @@ The VM has two network cards: "Wi-Fi" (preferred) on a slow line with a deep que
      measured), capped for data; "Wi-Fi" back -> back on it, cap lifted
 
 usage: feattest_net.py DISK OUTDIR --override FILE"""
-import argparse, json, re, sys, time
+import argparse, json, os, re, subprocess, sys, time
 from featvm import VM
 
 ap = argparse.ArgumentParser()
 ap.add_argument("disk"); ap.add_argument("out")
 ap.add_argument("--override", required=True)
+ap.add_argument("--pcap", default="", help="the capture of the control port (ctl_inject.py takes a stale packet from it)")
 a = ap.parse_args()
 res, bad = {}, []
 
@@ -99,6 +100,17 @@ try:
     gaps2 = [float(x) for x in re.findall(r"video: ([0-9.]+) ms with nothing arriving", "\n".join(vm.lines_after("nothing arriving", n_gap)))]
     res["wifi_back"] = {"route_moved_s": round(back - t_on, 1) if back else None, "gaps_ms": gaps2}
     check("the stream survived the switch back", vm.count("stream: ended") == n_end)
+    # ------------------------------------------------------------ 5. one stale control packet
+    # (what ended the stream after a switch in runs 5 and 11): one control message of an earlier
+    # connection, old key, into the running stream. Stock Sunshine ends the session; Lamina Host
+    # (patch 0002) drops it and carries on.
+    if a.pcap and os.path.exists(a.pcap):
+        n_end2 = vm.count("stream: ended")
+        r = subprocess.run([sys.executable, "build/ctl_inject.py", a.pcap], capture_output=True, text=True)
+        print((r.stdout + r.stderr).strip(), flush=True)
+        time.sleep(12)
+        check("a stale control packet (an earlier connection's) does not end the stream",
+              r.returncode == 0 and vm.count("stream: ended") == n_end2, (r.stdout or r.stderr).strip()[:120])
 except Exception as e:  # noqa: BLE001
     bad.append(f"harness: {type(e).__name__}: {e}")
 finally:

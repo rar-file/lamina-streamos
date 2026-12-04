@@ -212,7 +212,7 @@ jobs:
           pkill -f acceptpin.py || true
           (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
           (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
-          sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf
+          sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf --pcap work/ctl.pcap
       - name: "Feature test: hotel Wi-Fi login page (simulated Wi-Fi with a captive portal)"
         if: success() || failure()
         run: sudo python3 build/feattest_portal.py work/lamina.qcow2 out/feat
