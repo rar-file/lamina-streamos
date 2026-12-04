@@ -94,6 +94,11 @@ New-Item -ItemType Directory -Force -Path $certDir | Out-Null
     "dd_refresh_rate_option = auto",
     "# the web page only for this PC itself",
     "origin_web_ui_allowed = pc",
+    "# nothing of Sunshine's is reachable from the network: every port (web page, pairing, the",
+    "# stream's TCP and UDP) listens on this PC only, and Lamina Link (lamina-hostlink) brings the",
+    "# Laminas in",
+    "address_family = ipv4",
+    "bind_address = 127.0.0.1",
     "# its TLS certificate and key, where only SYSTEM and administrators can read them",
     "cert = $certDir\cacert.pem",
     "pkey = $certDir\cakey.pem"

@@ -245,6 +245,16 @@ jobs:
           }
           $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
           "$(Get-Date -Format o) locked: $locked"
+          # mid-stream (the stream's UDP sockets are open now): Sunshine listens on this PC only;
+          # only Lamina Link brings a Lamina in
+          $sp = (Get-Process sunshine -ErrorAction Stop | Select-Object -First 1).Id
+          $socks = @(Get-NetTCPConnection -State Listen -OwningProcess $sp -ErrorAction SilentlyContinue | ForEach-Object { "tcp $($_.LocalAddress):$($_.LocalPort)" }) +
+                   @(Get-NetUDPEndpoint -OwningProcess $sp -ErrorAction SilentlyContinue | ForEach-Object { "udp $($_.LocalAddress):$($_.LocalPort)" })
+          "Sunshine's sockets: $($socks -join ', ')"
+          $open = @($socks | Where-Object { $_ -notmatch ' (127\.0\.0\.1|::1):' })
+          if ($socks.Count -lt 3) { throw "too few Sunshine sockets seen ($($socks.Count)): is it running?" }
+          if ($open.Count) { throw "Sunshine listens beyond this PC: $($open -join ', ')" }
+          "Sunshine listens on this PC only ($($socks.Count) sockets, all 127.0.0.1)"
           "LOCKED=$locked" | Add-Content $env:GITHUB_ENV
           Start-Sleep 130                     # the client samples for 150 s from the stream's start
           Select-String -Path $log -Pattern 'Desktop resolution|CLIENT|Error|error|Warning' | Select-Object -Last 15 | ForEach-Object Line
