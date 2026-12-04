@@ -36,6 +36,25 @@ away from Lamina Link and the PC). The browser it uses is ours: a **minimal WPE 
   `portal/build_wpe.sh`.
 - **Installed as** `/opt/lamina-portal`: `lib/`, `libexec/`, and `bin/lamina-portal-wpe`, which
   `lamina-portal-kiosk.service` starts.
+- **Needs from Debian** (beyond the StreamOS base): `libsoup-3.0-0` (0.7 MB), and the programs of
+  WebKit's sandbox, `bubblewrap` (`/usr/bin/bwrap`) and `xdg-dbus-proxy`. Without bwrap the browser
+  stops at once (CI run 18). `guest/packages-portal-wpe.txt` lists them; `provision.sh` fails the
+  image build if a WPE library or bwrap is missing.
+
+## Measured size (wpe.yml run 47374947185, 4 Dec 2026)
+
+| | amd64 | arm64 |
+|---|---|---|
+| `/opt/lamina-portal` | 89.2 MB | 90.1 MB |
+| of which WebKit | | 75.2 MB |
+| of which ICU (data 3.2 MB), libxml2, HarfBuzz | | 11.2 MB |
+| download (`.tar.xz`) | 25.2 MB | 22.7 MB |
+| Debian packages the base lacks | 0.7 MB + sandbox programs | same |
+
+About 91 MB in all. With Debian's own ICU (the build before) it was about 117 MB: 78.7 MB of
+files plus 38.2 MB of packages, nearly all libicu76. "The base lacks" is measured by resolving
+`guest/packages.txt` (without the firmware packages, which are in Debian's non-free-firmware
+section) in a clean Debian trixie and comparing.
 
 ## A WebKit security release: rebuild
 
