@@ -71,13 +71,16 @@ mkdir -p "$T/local" "$T/share" "$T/libexec" "$T/link" "$T/etc" "$T/doc/link"
 cp -a work/me-root/usr/local/. "$T/local/"
 rm -rf "$T/local/share/man"
 cp -a work/me-root/usr/share/lamina/. "$T/share/"
+# the 10 MB self-test clip is part of the base (/usr/share/lamina-base), never downloaded again
+rm -f "$T/share/selftest-1080p60.h264"
 cp -a work/me-root/usr/share/doc/lamina-stream "$T/doc/"
 install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
 install -m 0755 guest/lamina-start guest/lamina-session guest/lamina-splash.py guest/lamina-link \
     guest/lamina-netd guest/lamina-update "$T/libexec/"
 install -m 0644 guest/lamina-conf.sh "$T/libexec/"
 install -m 0644 guest/defaults.conf "$T/etc/defaults.conf"
-install -m 0755 work/link/out/tailscaled work/link/out/tailscale "$T/link/"
+install -m 0755 work/link/out/tailscaled "$T/link/"
+ln -sf tailscaled "$T/link/tailscale"          # one binary: the CLI is built into tailscaled
 install -m 0644 link/NOTICE "$T/doc/link/NOTICE"
 cat > "$T/doc/README" <<'EOF'
 The Lamina layer: everything StreamOS updates (lamina-stream = patched moonlight-embedded,
@@ -94,5 +97,6 @@ du -sh "$T"
 pack "$T" "$V" "$CH" work/layer
 mkdir -p "work/feed/$CH"
 cp work/layer/layer-"$V".tar.xz work/layer/manifest.json "work/feed/$CH/"
+cp work/me-root/usr/share/lamina/selftest-1080p60.h264 work/layer/   # for the base (provision.sh), not the feed
 [ ! -f work/layer/manifest.json.sig ] || cp work/layer/manifest.json.sig "work/feed/$CH/"
 ls -la work/layer "work/feed/$CH"

@@ -66,13 +66,14 @@ echo "$(date -u +%FT%TZ) image built with v$LV" > /var/lib/lamina/update/history
 mkdir -p /opt/lamina
 mount --bind "/var/lib/lamina/layers/$LV" /opt/lamina
 mount -o remount,bind,ro /opt/lamina
-rm -rf /root/layer
 
 echo "== the fixed base: boot guard, our update key, and the paths that point into the layer"
 install -d /usr/lib/lamina-base /usr/share/lamina-base
 install -m 0755 "$G/base/lamina-layer" "$G/base/lamina-guard" /usr/lib/lamina-base/
 install -m 0644 "$G/base/lamina-update.pub.pem" /usr/share/lamina-base/update.pub.pem
 install -m 0644 "$G/base/BASE_VERSION" /usr/share/lamina-base/BASE_VERSION
+install -m 0644 /root/layer/selftest-1080p60.h264 /usr/share/lamina-base/selftest-1080p60.h264
+rm -rf /root/layer
 openssl pkey -pubin -in /usr/share/lamina-base/update.pub.pem -noout
 /usr/lib/lamina-base/lamina-layer --check "/var/lib/lamina/layers/$LV"
 if [ -s "/var/lib/lamina/layers/$LV/manifest.json.sig" ]; then
@@ -99,7 +100,7 @@ systemctl enable lamina-layer.service lamina-guard.service lamina-update.service
 echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI), from the layer"
 test -x /usr/local/bin/moonlight
 test -L /usr/local/bin/lamina-stream
-test -s /usr/share/lamina/selftest-1080p60.h264
+test -s /usr/share/lamina-base/selftest-1080p60.h264
 missing=0
 for f in /usr/local/bin/moonlight /usr/local/lib/*.so*; do
     m=$(ldd "$f" 2>&1 | grep 'not found' || true)
