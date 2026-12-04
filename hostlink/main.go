@@ -46,6 +46,7 @@ func main() {
 	server := flag.String("login-server", "https://lamina-link.rar.md", "Lamina Link control server")
 	keyFile := flag.String("authkey-file", "", "file holding LAMINA_LINK_HOST_KEY=<pre-auth key> (only needed to join the first time)")
 	target := flag.String("target", "127.0.0.1", "where Sunshine listens")
+	portOffset := flag.Int("port-offset", 0, "Sunshine's ports are the standard ones plus this (a second Sunshine with a different base port)")
 	logFile := flag.String("log", "", "log file (default: <dir>/../hostlink.log)")
 	verbose := flag.String("verbose", "", "also write tsnet's own log to this file")
 	stats := flag.String("stats", "100.73.177.8:47901", "where the stats receiver listens (Lamina's 5-second reports, tcp 47901); empty = off")
@@ -119,14 +120,14 @@ func main() {
 		if err != nil {
 			log.Fatalf("tcp %d: %v", p, err)
 		}
-		go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p)))
+		go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+*portOffset)))
 	}
 	for _, p := range udpPorts {
 		pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p)))
 		if err != nil {
 			log.Fatalf("udp %d: %v", p, err)
 		}
-		go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p})
+		go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset})
 	}
 	if *stats != "" {
 		ln, err := s.Listen("tcp", ":47901")

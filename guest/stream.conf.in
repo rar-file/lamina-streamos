@@ -5,6 +5,8 @@
 # reach the PC through its Lamina Link node (lamina-host-*) from any network; off = don't.
 LAMINA_LINK=on
 LAMINA_LINK_SERVER=https://lamina-link.rar.md
+# Which PC on Lamina Link (its node name, e.g. lamina-host-office); empty = the first one found.
+LAMINA_LINK_PC=
 
 # PC running Sunshine, tried when Lamina Link doesn't answer (e.g. the PC's own Tailscale
 # address, which a VM reaches through its host).

@@ -58,10 +58,12 @@ while true; do
     st=$(tailscale status --json 2>/dev/null)
     me=$(printf '%s' "$st" | json 'import json,sys; s=json.load(sys.stdin); print(" ".join(s.get("TailscaleIPs") or []))')
     host=$(printf '%s' "$st" | json '
-import json, sys
+import json, os, sys
 s = json.load(sys.stdin)
 for p in (s.get("Peer") or {}).values():
-    if p.get("HostName", "").startswith("lamina-host") and p.get("Online") and p.get("TailscaleIPs"):
+    name = p.get("HostName", "")
+    want = os.environ.get("LAMINA_LINK_PC", "")            # a chosen PC (several on one Lamina Link)
+    if (name == want if want else name.startswith("lamina-host")) and p.get("Online") and p.get("TailscaleIPs"):
         ip = [a for a in p["TailscaleIPs"] if ":" not in a][0]
         path = ("direct " + p["CurAddr"]) if p.get("CurAddr") else ("relay " + (p.get("Relay") or "?"))
         print(ip, p["HostName"], path)
