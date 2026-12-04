@@ -9,13 +9,15 @@ latency (the card's own device, 5 ms periods, ~10 ms queued). More than 8
 underruns within 30 s switch that session to classic (sysdefault, 20 ms
 periods, 60 ms buffer) on the fly, and the choice is remembered for that sound
 card and PC for 14 days (/var/lib/lamina/state/audio-<card>-<PC address>), so
-the next session starts in classic there. low / classic still force a mode.
+the next session starts in classic there. The first 3 s of a session do not
+count towards the switch (sound starting up is not a card that cannot keep
+up). low / classic still force a mode.
 The stats line and report carry audio_mode (low/classic/none) and
 audio_fallbacks. LAMINA_SELFTEST_AUDIO_GAP_MS (CI only) leaves sound out once a
 second in the self-test, to prove the switch.
 ---
 diff --git a/src/audio/alsa.c b/src/audio/alsa.c
-index 7221e20..a6422ef 100644
+index 7221e20..cece10a 100644
 --- a/src/audio/alsa.c
 +++ b/src/audio/alsa.c
 @@ -28,7 +28,7 @@
@@ -27,7 +29,7 @@ index 7221e20..a6422ef 100644
  #endif
  
  #define CHECK_RETURN(f) if ((rc = f) < 0) { printf("Alsa error code %d\n", rc); return -1; }
-@@ -37,24 +37,184 @@ static snd_pcm_t *handle;
+@@ -37,24 +37,186 @@ static snd_pcm_t *handle;
  static OpusMSDecoder* decoder;
  static short* pcmBuffer;
  static int samplesPerFrame;
@@ -45,9 +47,10 @@ index 7221e20..a6422ef 100644
 -static int lm_low;
 +/* Audio latency (LAMINA_AUDIO_LATENCY):
 + *   auto (default): start every session at low latency; if more than LM_FALLBACK_N underruns
-+ *        happen within 30 s, switch that session to classic and remember it for this sound card
-+ *        and PC (/var/lib/lamina/state/audio-<card>-<PC address>, for LM_REMEMBER_DAYS), so a card
-+ *        or link that cannot keep up gets the safe settings without anyone testing anything;
++ *        happen within 30 s (not counting the first 3 s), switch that session to classic and
++ *        remember it for this sound card and PC (/var/lib/lamina/state/audio-<card>-<PC address>,
++ *        for LM_REMEMBER_DAYS), so a card or link that cannot keep up gets the safe settings
++ *        without anyone testing anything;
 + *   low: always low latency; classic: always upstream's settings.
 + * low = the card's own device (we are the only sound client, so no dmix in the way), 5 ms
 + * periods, playback starts once 10 ms are queued, and a packet that would queue more than
@@ -62,6 +65,7 @@ index 7221e20..a6422ef 100644
  static double lm_start_ms, lm_cap_ms;
  static unsigned lm_runs;
  static uint64_t lm_runs_since;
++static uint64_t lm_opened_us;               /* when this session's sound started */
 +static uint64_t lm_ur[LM_FALLBACK_N + 1];   /* times of the last LM_FALLBACK_N + 1 underruns */
 +static unsigned lm_ur_n, lm_fallbacks;
 +static char lm_peer[96] = "unknown";
@@ -220,11 +224,13 @@ index 7221e20..a6422ef 100644
      snd_pcm_sw_params(handle, sw);
    snd_pcm_sw_params_free(sw);
  }
-@@ -69,6 +229,21 @@ static void lm_on_underrun(void) {
+@@ -69,6 +231,23 @@ static void lm_on_underrun(void) {
      lm_set_start();
      lm_mark("audio: underruns, now starting at %.0f ms and dropping above %.0f ms", lm_start_ms, lm_cap_ms);
    }
-+  if (!lm_auto) return;
++  /* the first 3 s of a session do not count towards the switch: sound starting up (the first
++   * packets arriving in a burst) is not a card that cannot keep up */
++  if (!lm_auto || now - lm_opened_us < 3000000ull) return;
 +  /* more than LM_FALLBACK_N underruns within 30 s: low latency does not hold up for this PC */
 +  lm_ur[lm_ur_n % (LM_FALLBACK_N + 1)] = now;
 +  lm_ur_n++;
@@ -242,7 +248,7 @@ index 7221e20..a6422ef 100644
  }
  #endif
  
-@@ -95,76 +270,28 @@ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGUR
+@@ -95,76 +274,29 @@ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGUR
  
    decoder = opus_multistream_decoder_create(opusConfig->sampleRate, opusConfig->channelCount, opusConfig->streams, opusConfig->coupledStreams, alsaMapping, &rc);
  
@@ -290,6 +296,7 @@ index 7221e20..a6422ef 100644
 -  if (!lm_opened)
 +  lm_ur_n = 0;
 +  rc = pcm_open(lm_low);
++  lm_opened_us = lm_now_us();
 +#else
 +  rc = pcm_open(0);
  #endif
@@ -334,7 +341,7 @@ index 7221e20..a6422ef 100644
  }
  
  static void alsa_renderer_cleanup() {
-@@ -186,13 +313,15 @@ static void alsa_renderer_cleanup() {
+@@ -186,13 +318,15 @@ static void alsa_renderer_cleanup() {
  }
  
  static void alsa_renderer_decode_and_play_sample(char* data, int length) {
@@ -352,7 +359,7 @@ index 7221e20..a6422ef 100644
          return;
        }
      }
-@@ -200,7 +329,9 @@ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
+@@ -200,7 +334,9 @@ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
      int rc = snd_pcm_writei(handle, pcmBuffer, decodeLen);
  #ifdef HAVE_LAMINA
      int lm_underrun = rc == -EPIPE, lm_overflow = rc == -EAGAIN;
@@ -363,7 +370,7 @@ index 7221e20..a6422ef 100644
  #endif
      if (rc < 0) {
        rc = snd_pcm_recover(handle, rc, 0);
-@@ -209,7 +340,7 @@ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
+@@ -209,7 +345,7 @@ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
      }
  #ifdef HAVE_LAMINA
      snd_pcm_sframes_t lm_delay = 0;
