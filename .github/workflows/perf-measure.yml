@@ -60,14 +60,20 @@ jobs:
               --override ovr-selftest.conf --root-script probe-selftest.sh || true
             python3 build/vmtest.py "$img" "out/$id" --seconds 95 --res 1920x1080 --tag usb-uefi --uefi --usb \
               --override ovr-shipped.conf --root-script build/perf_probe.sh || true
+            # the same self-test with the low-latency audio mode (patch 0009), for the images listed
+            case " ${AUDIO_LOW_FOR:-} " in *" $id "*)
+              printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=30\nLAMINA_AUDIO_LATENCY=low\n' > ovr-lowaudio.conf
+              python3 build/vmtest.py "$img" "out/$id" --seconds 75 --res 1920x1080 --tag lowaudio \
+                --override ovr-lowaudio.conf || true ;;
+            esac
             # the disk types the image must boot from (the initramfs carries their drivers): SATA/AHCI
             # like the VirtualBox .ova, a laptop's NVMe
             python3 build/vmtest.py "$img" "out/$id" --seconds 45 --res 1920x1080 --tag sata --sata \
               --override ovr-shipped.conf || true
             python3 build/vmtest.py "$img" "out/$id" --seconds 45 --res 1920x1080 --tag nvme --nvme \
               --override ovr-shipped.conf || true
-            for t in shipped selftest usb-uefi sata nvme; do
-              echo "==== $id $t"; grep -E 'perf:|splash shown|display:|selftest|stats selftest' "out/$id/$t-markers.log" || true
+            for t in shipped selftest lowaudio usb-uefi sata nvme; do
+              echo "==== $id $t"; grep -E 'perf:|splash shown|display:|selftest|stats selftest|audio:' "out/$id/$t-markers.log" || true
               grep -h 'Startup finished' "out/$id/$t-journal.log" | head -2 || true
             done | tee "out/$id/perf.txt"
             rm -f "$img"
