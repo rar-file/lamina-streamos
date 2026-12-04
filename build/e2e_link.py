@@ -57,7 +57,24 @@ def udp_probe():
     return "ok" if r.stdout.strip() == "lamina" else f"failed: {r.stderr.strip()[-200:]}"
 
 
+def echo_server():
+    """UDP echo on the runner's 10.200.0.1 for the VM's own test (through QEMU's user network)"""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    srv.bind(("10.200.0.1", 0))
+
+    def loop():
+        while True:
+            try:
+                data, peer = srv.recvfrom(64)
+                srv.sendto(data, peer)
+            except OSError:
+                return
+    threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1]
+
+
 UDP_PROBE = udp_probe()
+ECHO_PORT = echo_server()
 print("udp probe namespace -> runner -> namespace:", UDP_PROBE, flush=True)
 
 xres, yres = a.res.split("x")
@@ -294,6 +311,12 @@ try:
     cur_size = int(m.group(1)) if m else None
     c["first_path"] = next((l.split("lamina-test: path ", 1)[1] for _, l in timeline if "lamina-test: path " in l
                             and "path none" not in l), None)
+    # can the VM's own UDP reach the runner's 10.200.0.1 through QEMU's user network? (a LAN-like
+    # direct path to lamina-hostlink, whose endpoints include 10.200.0.1:<port>, needs exactly that)
+    since = now()
+    order(f"udpecho {ECHO_PORT}")
+    r = wait_for(r"lamina-test: udpecho ", 15, since)
+    result["vm_udp_to_runner"] = r[1].split("lamina-test: ", 1)[1] if r else "no answer from the VM"
     hold(8)
 
     # ---- packet sizes (no trouble on the line)
@@ -418,7 +441,8 @@ result["path_changes"] = [{"host_s": round(t, 2), "path": l.split("lamina-test: 
                           if "lamina-test: path " in l]
 json.dump(result, open(P("e2e-link-result.json"), "w"), indent=1)
 with open(P("e2e-link-summary.txt"), "w") as f:
-    f.write(f"UDP from the Lamina's namespace to the runner and back: {result['udp_probe']}\n\n")
+    f.write(f"UDP from the Lamina's namespace to the runner and back: {result['udp_probe']}\n")
+    f.write(f"UDP from the VM (QEMU user network) to the runner and back: {result.get('vm_udp_to_runner')}\n\n")
     f.write("CONNECT (seconds since the VM started)\n")
     for k, v in result["connect"].get("host_s", {}).items():
         f.write(f"  {k:20} {v}\n")

@@ -200,6 +200,20 @@ def packet(n):
     setting("LAMINA_LINK_PACKET_SIZE", int(n), f"packet size {int(n)}")
 
 
+def udpecho(port):
+    """one UDP packet from the VM to the runner's 10.200.0.1:port and back (through QEMU's user network)"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    try:
+        s.sendto(b"lamina", ("10.200.0.1", int(port)))
+        data, src = s.recvfrom(64)
+        mark(f"udpecho {port} ok from {src[0]}:{src[1]}")
+    except OSError as e:
+        mark(f"udpecho {port} failed: {type(e).__name__}")
+    finally:
+        s.close()
+
+
 def control():
     while True:
         try:
@@ -219,6 +233,8 @@ def control():
                             mark(f"snap {w[1]} " + " ".join(f"{k}={v}" for k, v in counters().items()))
                         elif w[0] == "packet" and len(w) == 2 and w[1].isdigit():
                             packet(w[1])
+                        elif w[0] == "udpecho" and len(w) == 2 and w[1].isdigit():
+                            threading.Thread(target=udpecho, args=(w[1],), daemon=True).start()
                         elif w[0] == "set" and len(w) == 3 and w[1] in ("LAMINA_PARTIAL",) and w[2].isdigit():
                             setting(w[1], w[2], f"{w[1]}={w[2]}")
                         elif w[0] == "ping" and len(w) == 3 and w[2].isdigit():
