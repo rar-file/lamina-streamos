@@ -63,8 +63,9 @@ static const char *frame_js =
   " root.querySelector('.title').textContent = 'Log in to ' + name;"
   " document.documentElement.appendChild(host);"
   " const st = document.createElement('style');"
-  " st.textContent = `html { padding: ${px(52)} ${px(24)} ${px(46)} !important; box-sizing: border-box !important;"
-  "   background: #2c2d30 !important; } body { background-clip: padding-box; }`;"
+  /* the page keeps its own background, which so fills the whole area between the bars (as in the
+   * GTK version); a dark html background left the page only as tall as its content (CI run 19) */
+  " st.textContent = `html { padding: ${px(52)} ${px(24)} ${px(46)} !important; box-sizing: border-box !important; }`;"
   " document.documentElement.appendChild(st);"
   "})();";
 
@@ -144,7 +145,7 @@ int main(int argc, char **argv) {
 
   WebKitWebView *view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session,
                                                      "settings", settings, "user-content-manager", ucm, NULL));
-  WebKitColor bg = { 44 / 255.0, 45 / 255.0, 48 / 255.0, 1 };
+  WebKitColor bg = { 1, 1, 1, 1 };     /* a page without a background is white, as in any browser */
   webkit_web_view_set_background_color(view, &bg);
   g_signal_connect(view, "decide-policy", G_CALLBACK(on_decide), NULL);
   g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_gone), NULL);

@@ -99,6 +99,10 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
   for f in $(find . -type f -perm -u+x) $(find . -name "*.so*" -type f); do ldd "$f" 2>/dev/null; done \
     | awk "/=> \//{print \$3}" | sort -u | grep -v /opt/lamina-portal | xargs -r readlink -f | xargs -r dpkg -S 2>/dev/null \
     | cut -d: -f1 | sort -u > /repo/work/wpe/runtime-packages.txt
+  # programs WebKit runs (not linked, so ldd misses them): its sandbox; without bwrap the browser
+  # stops at once (feat CI run 18)
+  { cat /repo/work/wpe/runtime-packages.txt; echo bubblewrap; echo xdg-dbus-proxy; } | sort -u > /tmp/rp
+  mv /tmp/rp /repo/work/wpe/runtime-packages.txt
   { echo "tree: $(du -sk . | cut -f1) KB"; echo "runtime packages:"; for p in $(cat /repo/work/wpe/runtime-packages.txt); do
       echo "  $p $(dpkg-query -W -f "\${Installed-Size}" "$p") KB"; done; } > /repo/work/wpe/size.txt
   cat /repo/work/wpe/size.txt
