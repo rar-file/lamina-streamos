@@ -27,6 +27,9 @@
 #include <vector>
 #include <string>
 #include "../lamina_cam_shared.h"
+#ifdef LAMINA_MIC
+#include "mic.h"
+#endif
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -41,7 +44,7 @@ static volatile LONG stopping;
 static SERVICE_STATUS_HANDLE svc_handle;
 static SERVICE_STATUS svc_status;
 
-static void logp(const char *fmt, ...) {
+void logp(const char *fmt, ...) {
   char msg[600];
   va_list ap;
   va_start(ap, fmt);
@@ -154,6 +157,9 @@ static int run(int port, bool make_camera) {
   DWORD tmo = 200;
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof(tmo));
   logp("listening on 127.0.0.1:%d for the Lamina's camera", port);
+#ifdef LAMINA_MIC
+  MicSink *mic = mic_open();
+#endif
 
   struct Partial { uint16_t count = 0; std::map<uint16_t, std::vector<uint8_t>> parts; };
   std::map<uint32_t, Partial> partial;
@@ -174,15 +180,28 @@ static int run(int port, bool make_camera) {
     if (now - (int64_t)t_stat > 10000) {
       logp("%llu camera frames received, %llu shown, %llu could not be decoded; in use: %s",
            (unsigned long long)got, (unsigned long long)decoded, (unsigned long long)bad, in_use ? "yes" : "no");
+#ifdef LAMINA_MIC
+      if (mic) mic_stats(mic);
+#endif
       t_stat = (uint64_t)now;
     }
     if (n < 8 || memcmp(buf.data(), "LMC1", 4)) continue;
     uint8_t type = buf[4];
-    if (type == 1) {                                     // HELLO -> WANT (mic: not yet on the PC)
-      uint8_t want[8] = { 'L', 'M', 'C', '1', 2, 0, (uint8_t)(in_use ? 1 : 0), 0 };
+    if (type == 1) {                                     // HELLO -> WANT
+      uint8_t mic_on = 0;
+#ifdef LAMINA_MIC
+      mic_on = (mic && mic_wanted(mic)) ? 1 : 0;           // an app records from the cable's output
+#endif
+      uint8_t want[8] = { 'L', 'M', 'C', '1', 2, mic_on, (uint8_t)(in_use ? 1 : 0), 0 };
       sendto(s, (const char *)want, sizeof(want), 0, (sockaddr *)&from, fl);
       continue;
     }
+#ifdef LAMINA_MIC
+    if (type == 3 && n > 20 && mic) {                    // the Lamina's mic: 20 ms of Opus
+      mic_packet(mic, ntohl(*(uint32_t *)&buf[8]), buf.data() + 20, n - 20);
+      continue;
+    }
+#endif
     if (type != 4 || n <= 28) continue;                  // camera chunk
     uint8_t codec = buf[5];
     uint32_t fno = ntohl(*(uint32_t *)&buf[8]);
@@ -216,6 +235,9 @@ static int run(int port, bool make_camera) {
       bad++;
     }
   }
+#ifdef LAMINA_MIC
+  mic_close(mic);
+#endif
   if (vcam) { vcam->Remove(); vcam->Release(); }
   closesocket(s);
   UnmapViewOfFile(sh);

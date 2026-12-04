@@ -49,7 +49,10 @@ jobs:
           cd host/lamina-cam
           nuget restore source/packages.config -PackagesDirectory packages
           msbuild source/VCamSampleSource.vcxproj /p:Configuration=Release /p:Platform=x64 /p:TargetName=LaminaCamSource "/p:OutDir=$PWD\out\" /m /v:minimal
-          cl /nologo /O2 /EHsc /std:c++17 /W3 feeder/lamina-cam.cpp /Fe:out/lamina-cam.exe /Fo:out/
+          & C:\vcpkg\vcpkg.exe install opus:x64-windows-static | Select-Object -Last 2
+          $vc = 'C:\vcpkg\installed\x64-windows-static'
+          cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DLAMINA_MIC /I "$vc\include" feeder/lamina-cam.cpp feeder/mic.cpp /Fe:out/lamina-cam.exe /Fo:out/ /link /LIBPATH:"$vc\lib"
+          cl /nologo /O2 /MT /EHsc /W3 /I "$vc\include" test/micsend.cpp /Fe:out/micsend.exe /Fo:out/ /link /LIBPATH:"$vc\lib"
           cl /nologo /O2 /EHsc /std:c++17 /W3 test/camread.cpp /Fe:out/camread.exe /Fo:out/
           Get-ChildItem out -Include *.dll, *.exe -Recurse | Select-Object Name, Length
 
@@ -79,6 +82,7 @@ jobs:
           $feeder = Start-Process host/lamina-cam/out/lamina-cam.exe -ArgumentList '--log', "$PWD\cam.log" -PassThru -NoNewWindow
           Start-Sleep 4
           $send = Start-Process python -ArgumentList 'host/lamina-cam/test/camsend.py', '45' -PassThru -NoNewWindow -RedirectStandardOutput send.log
+          $mic = Start-Process host/lamina-cam/out/micsend.exe -ArgumentList '20' -PassThru -NoNewWindow -RedirectStandardOutput mic.log
           Start-Sleep 4
           & host/lamina-cam/out/camread.exe 150 | Tee-Object camread.txt
           $rc = $LASTEXITCODE
@@ -86,8 +90,13 @@ jobs:
           Stop-Process -Id $feeder.Id -ErrorAction SilentlyContinue
           Start-Sleep 2
           '--- lamina-cam'; Get-Content cam.log
-          '--- fake Lamina'; Get-Content send.log
+          '--- fake Lamina'; Get-Content send.log; Get-Content mic.log
           if ($rc -ne 0) { throw "camread exit code $rc" }
+          # the mic: Opus decoded on the PC (no VB-Cable on GitHub's machines, so it is not played)
+          $m = Select-String -Path cam.log -Pattern 'mic: (\d+) packets, (\d+) lost' | Select-Object -Last 1
+          if (-not $m) { throw 'no mic packets decoded' }
+          "mic decoded: $($m.Matches[0].Groups[1].Value) packets, $($m.Matches[0].Groups[2].Value) concealed"
+          if ([int]$m.Matches[0].Groups[1].Value -lt 900) { throw 'too few mic packets decoded' }
 
       - name: Clean up
         if: always()

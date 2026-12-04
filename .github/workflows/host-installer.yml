@@ -99,7 +99,9 @@ jobs:
           cd inst/host/lamina-cam
           nuget restore source/packages.config -PackagesDirectory packages
           msbuild source/VCamSampleSource.vcxproj /p:Configuration=Release /p:Platform=x64 /p:TargetName=LaminaCamSource "/p:OutDir=$PWD\out\" /m /v:minimal
-          cl /nologo /O2 /EHsc /std:c++17 /W3 feeder/lamina-cam.cpp /Fe:out/lamina-cam.exe /Fo:out/
+          & C:\vcpkg\vcpkg.exe install opus:x64-windows-static | Select-Object -Last 2
+          $vc = 'C:\vcpkg\installed\x64-windows-static'
+          cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DLAMINA_MIC /I "$vc\include" feeder/lamina-cam.cpp feeder/mic.cpp /Fe:out/lamina-cam.exe /Fo:out/ /link /LIBPATH:"$vc\lib"
           cl /nologo /O2 /EHsc /std:c++17 /W3 test/camread.cpp /Fe:out/camread.exe /Fo:out/
 
       - name: Assemble the installer package
