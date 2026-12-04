@@ -212,7 +212,7 @@ jobs:
           bash build/ci_headscale.sh start > out/test/switch-headscale.log 2>&1 || { cat out/test/switch-headscale.log; exit 1; }
           # two fake PCs, each behind its own lamina-hostlink (Linux build): "CI PC A" and a cloud PC
           python3 build/fakehost.py out/test/switch-stats-a.jsonl --name "CI PC A" > out/test/switch-fakehost-a.log 2>&1 &
-          python3 build/fakehost.py out/test/switch-stats-b.jsonl --name "CI cloud box" --port-offset 100 > out/test/switch-fakehost-b.log 2>&1 &
+          python3 build/fakehost.py out/test/switch-stats-b.jsonl --name "CI cloud box" --port-offset 1000 > out/test/switch-fakehost-b.log 2>&1 &
           (umask 077; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/sw/pc.key)
           start_pc() {   # node name, port offset
             nohup work/link/out/lamina-hostlink -dir "$PWD/work/sw/$1" -hostname "$1" -login-server http://127.0.0.1:8080 \
@@ -221,10 +221,14 @@ jobs:
             echo $! > "work/sw/$1.pid"
           }
           start_pc lamina-host-ci-a 0
-          start_pc lamina-host-cloud-ci 100
+          start_pc lamina-host-cloud-ci 1000   # (offset 100 would put its 47910 on 48010)
           for n in lamina-host-ci-a lamina-host-cloud-ci; do
             for i in $(seq 60); do grep -q "on Lamina Link as" "out/test/switch-$n.log" 2>/dev/null && break; sleep 1; done
             grep "on Lamina Link as" "out/test/switch-$n.log"
+          done
+          sleep 3
+          for n in lamina-host-ci-a lamina-host-cloud-ci; do
+            kill -0 "$(cat "work/sw/$n.pid")" || { echo "$n exited:"; cat "out/test/switch-$n.log"; exit 1; }
           done
           (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_LINK_KEY=%s\n' \
             "$(bash build/ci_headscale.sh key)" > work/override-switch.conf)
@@ -260,7 +264,7 @@ jobs:
       - name: Stop the throwaway Lamina Link and the fake PCs
         if: always()
         run: |
-          for f in work/sw/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; true
+          for f in work/sw/*.pid; do if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi; done
           pkill -f build/fakehost.py || true
           docker rm -f lamina-link-ci > /dev/null 2>&1 || true
           rm -rf work/sw work/override-switch.conf work/headscale
