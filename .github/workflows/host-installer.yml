@@ -200,6 +200,13 @@ jobs:
           "capture at the Lamina's size ($want): $res"
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
 
+      - name: "Pairing by pattern (info): Lamina Link answered and opened its window in the user's session"
+        if: always()
+        continue-on-error: true
+        run: |
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          if (Test-Path $hl) { Select-String -Path $hl -Pattern 'pairing|pair:' | Select-Object -Last 12 | ForEach-Object Line }
+
       - name: Uninstall, and check nothing is left
         if: always()
         run: |

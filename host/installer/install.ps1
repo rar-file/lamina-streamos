@@ -75,6 +75,12 @@ Copy-Item -Recurse -Force (Join-Path $Package 'licenses\*') (Join-Path $Dest 'li
 Step 'settings'
 $conf = Join-Path $Sun 'config\sunshine.conf'
 New-Item -ItemType Directory -Force -Path (Split-Path $conf) | Out-Null
+# Sunshine's config folder (its state: the web login's hash, the paired Laminas) and its TLS key:
+# SYSTEM and administrators only. (As a service, Sunshine would otherwise put its certificate in a
+# "credentials" folder next to sunshine.exe, readable by every user.)
+& icacls.exe (Split-Path $conf) /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+$certDir = Join-Path $Data 'sunshine-credentials'
+New-Item -ItemType Directory -Force -Path $certDir | Out-Null
 @(
     "# Lamina Host (written by install.ps1)",
     "sunshine_name = $env:COMPUTERNAME",
@@ -83,7 +89,10 @@ New-Item -ItemType Directory -Force -Path (Split-Path $conf) | Out-Null
     "dd_resolution_option = auto",
     "dd_refresh_rate_option = auto",
     "# the web page only for this PC itself",
-    "origin_web_ui_allowed = pc"
+    "origin_web_ui_allowed = pc",
+    "# its TLS certificate and key, where only SYSTEM and administrators can read them",
+    "cert = $certDir\cacert.pem",
+    "pkey = $certDir\cakey.pem"
 ) | Set-Content -Encoding ascii $conf
 # web API login for Lamina Link's pairing (random; only SYSTEM and administrators can read it)
 $credFile = Join-Path $Data 'sunshine-creds.txt'
@@ -129,7 +138,7 @@ if ($LinkKeyFile) {
     $keyArg = " -authkey-file `"$Data\link.key`""
 }
 $linkBin = "`"$Dest\link\lamina-hostlink.exe`" -dir `"$Data\link\state`" -hostname $LinkName -login-server $LinkServer" +
-    "$keyArg -sunshine-creds `"$credFile`" -sunshine-ca `"$Sun\config\credentials\cacert.pem`" -stats=$Stats -log `"$Data\hostlink.log`""
+    "$keyArg -sunshine-creds `"$credFile`" -sunshine-ca `"$certDir\cacert.pem`" -stats=$Stats -log `"$Data\hostlink.log`""
 Set-LaminaService 'LaminaLink' 'Lamina Link' $linkBin `
     'Lamina Link: this PC''s node on Lamina Link (reachable only by your Laminas). Pairing: copy the pattern.'
 
@@ -161,6 +170,8 @@ if (-not $vdd) { throw "Lamina Host does not see the virtual display (it sees: $
 Write-Host "virtual display for Sunshine: $($vdd.friendly_name) $($vdd.device_id) ($($vdd.display_name))"
 Add-Content -Encoding ascii $conf "output_name = $($vdd.device_id)"
 Restart-Service LaminaHost
+for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $certDir 'cacert.pem')); $i++) { Start-Sleep 1 }
+if (-not (Test-Path (Join-Path $certDir 'cacert.pem'))) { Write-Warning 'Lamina Host has not made its certificate yet: pairing by pattern stays off until LaminaLink restarts' }
 Start-Service LaminaLink
 $hl = Join-Path $Data 'hostlink.log'
 $deadline = (Get-Date).AddSeconds(90)
