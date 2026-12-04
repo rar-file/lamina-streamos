@@ -111,6 +111,10 @@ systemctl mask getty@.service serial-getty@.service autovt@.service console-gett
 mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\n' > /etc/systemd/logind.conf.d/90-lamina.conf
 printf 'kernel.sysrq = 0\nkernel.printk = 3 3 3 3\n' > /etc/sysctl.d/90-lamina.conf
+# The stream's video socket asks for ~2 MB of receive buffer (a busy key frame arrives as one
+# burst of 100+ packets); Linux silently caps it at net.core.rmem_max (208 KB by default) for a
+# normal user like the kiosk's, and drops the rest of the burst.
+printf 'net.core.rmem_max = 8388608\nnet.core.wmem_max = 8388608\nnet.core.netdev_max_backlog = 5000\n' >> /etc/sysctl.d/90-lamina.conf
 
 echo "== network: NetworkManager (wired DHCP by itself; Wi-Fi through our Wi-Fi screen)"
 # Wired NICs (VirtualBox NAT, QEMU user-net, Ethernet, USB tethering) come up by themselves with

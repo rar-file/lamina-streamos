@@ -6,18 +6,18 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  17 +
- src/lamina/lamina.h      | 148 ++++++++
- src/lamina/lm_display.c  | 470 ++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 766 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 219 +++++++++++
+ src/lamina/lamina.h      | 148 +++++++
+ src/lamina/lm_display.c  | 470 +++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 852 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 219 ++++++++++
  src/lamina/lm_selftest.c | 120 ++++++
- src/lamina/lm_stats.c    | 498 +++++++++++++++++++++++++
- src/lamina/lm_text.c     | 386 ++++++++++++++++++++
+ src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++++
+ src/lamina/lm_text.c     | 386 ++++++++++++++++++
  src/lamina/lm_util.c     |  68 ++++
- src/lamina/lm_video.c    | 415 +++++++++++++++++++++
- src/lamina/lm_wifi.c     | 596 ++++++++++++++++++++++++++++++
+ src/lamina/lm_video.c    | 415 +++++++++++++++++++
+ src/lamina/lm_wifi.c     | 596 +++++++++++++++++++++++++++
  src/main.c               |  11 +
- 12 files changed, 3714 insertions(+)
+ 12 files changed, 3827 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -689,10 +689,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..a9ac754
+index 0000000..d3fb6fd
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,852 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1021,6 +1021,12 @@ index 0000000..a9ac754
 + *   up:   only while the picture has been still for 1 s (so the held frame is invisible), after
 + *         30 s within 8 ms of the baseline, at most once per 2 minutes -> +15% (at least +1 Mbps)
 + *   a level we had to back off from twice becomes a ceiling: no more probing to it or above.
++ *   loss: more than 5% of the video packets lost in each of 2 seconds in a row -> x0.7 as well
++ *         (a full queue, or buffers overflowing on the way, show up as loss, not only as delay)
++ *   a longer path is not a clogged line: if ~6 s after a moderate step down the round trip has
++ *   not come down and the video lost nothing (a full queue drops packets; a longer route does
++ *   not), the route itself got slower (e.g. +80 ms): the baseline moves there and the rate we
++ *   had comes back (at the next still moment), and that step does not count as a clog.
 + * The working rate and that ceiling are remembered per network (the gateway's MAC address), so
 + * the next session on the same network starts there. Every step is logged with its reason. */
 +#define ABR_SECONDS 300
@@ -1033,6 +1039,31 @@ index 0000000..a9ac754
 +static struct { int kbps, n; } abr_clog[16];
 +static char abr_net[40] = "unknown";
 +static char abr_reason[24] = "";
++static struct { double rtt; uint64_t t; } abr_recent[32];   /* every sample (100 ms) of the last ~3 s */
++static int abr_recent_i;
++static uint64_t abr_check_at;               /* when to judge the last moderate step down */
++static double abr_rtt_before;               /* the round trip that made us step down */
++static int abr_prev_kbps, abr_restore_kbps; /* the rate before it; a rate to bring back */
++static int abr_lossy_secs;                  /* seconds in a row with > 5% video loss */
++static double abr_loss_last;                /* loss % of the last full second */
++static uint64_t abr_loss_t;
++static LI_VIDEO_NET_STATS abr_loss_prev;
++
++/* once a second: video loss of that second (moonlight-common-c's counters) */
++static void abr_loss_sample(uint64_t now) {
++  if (now - abr_loss_t < 1000000ull) return;
++  LI_VIDEO_NET_STATS n;
++  memset(&n, 0, sizeof(n));
++  LiGetVideoNetStats(&n);
++  if (n.dataPackets < abr_loss_prev.dataPackets || n.missingPackets < abr_loss_prev.missingPackets)
++    memset(&abr_loss_prev, 0, sizeof(abr_loss_prev));      /* a new connection (switch) */
++  uint64_t pk = n.dataPackets - abr_loss_prev.dataPackets, miss = n.missingPackets - abr_loss_prev.missingPackets;
++  abr_loss_prev = n;
++  abr_loss_t = now;
++  if (pk < 30) return;                                       /* too little video to judge */
++  abr_loss_last = 100.0 * (double)miss / (double)pk;
++  abr_lossy_secs = abr_loss_last > 5.0 ? abr_lossy_secs + 1 : 0;
++}
 +
 +/* the network we are on: the default gateway's MAC (wired or Wi-Fi, also VirtualBox's NAT) */
 +static void network_key(char *out, size_t n) {
@@ -1094,7 +1125,17 @@ index 0000000..a9ac754
 +  if (f) { fprintf(f, "%d %d\n", abr_cur, abr_ceiling > abr_max ? 0 : abr_ceiling); fclose(f); }
 +}
 +
++static double abr_recent_min(uint64_t now, uint64_t window) {
++  double m = 1e9;
++  for (int i = 0; i < 32; i++)
++    if (abr_recent[i].t && now - abr_recent[i].t <= window && abr_recent[i].rtt < m) m = abr_recent[i].rtt;
++  return m;
++}
++
 +static void abr_sample(double rtt, uint64_t now) {
++  abr_recent[abr_recent_i].rtt = rtt;
++  abr_recent[abr_recent_i].t = now;
++  abr_recent_i = (abr_recent_i + 1) % 32;
 +  if (rtt < abr_bucket_min) abr_bucket_min = rtt;
 +  if (now - abr_bucket_t < 1000000ull) return;
 +  abr_hist[abr_head].rtt = abr_bucket_min;
@@ -1120,12 +1161,40 @@ index 0000000..a9ac754
 +  }
 +}
 +
++static void abr_unclog(int kbps) {
++  int lvl = (kbps + 250) / 500 * 500;
++  for (int k = 0; k < 16; k++)
++    if (abr_clog[k].kbps == lvl && abr_clog[k].n > 0) abr_clog[k].n--;
++}
++
 +/* a new bitrate to switch to now (and why), or 0 */
 +static int abr_decide(double rtt, double var, uint64_t now) {
 +  if (!abr_on || abr_base <= 0) return 0;
++  if (abr_check_at && now >= abr_check_at) {          /* did the last step down help? */
++    abr_check_at = 0;
++    double r = abr_recent_min(now, 2000000ull);
++    LI_VIDEO_NET_STATS ns;
++    memset(&ns, 0, sizeof(ns));
++    LiGetVideoNetStats(&ns);                            /* since the switch (a new connection) */
++    double loss = ns.dataPackets + ns.missingPackets ? 100.0 * ns.missingPackets / (ns.dataPackets + ns.missingPackets) : 0;
++    if (r < 1e9 && r >= abr_rtt_before - 10 && loss < 0.5) {
++      lm_mark("bitrate: the round trip stayed at %.0f ms after stepping down and nothing was lost: the route got "
++              "longer, the line is not clogged; baseline %.0f -> %.0f ms, %d kbps comes back", r, abr_base, r, abr_prev_kbps);
++      abr_count = 0;                                    /* forget the shorter route */
++      abr_head = 0;
++      abr_bucket_min = 1e9;
++      abr_base = r;
++      abr_unclog(abr_prev_kbps);
++      abr_restore_kbps = abr_prev_kbps;
++      abr_bad_since = abr_severe_since = 0;
++      return 0;
++    }
++    lm_mark("bitrate: step down %s (round trip %.0f -> %.0f ms, video loss %.1f%%)",
++            r < abr_rtt_before - 10 ? "helped" : "kept: packets were lost (a full queue)", abr_rtt_before, r, loss);
++  }
 +  bool severe = rtt > abr_base + 100;
 +  bool bad = rtt > abr_base + 20 || var > 15;
-+  bool good = rtt <= abr_base + 8 && var <= 8;
++  bool good = rtt <= abr_base + 8 && var <= 8 && abr_lossy_secs == 0;
 +  if (severe) { if (!abr_severe_since) abr_severe_since = now; } else abr_severe_since = 0;
 +  if (bad) { if (!abr_bad_since) abr_bad_since = now; } else abr_bad_since = 0;
 +  if (good) { if (!abr_good_since) abr_good_since = now; } else abr_good_since = 0;
@@ -1136,6 +1205,9 @@ index 0000000..a9ac754
 +  } else if (abr_bad_since && now - abr_bad_since >= 2000000ull && now - abr_last_change >= 4000000ull) {
 +    down = 1;
 +    snprintf(abr_reason, sizeof(abr_reason), var > 15 && rtt <= abr_base + 20 ? "down_rttvar" : "down_rtt");
++  } else if (abr_lossy_secs >= 2 && now - abr_last_change >= 4000000ull) {
++    down = 1;
++    snprintf(abr_reason, sizeof(abr_reason), "down_loss");
 +  }
 +  if (down) {
 +    int nk = abr_cur * 7 / 10;
@@ -1144,6 +1216,12 @@ index 0000000..a9ac754
 +    return 0;
 +  }
 +  bool still = now - lm_last_motion_us >= 1000000ull;     /* the held frame will be invisible */
++  if (abr_restore_kbps && still && abr_restore_kbps > abr_cur) {
++    int nk = abr_restore_kbps > abr_max ? abr_max : abr_restore_kbps;
++    abr_restore_kbps = 0;
++    snprintf(abr_reason, sizeof(abr_reason), "up_route_longer");
++    return nk;
++  }
 +  if (abr_good_since && still && abr_cur < abr_max && now - abr_good_since >= 30000000ull &&
 +      now - abr_last_change >= 30000000ull && (!abr_last_up || now - abr_last_up >= 120000000ull)) {
 +    int nk = abr_cur * 115 / 100;
@@ -1158,8 +1236,15 @@ index 0000000..a9ac754
 +  return 0;
 +}
 +
-+static void abr_changed(int nk, uint64_t now) {
++static void abr_changed(int nk, uint64_t now, double rtt) {
 +  if (nk < abr_cur) abr_clogged(abr_cur);
++  /* a moderate step down is judged ~6 s later (after the switch): did the round trip come down? */
++  abr_check_at = nk < abr_cur && rtt <= abr_base + 100 && strcmp(abr_reason, "down_loss") ? now + 6000000ull : 0;
++  abr_rtt_before = rtt;
++  abr_prev_kbps = abr_cur;
++  abr_restore_kbps = 0;                     /* any new step replaces a pending restore */
++  abr_lossy_secs = 0;
++  memset(&abr_loss_prev, 0, sizeof(abr_loss_prev));
 +  if (nk > abr_cur) abr_last_up = now;
 +  stats_abr_step(abr_cur, nk, abr_reason);
 +  abr_cur = nk;
@@ -1269,13 +1354,14 @@ index 0000000..a9ac754
 +    uint32_t rtt = 0, var = 0;
 +    if (now - t_conn > 1500000ull && LiGetEstimatedRttInfo(&rtt, &var)) {   /* ENet starts at a fake 500 ms */
 +      abr_sample(rtt, now);
++      abr_loss_sample(now);
 +      pacer_net_sample(rtt);          /* network jitter for the meter and Auto pacing */
 +      stats_set_abr(abr_cur, abr_base, abr_on);
 +      int nk = abr_decide(rtt, var, now);
 +      if (nk) {
-+        lm_mark("bitrate: %d -> %d kbps, %s (rtt %u ms, rttvar %u, baseline %.0f ms)", abr_cur, nk, abr_reason,
-+                rtt, var, abr_base);
-+        abr_changed(nk, now);
++        lm_mark("bitrate: %d -> %d kbps, %s (rtt %u ms, rttvar %u, baseline %.0f ms, video loss %.1f%%)", abr_cur, nk,
++                abr_reason, rtt, var, abr_base, abr_loss_last);
++        abr_changed(nk, now, rtt);
 +        if (!renegotiate(server, cfg, app, mask, nk)) {
 +          lm_mark("bitrate: switch failed, reconnecting");
 +          failed = true;
@@ -1812,10 +1898,10 @@ index 0000000..c15e114
 +}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
 new file mode 100644
-index 0000000..5c53752
+index 0000000..5b5e830
 --- /dev/null
 +++ b/src/lamina/lm_stats.c
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,525 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1860,6 +1946,7 @@ index 0000000..5c53752
 +  unsigned n_host, n_frame, n_present, n_parts, dropped;
 +  unsigned decode_errors, idr_requests, withheld;
 +  LI_VIDEO_NET_STATS net0;           /* moonlight-common-c's counters at the window start */
++  uint64_t udp_drops0;               /* /proc/net/snmp Udp RcvbufErrors at the window start */
 +  uint64_t start;
 +};
 +
@@ -1961,10 +2048,32 @@ index 0000000..5c53752
 +/* ------------------------------------------------------------------ accounting */
 +static int net_ok;                  /* LiGetVideoNetStats() only while a connection exists */
 +
++/* UDP datagrams this machine dropped because a socket's receive buffer was full */
++static uint64_t udp_rcvbuf_errors(void) {
++  FILE *f = fopen("/proc/net/snmp", "r");
++  if (!f) return 0;
++  char head[512], vals[512];
++  uint64_t v = 0;
++  while (fgets(head, sizeof(head), f)) {
++    if (strncmp(head, "Udp:", 4) || !fgets(vals, sizeof(vals), f)) continue;
++    char *hs = NULL, *vs = NULL;
++    char *h = strtok_r(head + 4, " \n", &hs), *x = strtok_r(vals + 4, " \n", &vs);
++    while (h && x) {
++      if (!strcmp(h, "RcvbufErrors")) { v = strtoull(x, NULL, 10); break; }
++      h = strtok_r(NULL, " \n", &hs);
++      x = strtok_r(NULL, " \n", &vs);
++    }
++    break;
++  }
++  fclose(f);
++  return v;
++}
++
 +static void acc_reset(struct acc *a) {
 +  memset(a, 0, sizeof(*a));
 +  a->start = lm_now_us();
 +  if (net_ok) LiGetVideoNetStats(&a->net0);
++  a->udp_drops0 = udp_rcvbuf_errors();
 +}
 +
 +static void count(int what) {
@@ -2091,8 +2200,8 @@ index 0000000..5c53752
 +  double fps, host, xfer, queue, decode, render, present, pipeline, buffer, wait, convert, overlay;
 +  unsigned dropped, frames;
 +  unsigned decode_errors, idr_requests, withheld;
-+  double loss_pct;
-+  unsigned fec_recovered, frames_lost;
++  double loss_pct, rx_kbps;
++  unsigned fec_recovered, frames_lost, udp_drops;
 +  bool any;
 +};
 +
@@ -2111,13 +2220,16 @@ index 0000000..5c53752
 +    LiGetVideoNetStats(&n);
 +    if (n.dataPackets < a->net0.dataPackets || n.missingPackets < a->net0.missingPackets ||
 +        n.fecRecoveredFrames < a->net0.fecRecoveredFrames || n.unrecoverableFrames < a->net0.unrecoverableFrames ||
-+        n.droppedFrames < a->net0.droppedFrames)
++        n.droppedFrames < a->net0.droppedFrames || n.rxBytes < a->net0.rxBytes)
 +      memset((void *)&a->net0, 0, sizeof(a->net0));   /* the connection restarted (bitrate switch) */
 +    uint64_t pk = n.dataPackets - a->net0.dataPackets, miss = n.missingPackets - a->net0.missingPackets;
 +    r.loss_pct = pk ? 100.0 * (double)miss / (double)pk : 0;
 +    r.fec_recovered = (unsigned)(n.fecRecoveredFrames - a->net0.fecRecoveredFrames);
 +    r.frames_lost = (unsigned)((n.unrecoverableFrames - a->net0.unrecoverableFrames) + (n.droppedFrames - a->net0.droppedFrames));
++    r.rx_kbps = dt > 0.1 ? (double)(n.rxBytes - a->net0.rxBytes) * 8 / 1000 / dt : 0;
 +  }
++  uint64_t ud = udp_rcvbuf_errors();
++  r.udp_drops = ud >= a->udp_drops0 ? (unsigned)(ud - a->udp_drops0) : 0;
 +  if (a->n_host) r.host = a->host / a->n_host / 1000.0;
 +  if (a->n_frame) {
 +    r.xfer = a->xfer / a->n_frame / 1000.0;
@@ -2188,11 +2300,11 @@ index 0000000..5c53752
 +  lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
 +          "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
 +          "present=%.1f client=%.1f total_est=%.1f overlay=%d gaps=%u loss_pct=%.2f fec_recovered=%u frames_lost=%u "
-+          "decode_errors=%u idr_requests=%u withheld=%u",
++          "decode_errors=%u idr_requests=%u withheld=%u rx_kbps=%.0f udp_drops=%u",
 +          kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
 +          ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
 +          s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on, ps->gaps, s->loss_pct,
-+          s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld);
++          s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, s->rx_kbps, s->udp_drops);
 +  if (!report_on) return;
 +  char sess[12];
 +  pthread_mutex_lock(&mu);
@@ -2210,13 +2322,14 @@ index 0000000..5c53752
 +           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d,"
 +           "\"bitrate_kbps\":%d,\"rtt_base_ms\":%.1f,\"adaptive\":%d,\"gaps_total\":%u,\"loss_pct\":%.2f,"
 +           "\"fec_recovered\":%u,\"frames_lost\":%u,\"decode_errors\":%u,\"idr_requests\":%u,\"withheld_corrupt\":%u,"
-+           "\"abr_steps\":%u,\"abr_reason\":\"%s\",\"abr_from_kbps\":%d,\"abr_to_kbps\":%d}",
++           "\"abr_steps\":%u,\"abr_reason\":\"%s\",\"abr_from_kbps\":%d,\"abr_to_kbps\":%d,"
++           "\"rx_kbps\":%.0f,\"udp_drops\":%u}",
 +           kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
 +           info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
 +           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on,
 +           abr_kbps ? abr_kbps : info_kbps, abr_base_ms, abr_adaptive, ps->gaps, s->loss_pct, s->fec_recovered,
 +           s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, abr_steps, abr_step_reason,
-+           abr_step_from, abr_step_to);
++           abr_step_from, abr_step_to, s->rx_kbps, s->udp_drops);
 +  pthread_mutex_lock(&rep_mu);
 +  snprintf(rep_body, sizeof(rep_body), "%s", body);
 +  rep_pending = 1;

@@ -2,20 +2,21 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lamina build <build@lamina.invalid>
 Date: Thu, 3 Dec 2026 00:00:00 +0000
 Subject: [PATCH] moonlight-common-c: DSCP marks on video/audio sockets; video
- loss and FEC counters
+ loss, FEC and received-bytes counters
 
 ---
- .../moonlight-common-c/src/Limelight.h        | 10 ++++++++++
+ .../moonlight-common-c/src/Limelight.h        | 11 ++++++++++
  .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++++++++
  .../moonlight-common-c/src/RtpVideoQueue.c    | 20 +++++++++++++++++++
  .../src/VideoDepacketizer.c                   |  4 ++++
- 4 files changed, 45 insertions(+)
+ .../moonlight-common-c/src/VideoStream.c      |  6 ++++++
+ 5 files changed, 52 insertions(+)
 
 diff --git a/third_party/moonlight-common-c/src/Limelight.h b/third_party/moonlight-common-c/src/Limelight.h
-index ac87a4b..a878e2e 100644
+index ac87a4b..d856126 100644
 --- a/third_party/moonlight-common-c/src/Limelight.h
 +++ b/third_party/moonlight-common-c/src/Limelight.h
-@@ -841,6 +841,16 @@ int LiSendHighResHScrollEvent(short scrollAmount);
+@@ -841,6 +841,17 @@ int LiSendHighResHScrollEvent(short scrollAmount);
  // It should only ever be compared with the return value from a previous call to itself.
  uint64_t LiGetMicroseconds(void);
  
@@ -26,6 +27,7 @@ index ac87a4b..a878e2e 100644
 +    uint64_t fecRecoveredFrames;   // frames rebuilt from parity packets
 +    uint64_t unrecoverableFrames;  // frames that could not be completed (dropped)
 +    uint64_t droppedFrames;        // frames that never arrived at all
++    uint64_t rxPackets, rxBytes;   // everything that arrived on the video socket (data + FEC)
 +} LI_VIDEO_NET_STATS, *PLI_VIDEO_NET_STATS;
 +void LiGetVideoNetStats(PLI_VIDEO_NET_STATS stats);
 +
@@ -126,3 +128,20 @@ index 364dcec..37b6fb5 100644
              nextFrameNumber = frameIndex;
  
              // Wait until next complete frame
+diff --git a/third_party/moonlight-common-c/src/VideoStream.c b/third_party/moonlight-common-c/src/VideoStream.c
+index 402b056..81ab31c 100644
+--- a/third_party/moonlight-common-c/src/VideoStream.c
++++ b/third_party/moonlight-common-c/src/VideoStream.c
+@@ -159,6 +159,12 @@ static void VideoReceiveThreadProc(void* context) {
+             continue;
+         }
+ 
++        {   // Lamina: what actually arrives (the stats report's rx_kbps)
++            extern LI_VIDEO_NET_STATS LiVideoNetStats;
++            LiVideoNetStats.rxPackets++;
++            LiVideoNetStats.rxBytes += (uint64_t)err;
++        }
++
+         if (!receivedDataFromPeer) {
+             receivedDataFromPeer = true;
+             Limelog("Received first video packet after %d ms\n", waitingForVideoMs);

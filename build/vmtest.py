@@ -132,7 +132,7 @@ def hotkey_meter():
     hotkey("l")
 
 
-def key(qcode, shift=False):
+def press(qcode, shift=False):
     keys = ([{"type": "qcode", "data": "shift"}] if shift else []) + [{"type": "qcode", "data": qcode}]
     r = qcmd({"execute": "send-key", "arguments": {"keys": keys, "hold-time": 60}})
     if "error" in r:
@@ -143,11 +143,11 @@ def key(qcode, shift=False):
 def type_text(text):
     for ch in text:
         if ch.isalpha():
-            key(ch.lower(), shift=ch.isupper())
+            press(ch.lower(), shift=ch.isupper())
         elif ch.isdigit():
-            key(ch)
+            press(ch)
         elif ch == "-":
-            key("minus")
+            press("minus")
         else:
             raise ValueError(ch)
     print(f"[{time.monotonic()-t0:6.1f}s] typed {len(text)} characters", flush=True)
@@ -192,17 +192,17 @@ def wifi_tests():
     time.sleep(1.0); wifi_shot("list")
     idx = names.index("Lamina Test") if "Lamina Test" in names else 0
     for _ in range(idx):
-        key("down")
+        press("down")
     # 2. a wrong password: refused, and nothing is saved
     n_fail = markers_text().count("wifi: failed")
     type_text("wrongpass1"); time.sleep(0.8); wifi_shot("typing")
-    key("ret")
+    press("ret")
     if wait_marker("wifi: failed", n_fail, 75):
         wait_marker("wifi drawn: Wrong password", 0, 5); time.sleep(0.5); wifi_shot("wrong")
     # 3. the right one: joins, says so, closes by itself
     n_ok = markers_text().count("wifi: connected")
     type_text("lamina-wifi-7"); time.sleep(0.5)
-    key("ret")
+    press("ret")
     if wait_marker("wifi: connected", n_ok, 75):
         wait_marker("wifi drawn: Connected", 0, 3); time.sleep(0.2); wifi_shot("connected")
         wait_marker("wifi screen closed (connected)", 0, 10); time.sleep(1.5); shot("after-wifi")
@@ -212,7 +212,7 @@ def wifi_tests():
     hotkey("w")
     if wait_marker("wifi screen shown", n_shown, 10):
         wait_marker("wifi list:", n_list, 30); time.sleep(1.0); wifi_shot("hotkey")
-        key("esc")
+        press("esc")
         wait_marker("wifi screen closed (Esc)", 0, 10); time.sleep(1.5); shot("closed-wifi")
 
 

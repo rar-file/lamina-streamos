@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tailscale.com/client/local"
@@ -182,8 +183,12 @@ func closeWrite(c net.Conn) {
 // and its replies find their way back.
 func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
 	type sess struct {
-		local *net.UDPConn
-		last  time.Time
+		local          *net.UDPConn
+		last           time.Time
+		pkts, bytes    atomic.Uint64 // PC -> Lamina, since the last report
+		werr           atomic.Uint64 // sends into Lamina Link that failed
+		peakPkts, peak atomic.Uint64 // the busiest 100 ms in the report window
+		winPkts        atomic.Uint64
 	}
 	var mu sync.Mutex
 	sessions := map[string]*sess{}
@@ -197,6 +202,34 @@ func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
 				}
 			}
 			mu.Unlock()
+		}
+	}()
+	// What the PC sends to each Lamina, every 10 s while it sends (numbers only): shows whether
+	// Sunshine keeps to the bitrate asked for and how bursty it is.
+	go func() {
+		peakTick := time.NewTicker(100 * time.Millisecond)
+		report := time.NewTicker(10 * time.Second)
+		for {
+			select {
+			case <-peakTick.C:
+				mu.Lock()
+				for _, s := range sessions {
+					if n := s.winPkts.Swap(0); n > s.peakPkts.Load() {
+						s.peakPkts.Store(n)
+					}
+				}
+				mu.Unlock()
+			case <-report.C:
+				mu.Lock()
+				for k, s := range sessions {
+					p, b, e, pk := s.pkts.Swap(0), s.bytes.Swap(0), s.werr.Swap(0), s.peakPkts.Swap(0)
+					if p > 0 {
+						log.Printf("udp :%d -> %s: %d pkt/s, %.2f Mbit/s, busiest 100 ms %d pkts (%.1f Mbit/s), send errors %d",
+							to.Port, k, p/10, float64(b)*8/10/1e6, pk, float64(pk)*1100*8/0.1/1e6, e)
+					}
+				}
+				mu.Unlock()
+			}
 		}
 	}()
 	buf := make([]byte, 65535)
@@ -217,18 +250,27 @@ func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
 				mu.Unlock()
 				continue
 			}
+			// Big socket buffers: Sunshine sends each video frame as one burst (a key frame can
+			// be 100+ packets at once), more than a default-sized socket buffer holds.
+			local.SetReadBuffer(8 << 20)
+			local.SetWriteBuffer(8 << 20)
 			s = &sess{local: local}
 			sessions[key] = s
-			go func(local *net.UDPConn, raddr net.Addr) {
+			go func(s *sess, raddr net.Addr) {
 				b := make([]byte, 65535)
 				for {
-					m, err := local.Read(b)
+					m, err := s.local.Read(b)
 					if err != nil {
 						return
 					}
-					pc.WriteTo(b[:m], raddr)
+					s.pkts.Add(1)
+					s.winPkts.Add(1)
+					s.bytes.Add(uint64(m))
+					if _, err := pc.WriteTo(b[:m], raddr); err != nil {
+						s.werr.Add(1)
+					}
 				}
-			}(local, raddr)
+			}(s, raddr)
 		}
 		s.last = time.Now()
 		mu.Unlock()
