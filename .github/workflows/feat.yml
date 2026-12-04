@@ -122,6 +122,16 @@ jobs:
             dl/lamina-host.deb
             dl/lamina-host-sunshine
           key: ${{ steps.key.outputs.key }}
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        run: python3 build/no_secrets.py dl/lamina-host.deb
+      - uses: actions/upload-artifact@v4
+        if: steps.nosecrets.outcome == 'success'
+        with:
+          # Lamina Host for Linux (GPL-3.0: Sunshine 63d35f7 + host/sunshine-patches, sources public)
+          name: lamina-host-linux-deb
+          path: dl/lamina-host.deb
+          retention-days: 14
 
   lid-lock-resume-off:
     needs: [image, lamina-host]

@@ -23,5 +23,8 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         id, so a stray packet of an earlier connection can be attributed to the current one; one
         such packet ended a healthy stream after a Wi-Fi/4G switch (Lamina CI, 4 Dec 2026).
 
+  0003  NvFBC frames carry their capture time (Linux, cuda.cpp), like the X11 capture's, so the
+        client's "host processing" latency is reported for NvFBC too (it showed 0 before).
+
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.
