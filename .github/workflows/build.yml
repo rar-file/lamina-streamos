@@ -84,16 +84,22 @@ jobs:
           bash build/current_base.sh > work/extras/current-base.txt
           comm -12 work/extras/base-packages.txt work/extras/current-base.txt > work/extras/base-both.txt
           wc -l work/extras/current-base.txt work/extras/base-both.txt
-          # each line: NAME | Debian packages | units to start | (optional) a wpe.yml run whose artifact goes in
+          # each line: NAME | Debian packages | units to start | (optional) RUN[:ARTIFACT] ... whose trees go in
           grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
             name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
             if [ -n "$wpe" ]; then
-              rm -rf "build/extras/$name/usr/lib/lamina-portal" work/wpe-art && mkdir -p "build/extras/$name" work/wpe-art
-              gh run download "$wpe" -R "${{ github.repository }}" -D work/wpe-art
-              tar -xJf "$(ls work/wpe-art/*/*.tar.xz | head -1)" -C "build/extras/$name"
-              # and every Debian package the browser itself links to (its build lists them): the
-              # ones the bases lack go in too (client CI: today's base has no libepoxy0)
-              pkgs="$pkgs $(xargs < "$(ls work/wpe-art/*/runtime-packages.txt | head -1)")"
+              # trees to put in (usr/... tar.xz artifacts of other runs): RUN or RUN:ARTIFACT, several
+              # allowed (the browser from wpe.yml, its minimal Mesa from its own run); each one's
+              # runtime-packages.txt (the Debian packages it links to) goes into the package list
+              rm -rf "build/extras/$name/usr/lib/lamina-portal" && mkdir -p "build/extras/$name"
+              for item in $wpe; do
+                run=${item%%:*}; art=${item#*:}; [ "$art" != "$item" ] || art=lamina-portal-wpe-amd64
+                rm -rf work/wpe-art && mkdir -p work/wpe-art
+                gh run download "$run" -R "${{ github.repository }}" -n "$art" -D work/wpe-art
+                tar -xJf "$(ls work/wpe-art/*.tar.xz | head -1)" -C "build/extras/$name"
+                [ ! -f work/wpe-art/runtime-packages.txt ] || pkgs="$pkgs $(xargs < work/wpe-art/runtime-packages.txt)"
+                echo "$name: $art from run $run"
+              done
               # with its own (minimal) Mesa beside it, Debian's Mesa stays out (libgbm1 alone would
               # pull mesa-libgallium and libllvm19: 85 MB)
               if [ -e "build/extras/$name/usr/lib/lamina-portal/lib/libgbm.so.1" ]; then
