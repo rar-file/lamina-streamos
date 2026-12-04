@@ -14,8 +14,11 @@ import hashlib, http.server, json, os, sys, threading, time
 
 POSTS = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else "out/test/stats-posts.jsonl"
 PAIR_DIR = sys.argv[sys.argv.index("--pair") + 1] if "--pair" in sys.argv else None
+# --name NAME: the PC's name in /serverinfo; --port-offset N: every port + N (a second fake PC)
+NAME = sys.argv[sys.argv.index("--name") + 1] if "--name" in sys.argv else "CI test PC"
+OFF = int(sys.argv[sys.argv.index("--port-offset") + 1]) if "--port-offset" in sys.argv else 0
 
-XML = ("<?xml version=\"1.0\" encoding=\"utf-8\"?><root status_code=\"200\"><hostname>CI test PC</hostname>"
+XML = ("<?xml version=\"1.0\" encoding=\"utf-8\"?><root status_code=\"200\"><hostname>" + NAME + "</hostname>"
        "<appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion>"
        "<uniqueid>00000000-0000-0000-0000-000000000000</uniqueid><HttpsPort>47984</HttpsPort>"
        "<ExternalPort>47989</ExternalPort><mac>00:00:00:00:00:00</mac><LocalIP>10.0.2.2</LocalIP>"
@@ -98,9 +101,9 @@ def serve(port, handler, background=True):
         srv.serve_forever()
 
 
-serve(47901, Stats)
+serve(47901 + OFF, Stats)
 if PAIR_DIR:
-    serve(47903, Pair)
-serve(47989, H, background=False)
+    serve(47903 + OFF, Pair)
+serve(47989 + OFF, H, background=False)
 while PAIR_DIR:                                   # the Lamina Host part alone also keeps us running
     time.sleep(3600)

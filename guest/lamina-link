@@ -2,13 +2,16 @@
 # lamina-link (root): join Lamina Link, our own private network (Headscale at LAMINA_LINK_SERVER),
 # with this image's pre-auth key, so this laptop reaches its PC from any Wi-Fi or 4G without
 # anyone's Tailscale account. Then find the PC's node (lamina-host-*) and leave its address in
-# /run/lamina/link-host for lamina-stream (which tries it first, then LAMINA_HOST).
+# /run/lamina/link-host for lamina-stream (which tries it first, then LAMINA_HOST), and every PC
+# online in /run/lamina/link-hosts ("address node-name" per line, sorted by name) for the PC
+# switcher (Ctrl+Alt+Shift+N).
 # Works in VMs too: the VM joins Lamina Link itself, independent of the host's own Tailscale.
 set -u
 # settings: the layer's defaults, this laptop's stream.conf, a test run's overrides
 # shellcheck source=/dev/null
 . /usr/lib/lamina/lamina-conf.sh
 OUT=/run/lamina/link-host
+LIST=/run/lamina/link-hosts
 mkdir -p /run/lamina
 mark() {
     logger -t lamina-link -- "$*"
@@ -34,22 +37,24 @@ try:
 except Exception:
     print("||")
     sys.exit()
-want = os.environ.get("LAMINA_LINK_PC", "")            # a chosen PC (several on one Lamina Link)
-host = ""
+want = os.environ.get("LAMINA_LINK_PC", "")            # a fixed PC (several on one Lamina Link)
+pcs = []
 for p in (s.get("Peer") or {}).values():
     name = p.get("HostName", "")
     if (name == want if want else name.startswith("lamina-host")) and p.get("Online") and p.get("TailscaleIPs"):
         v4 = [a for a in p["TailscaleIPs"] if ":" not in a]
-        if not v4:
+        if not v4 or " " in name or ";" in name:
             continue
         path = ("direct " + p["CurAddr"]) if p.get("CurAddr") else ("relay " + (p.get("Relay") or "?"))
-        host = " ".join([v4[0], p["HostName"], path])
-        break
-print("|".join([s.get("BackendState", ""), " ".join(s.get("TailscaleIPs") or []), host]))' 2>/dev/null
+        pcs.append((name, v4[0], path))
+pcs.sort()
+host = " ".join([pcs[0][1], pcs[0][0], pcs[0][2]]) if pcs else ""
+every = ";".join(ip + " " + name for name, ip, _ in pcs)
+print("|".join([s.get("BackendState", ""), " ".join(s.get("TailscaleIPs") or []), host, every]))' 2>/dev/null
 }
-state=""; me=""; host=""
+state=""; me=""; host=""; every=""
 look_now() {
-    IFS='|' read -r state me host <<EOF
+    IFS='|' read -r state me host every <<EOF
 $(look)
 EOF
 }
@@ -67,6 +72,7 @@ if [ "$state" != Running ] && [ ! -s "$KEY" ]; then
 fi
 last=""
 prev=""
+last_every="-"
 tries=0
 next_try=0
 while true; do
@@ -92,7 +98,13 @@ while true; do
     elif [ -z "$ip" ] && [ -n "$last" ]; then
         rm -f "$OUT"; mark "link: PC node offline"; last=""
     fi
+    # every PC online, for the PC switcher (kept as an empty file when none is online)
+    if [ "$every" != "$last_every" ]; then
+        printf '%s' "$every" | tr ';' '\n' | sed '/^$/d' > "$LIST.tmp" && chmod 0644 "$LIST.tmp" && mv -f "$LIST.tmp" "$LIST"
+        mark "link: PCs online: $(printf '%s' "$every" | tr ';' ',' )"
+        last_every=$every
+    fi
     # every 10 s while looking for the PC or just after a change; every 30 s while all is steady
-    if [ -n "$ip" ] && [ "$host" = "$prev" ]; then sleep 30; else sleep 10; fi
-    prev=$host
+    if [ -n "$ip" ] && [ "$host|$every" = "$prev" ]; then sleep 30; else sleep 10; fi
+    prev="$host|$every"
 done

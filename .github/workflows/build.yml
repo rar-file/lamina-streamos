@@ -204,6 +204,67 @@ jobs:
               print("ok", st)
           PYORDER
 
+      - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off"
+        run: |
+          pkill -f build/fakehost.py || true
+          mkdir -p out/test work/sw
+          # a THROWAWAY Lamina Link on this runner (Headscale in a container; never the real server)
+          bash build/ci_headscale.sh start > out/test/switch-headscale.log 2>&1 || { cat out/test/switch-headscale.log; exit 1; }
+          # two fake PCs, each behind its own lamina-hostlink (Linux build): "CI PC A" and a cloud PC
+          python3 build/fakehost.py out/test/switch-stats-a.jsonl --name "CI PC A" > out/test/switch-fakehost-a.log 2>&1 &
+          python3 build/fakehost.py out/test/switch-stats-b.jsonl --name "CI cloud box" --port-offset 100 > out/test/switch-fakehost-b.log 2>&1 &
+          (umask 077; printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/sw/pc.key)
+          start_pc() {   # node name, port offset
+            nohup work/link/out/lamina-hostlink -dir "$PWD/work/sw/$1" -hostname "$1" -login-server http://127.0.0.1:8080 \
+              -authkey-file work/sw/pc.key -target 127.0.0.1 -port-offset "$2" -stats "" \
+              -log "$PWD/out/test/switch-$1.log" > "out/test/switch-$1.stderr.log" 2>&1 &
+            echo $! > "work/sw/$1.pid"
+          }
+          start_pc lamina-host-ci-a 0
+          start_pc lamina-host-cloud-ci 100
+          for n in lamina-host-ci-a lamina-host-cloud-ci; do
+            for i in $(seq 60); do grep -q "on Lamina Link as" "out/test/switch-$n.log" 2>/dev/null && break; sleep 1; done
+            grep "on Lamina Link as" "out/test/switch-$n.log"
+          done
+          (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_LINK_KEY=%s\n' \
+            "$(bash build/ci_headscale.sh key)" > work/override-switch.conf)
+          # one disk for the three starts (what the Lamina remembers must survive a restart)
+          qemu-img create -q -f qcow2 -b "$PWD/work/lamina.qcow2" -F qcow2 work/switch.qcow2
+          # 1. both PCs online, nothing remembered: the first one by name; then N three times
+          python3 build/vmtest.py work/switch.qcow2 out/test --persist --seconds 180 --res "$LAMINA_RES" \
+            --override work/override-switch.conf --tag s1 --switch-test steps \
+            --expect "link: PCs online:" \
+            --expect "pc: 2 online: lamina-host-ci-a, lamina-host-cloud-ci; using lamina-host-ci-a (first online)" \
+            --expect "connect: CI PC A at" \
+            --expect "pc: next: lamina-host-cloud-ci (Cloud PC), 2 of 2 online" \
+            --expect "pc: next: lamina-host-ci-a (CI PC A), 1 of 2 online"
+          # 2. a restart: the remembered PC (the cloud PC), although it is not first by name
+          python3 build/vmtest.py work/switch.qcow2 out/test --persist --seconds 100 --res "$LAMINA_RES" \
+            --override work/override-switch.conf --tag s2 \
+            --expect "using lamina-host-cloud-ci (remembered)" --expect "connect: Cloud PC at"
+          # 3. the remembered PC is off: the first one online; N with one PC keeps it and says its name
+          kill "$(cat work/sw/lamina-host-cloud-ci.pid)"
+          for i in $(seq 90); do
+            bash build/ci_headscale.sh hs nodes list -o json > work/sw/nodes.json 2>/dev/null || true
+            python3 -c 'import json,sys; n=[x for x in json.load(open("work/sw/nodes.json")) if "lamina-host-cloud-ci" in (x.get("name",""), x.get("given_name",""))]; sys.exit(0 if n and not n[0].get("online") else 1)' && break
+            sleep 1
+          done
+          echo "the cloud PC is offline after $i s"
+          python3 build/vmtest.py work/switch.qcow2 out/test --persist --seconds 120 --res "$LAMINA_RES" \
+            --override work/override-switch.conf --tag s3 --switch-test one \
+            --expect "pc: 1 online: lamina-host-ci-a; using lamina-host-ci-a (first online)" \
+            --expect "connect: CI PC A at" --expect "no other PC online (1), staying"
+          cat out/test/s1-switch.txt out/test/s3-switch.txt
+          grep -h "pc: \|label shown: \|connect: " out/test/s1-markers.log out/test/s2-markers.log out/test/s3-markers.log | cut -c1-160
+
+      - name: Stop the throwaway Lamina Link and the fake PCs
+        if: always()
+        run: |
+          for f in work/sw/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; true
+          pkill -f build/fakehost.py || true
+          docker rm -f lamina-link-ci > /dev/null 2>&1 || true
+          rm -rf work/sw work/override-switch.conf work/headscale
+
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
         continue-on-error: true
         run: |

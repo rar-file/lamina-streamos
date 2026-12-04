@@ -4,6 +4,7 @@
 # a WebSocket when TS_CONTROL_WEBSOCKET=1, because Cloudflare only passes WebSocket upgrades):
 #   work/link/out/tailscaled, tailscale     for the image (linux/amd64)
 #   work/link/out/lamina-hostlink.exe       the PC's side (windows/amd64, tsnet)
+#   work/link/out/lamina-hostlink           the same for a Linux PC (a cloud PC; CI's fake PCs)
 #   work/link/out/linkprobe.exe             a quick end-to-end check (or -get URL through the link)
 #   work/link/out/update-feed               the update feed server (linux, tsnet; runs on the Lamina Link server)
 set -euxo pipefail
@@ -53,10 +54,11 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
   go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink .
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$HL_TAGS" -ldflags "-s -w" -o /repo/work/link/out/update-feed ./cmd/update-feed
   # no log uploads from anything we build: built without logtail, and its uploader is not inside
-  for b in tailscaled lamina-hostlink.exe linkprobe.exe update-feed; do
+  for b in tailscaled lamina-hostlink.exe lamina-hostlink linkprobe.exe update-feed; do
     go version -m /repo/work/link/out/$b | grep -q ts_omit_logtail || { echo "FATAL: $b built with logtail"; exit 1; }
     if grep -aq "logtail.(\*Logger).upload" /repo/work/link/out/$b; then echo "FATAL: logtail uploader in $b"; exit 1; fi
   done

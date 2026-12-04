@@ -56,6 +56,10 @@ ap.add_argument("--pair-test")
 ap.add_argument("--update-test", action="store_true")
 ap.add_argument("--pin-fallback", action="store_true")
 ap.add_argument("--stream-samples", type=int, default=0)
+# the PC switcher: "steps" = at the first PIN screen press Ctrl+Alt+Shift+N three times (A -> B -> A
+# -> B), each label and each new PC checked; "one" = only one PC online: N keeps it and says its name
+ap.add_argument("--switch-test", choices=["steps", "one"])
+ap.add_argument("--persist", action="store_true", help="keep what the guest writes (no -snapshot): several boots in a row")
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -84,7 +88,7 @@ if a.usb:
     cmd += ["-drive", f"file={a.disk},if=none,id=stick,format={fmt},snapshot=on",
             "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,removable=on"]
 else:
-    cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}", "-snapshot"]
+    cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}"] + ([] if a.persist else ["-snapshot"])
 cmd += ["-nic", "none"] if a.no_net else ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
 cmd += ["-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
         "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
@@ -231,6 +235,40 @@ def pair_tests():
         time.sleep(2.0); shot("pin-fallback")
 
 
+switch_log = []
+
+
+def switch_press(want_label, want_connect, shot_name):
+    """Ctrl+Alt+Shift+N once: the label must name WANT_LABEL; then the Lamina connects to that PC"""
+    n_lab = markers_text().count(f"label shown: {want_label}")
+    n_con = markers_text().count(want_connect)
+    t = time.monotonic()
+    hotkey("n")
+    ok_lab = wait_marker(f"label shown: {want_label}", n_lab, 10)
+    t_lab = time.monotonic() - t
+    if ok_lab:
+        time.sleep(0.15); shot(shot_name + "-label")
+    ok_con = True
+    if want_connect:
+        ok_con = wait_marker(want_connect, n_con, 40)
+        if ok_con:
+            time.sleep(3.0); shot(shot_name + "-pc")     # its PIN screen (the label has gone)
+    row = f"N -> label {want_label!r} {'shown' if ok_lab else 'MISSING'} after {t_lab:.2f} s; " + \
+          (f"connect {'ok' if ok_con else 'MISSING'}" if want_connect else "stays")
+    switch_log.append(row)
+    print(f"[{time.monotonic()-t0:6.1f}s] switch: {row}", flush=True)
+
+
+def switch_tests():
+    if a.switch_test == "steps":
+        switch_press("Cloud PC", "connect: Cloud PC at", "switch1")
+        switch_press("CI PC A", "connect: CI PC A at", "switch2")
+        switch_press("Cloud PC", "connect: Cloud PC at", "switch3")
+    else:
+        switch_press("CI PC A", "", "switch-one")
+    time.sleep(2.0)
+
+
 def wifi_tests():
     # 1. it came up by itself (no wired network); wait for the list to show our access point
     t = time.monotonic()
@@ -358,6 +396,9 @@ while time.monotonic() < end and vm.poll() is None:
             pending.append([now + 2.0, lambda: hotkey("p")])
         if a.stream_samples and stream_t0 is None and line.rstrip().endswith(" streaming"):
             stream_t0, next_sample = now, now + 3.0
+        if a.switch_test and line.rstrip().split(" ")[-2:-1] == ["pin"] and "switch" not in taken:
+            taken.add("switch")
+            pending.append([now + 2.5, switch_tests])
         if a.pair_test and "pattern drawn: Copy this pattern" in line and "pattern" not in taken:
             taken.add("pattern")
             pending.append([now + 0.3, pair_tests])
@@ -382,7 +423,8 @@ while time.monotonic() < end and vm.poll() is None:
         if now - stream_t0 >= a.stream_samples:
             break
         continue
-    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test and not a.update_test and not a.stream_samples:
+    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test and not a.update_test and not a.stream_samples \
+            and not a.switch_test:
         last_periodic = now
         video = in_selftest or now < selftest_grace
         shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
@@ -452,6 +494,11 @@ if a.meter_test and ("meter-on" not in meter_shots or "label" not in meter_shots
     bad.append("lag meter / pacing label test never ran (no PIN screen)")
 if a.pair_test and not any(b.endswith("-pattern.png") for b in wifi_shots):
     bad.append("pairing pattern test never ran (no pattern screen)")
+if a.switch_test:
+    open(P("switch.txt"), "w").write("\n".join(switch_log) + "\n")
+    need = 3 if a.switch_test == "steps" else 1
+    if len(switch_log) < need or any("MISSING" in r for r in switch_log):
+        bad.append(f"PC switcher: {switch_log or 'never ran (no PIN screen)'}")
 if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
     bad.append("Wi-Fi screen test never ran (the screen did not come up by itself)")
 if dead:

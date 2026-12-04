@@ -1,0 +1,474 @@
+From 463dbe010217d9a7917be60df6417af9bf8d8551 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Fri, 4 Dec 2026 13:20:06 +0000
+Subject: [PATCH] lamina-stream: the PC switcher. Ctrl+Alt+Shift+N steps to the
+ next PC online on Lamina Link (lamina-link's list in /run/lamina/link-hosts),
+ with its name as the thin 2-second label (lamina-host-cloud* = Cloud PC); the
+ choice is remembered; at a start the remembered PC if online, else the first
+ online; each PC pairs on its own
+
+---
+ libgamestream/http.c  |  10 ++
+ src/input/evdev.c     |   4 +-
+ src/lamina/lamina.h   |   6 +-
+ src/lamina/lm_kiosk.c | 208 ++++++++++++++++++++++++++++++++++++++----
+ src/lamina/lm_pacer.c |  15 ++-
+ src/lamina/lm_pair.c  |   4 +-
+ src/lamina/lm_video.c |   4 +-
+ 7 files changed, 225 insertions(+), 26 deletions(-)
+
+diff --git a/libgamestream/http.c b/libgamestream/http.c
+index 276e76e..1895288 100644
+--- a/libgamestream/http.c
++++ b/libgamestream/http.c
+@@ -52,6 +52,14 @@ void http_set_timeout(long seconds) {
+   request_timeout = seconds;
+ }
+ 
++// Lamina: Ctrl+Alt+Shift+N (next PC) ends a request in flight at once, e.g. a pairing wait
++static volatile int abort_requests;
++void http_abort_requests(int on) { abort_requests = on; }
++static int _progress(void *p, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
++  (void)p; (void)a; (void)b; (void)c; (void)d;
++  return abort_requests ? 1 : 0;
++}
++
+ int http_init(const char* keyDirectory, int logLevel) {
+   if (curl)
+     curl_easy_cleanup(curl);
+@@ -78,6 +86,8 @@ int http_init(const char* keyDirectory, int logLevel) {
+   curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 0L);
+   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
++  curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, _progress);
++  curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+ 
+   return GS_OK;
+ }
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index d1ecebb..274e511 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -429,9 +429,9 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+       // Lamina hotkeys (never sent to the PC): Ctrl+Alt+Shift+L lag meter, +S frame pacing mode,
+       // +W the Wi-Fi screen
+       if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
+-          (ev->code == KEY_L || ev->code == KEY_S || ev->code == KEY_W || ev->code == KEY_P)) {
++          (ev->code == KEY_L || ev->code == KEY_S || ev->code == KEY_W || ev->code == KEY_P || ev->code == KEY_N)) {
+         if (ev->value == 1 && evdev_hotkey_handler)
+-          evdev_hotkey_handler(ev->code == KEY_L ? 'L' : ev->code == KEY_S ? 'S' : ev->code == KEY_W ? 'W' : 'P');
++          evdev_hotkey_handler(ev->code == KEY_L ? 'L' : ev->code == KEY_S ? 'S' : ev->code == KEY_W ? 'W' : ev->code == KEY_N ? 'N' : 'P');
+         return true;
+       }
+ 
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 23b6678..819e85f 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -132,7 +132,11 @@ void lm_toggle_overlay(void);
+  * on vblank; Auto = no buffer until frame arrival gets jittery, then 1-2 frames, then back. */
+ enum { LM_PACE_FAST, LM_PACE_SMOOTH, LM_PACE_AUTO };
+ extern volatile int lm_pace_mode;
+-extern volatile uint64_t lm_label_until;        /* the mode label is on screen until then */
++extern volatile uint64_t lm_label_until;        /* the label is on screen until then */
++void lm_show_label(const char *word, int ms);    /* the thin label, top centre: "Fast", a PC's name, ... */
++const char *lm_label_text(void);
++extern volatile unsigned lm_label_seq;           /* +1 for every new label */
++extern volatile int lm_switch_pc;                /* Ctrl+Alt+Shift+N: go to the next PC */
+ typedef struct { int mode; double buffer_ms, jitter_p95_ms, jitter_max_ms; unsigned late, gaps; } lm_pace_snap;
+ const char *pacer_mode_name(int mode);
+ void pacer_load(void);                          /* mode from the saved choice, else LAMINA_PACING */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 5df3adb..b98de64 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -48,6 +48,122 @@
+ #include <unistd.h>
+ 
+ void http_set_timeout(long seconds);   /* libgamestream/http.c (Lamina patch) */
++void http_abort_requests(int on);      /* libgamestream/http.c: end every request now */
++volatile int lm_switch_pc;
++
++/* a wait that ends early for Ctrl+Alt+Shift+N (the next PC) */
++static void nap_ms(int ms) {
++  for (int i = 0; i < ms / 100 && !lm_switch_pc; i++) usleep(100000);
++}
++
++/* ------------------------------------------------------------------ which PC
++ * lamina-link lists every PC that is online on Lamina Link in /run/lamina/link-hosts, one
++ * "address node-name" per line (sorted). The PC chosen with Ctrl+Alt+Shift+N is remembered in
++ * /var/lib/lamina/state/pc-choice (its node name) across restarts; at a start the remembered PC is
++ * used if it is online, else the first one online. Each PC pairs on its own (the PC keeps its
++ * own list of paired Laminas). */
++#define PC_CHOICE "/var/lib/lamina/state/pc-choice"
++typedef struct { char ip[64], node[96]; } lm_pc;
++static bool probe_host(const char *host, char *name, size_t name_len);
++static char pc_node_now[96], pc_label_now[128];   /* the PC in use (node, its label's name) */
++
++static int pcs_online(lm_pc *out, int max) {
++  FILE *f = fopen("/run/lamina/link-hosts", "r");
++  if (!f) return -1;                               /* an older lamina-link: no list */
++  int n = 0;
++  char line[256];
++  while (n < max && fgets(line, sizeof(line), f)) {
++    if (sscanf(line, "%63s %95s", out[n].ip, out[n].node) == 2) n++;
++  }
++  fclose(f);
++  return n;
++}
++
++static void pc_choice(char *node, size_t n) {
++  node[0] = 0;
++  FILE *f = fopen(PC_CHOICE, "r");
++  if (!f) return;
++  if (!fgets(node, (int)n, f)) node[0] = 0;
++  fclose(f);
++  node[strcspn(node, " \t\r\n")] = 0;
++}
++
++static void pc_remember(const char *node) {
++  char tmp[] = PC_CHOICE ".tmp";
++  FILE *f = fopen(tmp, "w");
++  if (!f) return;
++  fprintf(f, "%s\n", node);
++  fflush(f);
++  fsync(fileno(f));
++  fclose(f);
++  rename(tmp, PC_CHOICE);
++}
++
++/* the PC's name to show: "Cloud PC" for a cloud PC, else the name the PC gives itself (cached
++ * per node in /var/lib/lamina/state/pc-names, so the label can show it before we reach it) */
++static void pc_name_get(const char *node, char *out, size_t n) {
++  out[0] = 0;
++  if (!strncmp(node, "lamina-host-cloud", 17)) { snprintf(out, n, "Cloud PC"); return; }
++  FILE *f = fopen("/var/lib/lamina/state/pc-names", "r");
++  if (!f) return;
++  char line[256], nd[96], nm[128];
++  while (fgets(line, sizeof(line), f)) {
++    if (sscanf(line, "%95s %127[^\n]", nd, nm) == 2 && !strcmp(nd, node)) snprintf(out, n, "%s", nm);
++  }
++  fclose(f);
++}
++
++static void pc_name_put(const char *node, const char *name) {
++  char cur[128];
++  pc_name_get(node, cur, sizeof(cur));
++  if (!*node || !*name || !strcmp(cur, name) || !strncmp(node, "lamina-host-cloud", 17)) return;
++  FILE *in = fopen("/var/lib/lamina/state/pc-names", "r"), *out = fopen("/var/lib/lamina/state/pc-names.tmp", "w");
++  if (!out) { if (in) fclose(in); return; }
++  char line[256], nd[96];
++  while (in && fgets(line, sizeof(line), in))
++    if (sscanf(line, "%95s", nd) == 1 && strcmp(nd, node)) fputs(line, out);
++  if (in) fclose(in);
++  fprintf(out, "%s %s\n", node, name);
++  fclose(out);
++  rename("/var/lib/lamina/state/pc-names.tmp", "/var/lib/lamina/state/pc-names");
++}
++
++/* where to connect over Lamina Link: the remembered PC if it is online, else the first online
++ * one; also says which node that is. Returns false if the list is empty or missing. */
++static bool pc_pick(char *ip, size_t ipn, char *node, size_t nn) {
++  lm_pc pcs[16];
++  int n = pcs_online(pcs, 16);
++  if (n <= 0) return false;
++  char want[96];
++  pc_choice(want, sizeof(want));
++  int k = 0;
++  for (int i = 0; i < n; i++)
++    if (*want && !strcmp(pcs[i].node, want)) k = i;
++  snprintf(ip, ipn, "%s", pcs[k].ip);
++  snprintf(node, nn, "%s", pcs[k].node);
++  return true;
++}
++
++/* Ctrl+Alt+Shift+N: the next PC online after the one in use; remembered; its name as a label */
++static void pc_next(const char *cur_node) {
++  lm_pc pcs[16];
++  int n = pcs_online(pcs, 16);
++  if (n <= 0) { lm_mark("pc: Ctrl+Alt+Shift+N: no PC list on Lamina Link"); return; }
++  int k = 0;
++  for (int i = 0; i < n; i++)
++    if (!strcmp(pcs[i].node, cur_node)) k = (i + 1) % n;
++  pc_remember(pcs[k].node);
++  char name[128];
++  pc_name_get(pcs[k].node, name, sizeof(name));
++  if (!*name) {                                   /* never reached before: ask it for its name */
++    char hn[128] = "";
++    if (probe_host(pcs[k].ip, hn, sizeof(hn)) && *hn) snprintf(name, sizeof(name), "%s", hn);
++  }
++  if (!*name) snprintf(name, sizeof(name), "%s", pcs[k].node);
++  lm_show_label(name, 2000);
++  lamina_ui_kick();
++  lm_mark("pc: next: %s (%s), %d of %d online", pcs[k].node, name, k + 1, n);
++}
+ 
+ static const char *host, *label_cfg, *audio_dev;
+ static int connect_timeout;
+@@ -167,7 +283,7 @@ static void *ui_main(void *arg) {
+     uint64_t ver = stats_overlay_version(), wver = wifi_version(), pver = pair_view_version();
+     lm_pair_view pview;
+     int pv = !wv && pair_view(&pview);
+-    int label = lm_now_us() < lm_label_until ? lm_pace_mode : -1;      /* "Fast"/"Smooth"/"Auto" */
++    int label = lm_now_us() < lm_label_until ? (int)(lm_label_seq & 0xffffff) : -1;   /* the thin label */
+     int note = lm_now_us() < update_note_until;                          /* "Updated to v..." */
+     if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label &&
+         wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver) &&
+@@ -185,14 +301,14 @@ static void *ui_main(void *arg) {
+       text_status_screen(c, text, note ? update_note : NULL);
+     }
+     if (ov) text_overlay(c);
+-    if (label >= 0) text_label(c, pacer_mode_name(label));
++    if (label >= 0) text_label(c, lm_label_text());
+     lm_tag tag = { .video = false, .t_start = 0 };
+     disp_submit(c, &tag);
+     if (!healthy) { healthy = 1; health_ok(); }
+     if (note && !wv && !pv && drawn_note != 1) lm_mark("update note shown: %s", update_note);
+     drawn_note = note;
+     if (label >= 0 && label != drawn_label)
+-      lm_mark("label shown: %s (status screen redrawn in %.0f ms)", pacer_mode_name(label), (lm_now_us() - t_draw) / 1000.0);
++      lm_mark("label shown: %s (status screen redrawn in %.0f ms)", lm_label_text(), (lm_now_us() - t_draw) / 1000.0);
+     drawn_label = label;
+     if (wv && strcmp(wview.title, drawn_wtitle)) {
+       lm_mark("wifi drawn: %s", wview.title);
+@@ -241,6 +357,21 @@ static void hotkey(int key) {
+     lamina_ui_kick();
+   } else if (key == 'W') {
+     wifi_toggle("hotkey");  /* the Wi-Fi screen; a running stream ends while it is up */
++  } else if (key == 'N') {
++    lm_pc pcs[16];
++    int n = pcs_online(pcs, 16);
++    bool other = false;
++    for (int i = 0; i < n; i++)
++      if (strcmp(pcs[i].node, pc_node_now)) other = true;
++    if (!other) {           /* no other PC online: stay, and say which PC this is */
++      lm_show_label(*pc_label_now ? pc_label_now : "your PC", 2000);
++      lm_mark("pc: Ctrl+Alt+Shift+N: no other PC online (%d), staying", n < 0 ? 0 : n);
++      lamina_ui_kick();
++      return;
++    }
++    lm_switch_pc = 1;       /* the next PC on Lamina Link (the connect loop does it) */
++    http_abort_requests(1); /* a pairing wait at the current PC ends at once */
++    lamina_ui_kick();
+   }
+ }
+ 
+@@ -734,7 +865,7 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
+ 
+ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name, const char *at, const char *keydir) {
+   int app = find_app(server, cfg->app);
+-  if (app < 0) { sleep(3); return; }
++  if (app < 0) { nap_ms(3000); return; }
+   int mask = 0;
+   for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
+   abr_load(abr_max ? abr_max : cfg->stream.bitrate);   /* this network's learned rate */
+@@ -744,7 +875,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   if (r < 0) {
+     lm_mark("stream: launch failed (%d) %s", r, gs_error ? gs_error : "");
+     status("Reconnecting...");
+-    sleep(3);
++    nap_ms(3000);
+     return;
+   }
+   audio_on = audio_probe();
+@@ -759,7 +890,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+     stats_stream_end();
+     lm_mark("stream: could not start (%d)", r);
+     status("Reconnecting...");
+-    sleep(3);
++    nap_ms(3000);
+     return;
+   }
+   stats_rtt_allow(1);
+@@ -776,6 +907,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       lm_mark("stream: ending for the Wi-Fi screen");
+       break;
+     }
++    if (lm_switch_pc) {
++      lm_mark("stream: ending for the next PC");
++      break;
++    }
+     if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
+       lm_mark("stream: timeout (no video)");
+       break;
+@@ -908,7 +1043,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   int audio_tries = 0;
+   /* Where the PC is: its Lamina Link address first (lamina-link leaves it in /run/lamina/link-host),
+    * then LAMINA_HOST (e.g. the PC's own Tailscale address, reachable from a VM through its host). */
+-  char cur_host[128] = "", last_host[128] = "";
++  char cur_host[128] = "", last_host[128] = "", cur_node[96] = "", last_list[512] = "";
+   bool probe_only = lm_env_int("LAMINA_PROBE_ONLY", 0) != 0;     /* test hook: reach the PC, never pair */
+   for (;;) {
+     char hn[128];
+@@ -918,16 +1053,40 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       audio_tries++;
+       audio_on = audio_probe();
+     }
+-    char link[64] = "";
+-    FILE *lf = fopen("/run/lamina/link-host", "r");
+-    if (lf) {
+-      if (!fgets(link, sizeof(link), lf)) link[0] = 0;
+-      fclose(lf);
+-      link[strcspn(link, " \t\r\n")] = 0;
++    if (lm_switch_pc) {                               /* Ctrl+Alt+Shift+N */
++      lm_switch_pc = 0;
++      http_abort_requests(0);
++      pc_next(cur_node);
++      last_host[0] = 0;
++    }
++    char link[64] = "", node[96] = "";
++    if (!pc_pick(link, sizeof(link), node, sizeof(node))) {
++      FILE *lf = fopen("/run/lamina/link-host", "r");  /* no list (older lamina-link): its one PC */
++      if (lf) {
++        if (!fgets(link, sizeof(link), lf)) link[0] = 0;
++        fclose(lf);
++        link[strcspn(link, " \t\r\n")] = 0;
++      }
++    } else {
++      lm_pc pcs[16];
++      int n = pcs_online(pcs, 16);
++      char list[512] = "";
++      for (int i = 0; i < n; i++) {
++        size_t l = strlen(list);
++        snprintf(list + l, sizeof(list) - l, "%s%s", i ? ", " : "", pcs[i].node);
++      }
++      if (strcmp(list, last_list)) {
++        char want[96];
++        pc_choice(want, sizeof(want));
++        lm_mark("pc: %d online: %s; using %s (%s)", n, list, node, *want && !strcmp(want, node) ? "remembered" : "first online");
++        snprintf(last_list, sizeof(last_list), "%s", list);
++      }
+     }
+     const char *via = NULL;
+     if (*link && probe_host(link, hn, sizeof(hn))) {
+       snprintf(cur_host, sizeof(cur_host), "%s", link);
++      snprintf(cur_node, sizeof(cur_node), "%s", node);
++      if (*node && *hn) pc_name_put(node, hn);      /* the name to show next time we switch to it */
+       via = "Lamina Link";
+     } else if (probe_host(host, hn, sizeof(hn))) {
+       snprintf(cur_host, sizeof(cur_host), "%s", host);
+@@ -935,18 +1094,31 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+     }
+     if (!via) {
+       status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
+-      sleep(3);
++      nap_ms(3000);
+       continue;
+     }
+-    const char *name = *label_cfg ? label_cfg : (*hn ? hn : "your PC");
++    /* a cloud PC is "Cloud PC" everywhere; any other PC as before (this laptop's label, else its name) */
++    bool on_link = *node && !strcmp(cur_host, link);
++    bool cloud = on_link && !strncmp(node, "lamina-host-cloud", 17);
++    const char *name = cloud ? "Cloud PC" : *label_cfg ? label_cfg : (*hn ? hn : "your PC");
++    if (on_link) {
++      snprintf(pc_node_now, sizeof(pc_node_now), "%s", node);
++      pc_name_get(node, pc_label_now, sizeof(pc_label_now));
++      if (!*pc_label_now) snprintf(pc_label_now, sizeof(pc_label_now), "%s", *hn ? hn : name);
++    } else {
++      pc_node_now[0] = 0;
++      snprintf(pc_label_now, sizeof(pc_label_now), "%s", name);
++    }
+     if (strcmp(cur_host, last_host)) {
+       lm_mark("connect: %s at %s via %s", name, cur_host, via);
+       stats_set_report_host(cur_host, *link && !strcmp(cur_host, link) ? "link" : "direct");
++      FILE *pf = fopen("/run/lamina/ui/pc.tmp", "w");   /* the PC in use, for lamina-calls */
++      if (pf) { fprintf(pf, "%s\n", cur_host); fclose(pf); rename("/run/lamina/ui/pc.tmp", "/run/lamina/ui/pc"); }
+       snprintf(last_host, sizeof(last_host), "%s", cur_host);
+     }
+     if (probe_only) {
+       status("Connecting to %s...", name);
+-      sleep(5);
++      nap_ms(5000);
+       continue;
+     }
+     SERVER_DATA server;
+@@ -956,7 +1128,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+     if (r != GS_OK) {
+       status("Connecting to %s...", name);
+       lm_mark("connect: %d %s", r, gs_error ? gs_error : "");
+-      sleep(3);
++      nap_ms(3000);
+       continue;
+     }
+     if (!server.paired) {
+@@ -975,7 +1147,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+         unlink(pin_path);
+       } else {
+         lm_mark("pair: %s", gs_error ? gs_error : "failed");
+-        sleep(5);       /* the same PIN stays on screen; try again */
++        for (int i = 0; i < 50 && !lm_switch_pc; i++) usleep(100000);   /* the same PIN stays; try again */
+       }
+       continue;
+     }
+diff --git a/src/lamina/lm_pacer.c b/src/lamina/lm_pacer.c
+index 5a93266..7488c61 100644
+--- a/src/lamina/lm_pacer.c
++++ b/src/lamina/lm_pacer.c
+@@ -89,9 +89,22 @@ void pacer_set_mode(int mode, bool label) {
+   calm_since = 0;
+   pthread_mutex_unlock(&mu);
+   disp_allow_async(mode == LM_PACE_FAST);
+-  if (label) lm_label_until = lm_now_us() + 1000000ull;
++  if (label) lm_show_label(pacer_mode_name(mode), 1000);
+ }
+ 
++/* The thin label (approved: the status line's font on a graphite plate, top centre) with any
++ * text, for ms milliseconds: "Fast" / "Smooth" / "Auto" (1 s), a PC's name (2 s), ... */
++static char label_word[64];
++volatile unsigned lm_label_seq;
++
++void lm_show_label(const char *word, int ms) {
++  snprintf(label_word, sizeof(label_word), "%s", word);
++  lm_label_seq++;
++  lm_label_until = lm_now_us() + (uint64_t)ms * 1000ull;
++}
++
++const char *lm_label_text(void) { return label_word; }
++
+ void pacer_cycle(void) {
+   int next = lm_pace_mode == LM_PACE_FAST ? LM_PACE_SMOOTH : lm_pace_mode == LM_PACE_SMOOTH ? LM_PACE_AUTO : LM_PACE_FAST;
+   pacer_set_mode(next, true);
+diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
+index 2bab8af..d84f1d2 100644
+--- a/src/lamina/lm_pair.c
++++ b/src/lamina/lm_pair.c
+@@ -117,12 +117,12 @@ static size_t on_body(void *d, size_t s, size_t k, void *u) {
+ }
+ static int on_progress(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
+   (void)u; (void)a; (void)b; (void)c; (void)d;
+-  return lm_pair_use_pin ? 1 : 0;                 /* Ctrl+Alt+Shift+P: stop asking the Host */
++  return (lm_pair_use_pin || lm_switch_pc) ? 1 : 0;   /* Ctrl+Alt+Shift+P / +N: stop asking the Host */
+ }
+ 
+ static void title_wait(int bits, const char *title, int seconds) {
+   view_set(1, bits, title);
+-  for (int i = 0; i < seconds * 10 && !lm_pair_use_pin; i++) usleep(100000);
++  for (int i = 0; i < seconds * 10 && !lm_pair_use_pin && !lm_switch_pc; i++) usleep(100000);
+ }
+ 
+ /* -1 = no Lamina Host here (use the PIN screen); 0 = handled (paired or try again later) */
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index 274679d..f82fc97 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -157,7 +157,7 @@ static int ov_key_now;
+ static int overlay_key(void) {
+   int k = 0;
+   if (lm_overlay_on) k |= 1;
+-  if (lm_now_us() < lm_label_until) k |= 2 | (lm_pace_mode << 2);
++  if (lm_now_us() < lm_label_until) k |= 2 | (int)((lm_label_seq & 0xffffff) << 2);
+   return k;
+ }
+ 
+@@ -168,7 +168,7 @@ static void draw_overlays(lm_canvas *c) {
+     bottom = text_overlay_bottom(c->h);
+   }
+   if (ov_key_now & 2) {
+-    int b = text_label(c, pacer_mode_name(lm_pace_mode));
++    int b = text_label(c, lm_label_text());
+     if (b > bottom) bottom = b;
+   }
+   int i = c->index >= 0 && c->index < NSCREEN ? c->index : 0;
+-- 
+2.56.0.windows.3
+
