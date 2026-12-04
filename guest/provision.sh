@@ -43,7 +43,6 @@ else
         for p in $PKGS; do apt-get install -y "$p" || echo "WARN: package $p not installed"; done
     fi
 fi
-command -v cage
 command -v amixer
 
 echo "== the Lamina layer: everything we update (lamina-stream + libs, our scripts, defaults, Lamina Link)"
@@ -119,16 +118,14 @@ sed -e "s|@HOST@|${LAMINA_HOST}|g" -e "s|@LABEL@|${LAMINA_LABEL}|g" -e "s|@RES@|
 chmod 0644 /etc/lamina/stream.conf
 cat /etc/lamina/stream.conf
 install -m 0644 "$G/lamina-kiosk.service" "$G/lamina-override.service" "$G/lamina-journal.service" /etc/systemd/system/
-install -m 0644 "$G/pam.lamina-kiosk" /etc/pam.d/lamina-kiosk
 install -m 0644 "$G/90-lamina.rules" /etc/udev/rules.d/90-lamina.rules
 echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
 echo "== our scripts must at least parse"
-for f in /usr/lib/lamina/lamina-start /usr/lib/lamina/lamina-session /usr/lib/lamina/lamina-link \
+for f in /usr/lib/lamina/lamina-start /usr/lib/lamina/lamina-link \
          /usr/lib/lamina/lamina-netd /usr/lib/lamina/lamina-update /usr/lib/lamina/lamina-conf.sh \
          /usr/lib/lamina-base/lamina-layer /usr/lib/lamina-base/lamina-guard; do bash -n "$f"; done
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /usr/lib/lamina/lamina-splash.py
 test -s /usr/share/lamina/LaminaPixel.ttf
 test -s /opt/lamina/etc/defaults.conf
 
@@ -145,20 +142,6 @@ install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
 [ -z "$(ls -A /var/lib/lamina/client)" ] || { echo "FATAL: a client identity is baked into the image"; exit 1; }
 rm -rf /home/lamina/.cache/moonlight
 
-echo "== blank cursor theme (no mouse arrow on the status screens; the stream draws the PC's own cursor)"
-python3 - <<'PYCUR'
-import os, struct
-d = "/usr/share/icons/lamina-blank/cursors"
-os.makedirs(d, exist_ok=True)
-w = h = 24; size = 24
-chunk = struct.pack("<9I", 36, 0xFFFD0002, size, 1, w, h, 0, 0, 0) + bytes(w * h * 4)
-head = struct.pack("<4s3I", b"Xcur", 16, 0x10000, 1) + struct.pack("<3I", 0xFFFD0002, size, 28)
-open(f"{d}/default", "wb").write(head + chunk)
-for n in ("left_ptr", "arrow", "top_left_arrow", "text", "xterm", "pointer", "hand1", "hand2", "watch", "wait", "progress", "crosshair"):
-    if not os.path.lexists(f"{d}/{n}"):
-        os.symlink("default", f"{d}/{n}")
-open("/usr/share/icons/lamina-blank/index.theme", "w").write("[Icon Theme]\nName=lamina-blank\n")
-PYCUR
 
 echo "== boot straight into the kiosk, no other way in"
 systemctl enable lamina-kiosk.service lamina-override.service
@@ -286,7 +269,7 @@ GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_DISABLE_RECOVERY=true
 GRUB_DISABLE_OS_PROBER=true
 GRUB_TERMINAL=console
-GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 systemd.show_status=false rd.udev.log_level=3 vt.global_cursor_default=0 usb-storage.delay_use=0"
 GRUB_CMDLINE_LINUX="console=ttyS0,115200 console=tty1 consoleblank=0"
 EOF
 set +x   # never log the GRUB password or its hash
@@ -317,6 +300,8 @@ chmod 0755 / /etc /etc/systemd /etc/systemd/system /etc/default /usr /usr/local 
 for d in / /etc /etc/systemd/system /usr /var/lib /opt; do
     [ "$(stat -c '%u:%g %a' "$d")" = "0:0 755" ] || { echo "FATAL: $d is $(stat -c '%u:%g %a' "$d")"; exit 1; }
 done
+
+bash "$G/perf-base.sh"      # lighter base, quicker boot (leftovers, docs, dead firmware, boot order)
 
 echo "== tidy"
 umount /opt/lamina

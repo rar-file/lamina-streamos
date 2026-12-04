@@ -1,12 +1,24 @@
-# StreamOS kiosk: an automatic login on tty1 straight into lamina-start, which runs ONE program
-# (lamina-stream, which drives the screen itself; or, only if that is impossible, cage +
-# lamina-session). There is no getty, no shell and no desktop. If anything exits, systemd starts
-# it again.
+# StreamOS kiosk: lamina-stream on tty1 as the locked "lamina" user, straight from early boot.
+# lamina-stream is the whole kiosk (it drives the screen itself through KMS). There is no getty,
+# no shell and no desktop. If anything exits, systemd starts it again.
+#
+# No login session: lamina-stream reaches the screen, keyboard/mouse and sound through its groups
+# (video, render, input, audio), so it does not wait for D-Bus, logind, NetworkManager or a
+# per-user systemd; it starts as soon as devices and the disks are there, and its first screen
+# comes up while the rest of the system is still starting. (Only the old compositor fallback
+# needed a logind session.)
 [Unit]
 Description=StreamOS kiosk (lamina-stream on tty1)
-After=systemd-user-sessions.service systemd-logind.service getty-pre.target systemd-udev-settle.service
-Wants=systemd-logind.service
-Conflicts=getty@tty1.service
+DefaultDependencies=no
+After=systemd-remount-fs.service local-fs.target systemd-tmpfiles-setup.service systemd-journald.socket
+After=systemd-udev-trigger.service systemd-sysctl.service lamina-override.service
+# the Lamina layer (lamina-start, lamina-stream) must be in place first: lamina-guard counts the
+# kiosk's restarts to judge a new layer, so it must never start early and fail
+After=lamina-layer.service
+Wants=lamina-layer.service
+Wants=systemd-udev-trigger.service
+Conflicts=shutdown.target getty@tty1.service
+Before=shutdown.target
 After=getty@tty1.service
 ConditionPathExists=/dev/tty1
 StartLimitIntervalSec=0
@@ -14,7 +26,6 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 User=lamina
-PAMName=lamina-kiosk
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
@@ -23,8 +34,12 @@ StandardInput=tty-fail
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=lamina-stream
-UtmpIdentifier=tty1
-UtmpMode=user
+# what a login session used to give it: a private runtime folder (kept across restarts, so the
+# same pairing PIN stays on screen until it is used)
+Environment=XDG_RUNTIME_DIR=/run/lamina-kiosk
+RuntimeDirectory=lamina-kiosk
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/lib/lamina/lamina-start
 Restart=always
 RestartSec=1

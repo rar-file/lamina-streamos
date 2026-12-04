@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] audio: a measured self-test, and a low-latency mode
+ (LAMINA_AUDIO_LATENCY=low)
+
+The self-test also plays 5 ms Opus packets of silence through the real ALSA
+renderer, so the stats carry audio_ms (sound waiting in the card) without a
+PC. LAMINA_AUDIO_LATENCY=low: the card's own device (no dmix), 5 ms periods,
+playback starts at 10 ms queued, a packet that would queue more than 25 ms is
+dropped instead of piling up; 3 underruns in 5 s push both up 5 ms (at most
++20 ms). The default stays classic (upstream: sysdefault, 20 ms periods, 60 ms
+buffer) until measured numbers say otherwise.
+---
+diff --git a/src/audio/alsa.c b/src/audio/alsa.c
+index fbfbe74..7221e20 100644
+--- a/src/audio/alsa.c
++++ b/src/audio/alsa.c
+@@ -27,6 +27,7 @@
+ 
+ #ifdef HAVE_LAMINA
+ #include "../lamina/lamina.h"
++#include <stdlib.h>
+ static unsigned int lm_rate = 48000;
+ #endif
+ 
+@@ -37,6 +38,40 @@ static OpusMSDecoder* decoder;
+ static short* pcmBuffer;
+ static int samplesPerFrame;
+ 
++#ifdef HAVE_LAMINA
++/* LAMINA_AUDIO_LATENCY=low: the card's own device (we are the only sound client, so no dmix in
++ * the way), 5 ms periods, playback starts once 10 ms are queued, and a packet that would queue
++ * more than lm_cap_ms is dropped instead of piling up (the PC's and the sound card's clocks drift
++ * apart, and network bursts arrive at once). Three underruns within 5 s push both up by 5 ms (to
++ * at most +20 ms), so a sound card that cannot keep up moves back towards the classic settings
++ * by itself. Default ("classic"): upstream's 20 ms periods and 60 ms buffer through sysdefault. */
++static int lm_low;
++static double lm_start_ms, lm_cap_ms;
++static unsigned lm_runs;
++static uint64_t lm_runs_since;
++
++static void lm_set_start(void) {
++  snd_pcm_sw_params_t *sw;
++  if (snd_pcm_sw_params_malloc(&sw) < 0) return;
++  if (snd_pcm_sw_params_current(handle, sw) == 0 &&
++      snd_pcm_sw_params_set_start_threshold(handle, sw, (snd_pcm_uframes_t)(lm_start_ms * lm_rate / 1000)) == 0)
++    snd_pcm_sw_params(handle, sw);
++  snd_pcm_sw_params_free(sw);
++}
++
++static void lm_on_underrun(void) {
++  uint64_t now = lm_now_us();
++  if (now - lm_runs_since > 5000000ull) { lm_runs_since = now; lm_runs = 0; }
++  if (++lm_runs >= 3 && lm_cap_ms < 45) {
++    lm_start_ms += 5;
++    lm_cap_ms += 5;
++    lm_runs = 0;
++    lm_set_start();
++    lm_mark("audio: underruns, now starting at %.0f ms and dropping above %.0f ms", lm_start_ms, lm_cap_ms);
++  }
++}
++#endif
++
+ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int arFlags) {
+   int rc;
+   unsigned char alsaMapping[AUDIO_CONFIGURATION_MAX_CHANNEL_COUNT];
+@@ -70,6 +105,29 @@ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGUR
+   if (audio_device == NULL)
+     audio_device = "sysdefault";
+ 
++#ifdef HAVE_LAMINA
++  const char *lm_lat = getenv("LAMINA_AUDIO_LATENCY");
++  lm_low = lm_lat != NULL && strcmp(lm_lat, "low") == 0;
++  lm_start_ms = 10;
++  lm_cap_ms = 25;
++  lm_runs = 0;
++  lm_runs_since = 0;
++  char lm_dev[32] = "";
++  int lm_opened = 0;
++  if (lm_low) {
++    period_size = (opusConfig->sampleRate * 5) / 1000;   /* 5 ms periods */
++    buffer_size = 8 * period_size;                       /* room for 40 ms; we keep it under lm_cap_ms */
++    int card = -1;
++    if (context == NULL && snd_card_next(&card) == 0 && card >= 0) {
++      snprintf(lm_dev, sizeof(lm_dev), "plughw:%d,0", card);   /* the same card as sysdefault, without dmix */
++      if (snd_pcm_open(&handle, lm_dev, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0)
++        lm_opened = 1;
++      else
++        lm_dev[0] = 0;
++    }
++  }
++  if (!lm_opened)
++#endif
+   /* Open PCM device for playback. */
+   CHECK_RETURN(snd_pcm_open(&handle, audio_device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK))
+ 
+@@ -95,6 +153,14 @@ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGUR
+ 
+ #ifdef HAVE_LAMINA
+   lm_rate = sampleRate ? sampleRate : 48000;
++  if (lm_low) {
++    lm_set_start();
++    lm_mark("audio: low latency on %s (%.1f ms periods, starts at %.0f ms, drops above %.0f ms)",
++            lm_dev[0] ? lm_dev : audio_device, period_size * 1000.0 / lm_rate, lm_start_ms, lm_cap_ms);
++  } else {
++    lm_mark("audio: classic on %s (%.1f ms periods, %.1f ms buffer)", audio_device,
++            period_size * 1000.0 / lm_rate, buffer_size * 1000.0 / lm_rate);
++  }
+ #endif
+   CHECK_RETURN(snd_pcm_prepare(handle));
+ 
+@@ -122,9 +188,19 @@ static void alsa_renderer_cleanup() {
+ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
+   int decodeLen = opus_multistream_decode(decoder, data, length, pcmBuffer, samplesPerFrame, 0);
+   if (decodeLen > 0) {
++#ifdef HAVE_LAMINA
++    if (lm_low) {      /* more than lm_cap_ms already waiting: this packet is late, drop it */
++      snd_pcm_sframes_t q = 0;
++      if (snd_pcm_delay(handle, &q) == 0 && q > 0 && q * 1000.0 / lm_rate > lm_cap_ms) {
++        stats_audio(q * 1000.0 / lm_rate, 0, 1);
++        return;
++      }
++    }
++#endif
+     int rc = snd_pcm_writei(handle, pcmBuffer, decodeLen);
+ #ifdef HAVE_LAMINA
+     int lm_underrun = rc == -EPIPE, lm_overflow = rc == -EAGAIN;
++    if (lm_low && lm_underrun) lm_on_underrun();
+ #endif
+     if (rc < 0) {
+       rc = snd_pcm_recover(handle, rc, 0);
+diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
+index c15e114..a67efd0 100644
+--- a/src/lamina/lm_selftest.c
++++ b/src/lamina/lm_selftest.c
+@@ -21,6 +21,58 @@
+ 
+ struct au { uint8_t *data; int size; };
+ 
++#ifdef HAVE_ALSA
++/* Sound during the self-test: 5 ms packets of silence, Opus-encoded like the PC sends them, go
++ * through the real ALSA renderer every 5 ms, so the 5 s stats carry audio_ms (sound waiting in the
++ * card) and its underruns/drops without a PC. LAMINA_AUDIO_LATENCY picks the renderer's mode. */
++#include "../audio/audio.h"
++#include <opus.h>
++#include <pthread.h>
++
++static volatile int audio_stop;
++
++static void *audio_feed(void *arg) {
++  (void)arg;
++  OPUS_MULTISTREAM_CONFIGURATION cfg;
++  memset(&cfg, 0, sizeof(cfg));
++  cfg.sampleRate = 48000;
++  cfg.channelCount = 2;
++  cfg.streams = 1;
++  cfg.coupledStreams = 1;
++  cfg.samplesPerFrame = 240;           /* 5 ms */
++  cfg.mapping[0] = 0;
++  cfg.mapping[1] = 1;
++  int err = 0;
++  OpusEncoder *enc = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &err);
++  if (enc == NULL || err != OPUS_OK) {
++    lm_mark("selftest audio: no Opus encoder (%d)", err);
++    return NULL;
++  }
++  const char *dev = getenv("LAMINA_AUDIO_DEVICE");
++  if (audio_callbacks_alsa.init(AUDIO_CONFIGURATION_STEREO, &cfg, (void *)(dev && *dev ? dev : NULL), 0) != 0) {
++    lm_mark("selftest audio: no sound device, video only");
++    opus_encoder_destroy(enc);
++    return NULL;
++  }
++  lm_mark("selftest audio: 5 ms packets through the ALSA renderer");
++  opus_int16 pcm[240 * 2];
++  memset(pcm, 0, sizeof(pcm));
++  unsigned char pkt[512];
++  struct timespec next;
++  clock_gettime(CLOCK_MONOTONIC, &next);
++  while (!audio_stop) {
++    int len = opus_encode(enc, pcm, 240, pkt, (opus_int32)sizeof(pkt));
++    if (len > 0) audio_callbacks_alsa.decodeAndPlaySample((char *)pkt, len);
++    next.tv_nsec += 5000000L;
++    while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
++    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
++  }
++  audio_callbacks_alsa.cleanup();
++  opus_encoder_destroy(enc);
++  return NULL;
++}
++#endif
++
+ int lamina_selftest(const char *path, int seconds, int fps) {
+   FILE *fp = fopen(path, "rb");
+   if (!fp) { lm_mark("selftest: cannot open %s", path); return -1; }
+@@ -73,6 +125,11 @@ int lamina_selftest(const char *path, int seconds, int fps) {
+   pacer_set_mode(LM_PACE_FAST, false);
+   stats_stream_begin("selftest");
+   lm_video_live = 1;           /* our video owns the screen now (and no "streaming" mark) */
++#ifdef HAVE_ALSA
++  pthread_t at;
++  audio_stop = 0;
++  int at_ok = strcmp(lm_env("LAMINA_AUDIO", "on"), "off") != 0 && pthread_create(&at, NULL, audio_feed, NULL) == 0;
++#endif
+ 
+   struct timespec next;
+   clock_gettime(CLOCK_MONOTONIC, &next);
+@@ -105,6 +162,12 @@ int lamina_selftest(const char *path, int seconds, int fps) {
+     while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
+     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
+   }
++#ifdef HAVE_ALSA
++  if (at_ok) {
++    audio_stop = 1;
++    pthread_join(at, NULL);
++  }
++#endif
+   stats_flush_log();
+   stats_stream_end();
+   pacer_set_mode(user_mode, false);

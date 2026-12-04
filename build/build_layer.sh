@@ -75,7 +75,7 @@ cp -a work/me-root/usr/share/lamina/. "$T/share/"
 rm -f "$T/share/selftest-1080p60.h264"
 cp -a work/me-root/usr/share/doc/lamina-stream "$T/doc/"
 install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
-install -m 0755 guest/lamina-start guest/lamina-session guest/lamina-splash.py guest/lamina-link \
+install -m 0755 guest/lamina-start guest/lamina-link \
     guest/lamina-netd guest/lamina-update "$T/libexec/"
 install -m 0644 guest/lamina-conf.sh "$T/libexec/"
 install -m 0644 guest/defaults.conf "$T/etc/defaults.conf"
@@ -88,7 +88,7 @@ GPL-3.0, see lamina-stream/; Lamina Link = tailscale.com + our patch, BSD-3-Clau
 our scripts; the settings defaults; fonts). Updates arrive as a new layer, signed by Lamina,
 and are kept only if they start properly. The rest of the system (Debian) is the fixed base.
 EOF
-for f in "$T"/libexec/lamina-start "$T"/libexec/lamina-session "$T"/libexec/lamina-link \
+for f in "$T"/libexec/lamina-start "$T"/libexec/lamina-link \
          "$T"/libexec/lamina-netd "$T"/libexec/lamina-update "$T"/libexec/lamina-conf.sh; do
     bash -n "$f"
 done
