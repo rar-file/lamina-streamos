@@ -1,0 +1,634 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <112033646+rar-file@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: 4G backup and battery saver limits, line
+ check, approved screens (switched off, line check, thin 2-second labels)
+
+---
+ CMakeLists.txt        |   2 +-
+ src/lamina/lamina.h   |  11 ++-
+ src/lamina/lm_caps.c  | 190 ++++++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c | 173 +++++++++++++++++++++++++++++++++++---
+ src/lamina/lm_text.c  |  48 +++++++++--
+ 5 files changed, 404 insertions(+), 20 deletions(-)
+ create mode 100644 src/lamina/lm_caps.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c7a4111..6bef96b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -208,7 +208,7 @@ if (ENABLE_LAMINA AND SOFTWARE_FOUND)
+   list(APPEND MOONLIGHT_OPTIONS LAMINA)
+   target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
+                  ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c
+-                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c ./src/lamina/lm_power.c)
++                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c ./src/lamina/lm_power.c ./src/lamina/lm_caps.c)
+   target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
+   target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
+ endif()
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 58ccde7..4769143 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -66,7 +66,8 @@ void text_overlay(lm_canvas *c);                /* lag meter panel, top-left, fr
+ void text_overlay_rgba(uint32_t *px, int w, int h, int screen_h, int *used_w, int *used_h); /* same panel, ARGB (SDL path) */
+ int  text_overlay_px(int screen_h);
+ int  text_overlay_bottom(int screen_h);         /* last screen row the meter panel can cover */
+-int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row */
++int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row (NULL = lm_show_label's) */
++void text_switched_off_screen(lm_canvas *c, const char *code);
+ 
+ /* ------------------------------------------------------------------ lm_wifi.c */
+ #define LM_WIFI_ROWS 4                          /* networks on screen at once (the list scrolls) */
+@@ -178,6 +179,14 @@ unsigned power_seq(void);                       /* +1 at every sleep and every w
+ uint64_t power_since_us(void);                  /* lm_now_us() clock: when that state began */
+ bool lamina_switched_off(void);                  /* lost/stolen: switched off by its owner */
+ 
++/* ------------------------------------------------------------------ lm_caps.c */
++/* limits from where this laptop is: a metered network (4G, a phone) and the battery saver */
++typedef struct { bool metered, saver, discharging; char iface[32]; int battery, warned; } lm_caps;
++bool caps_poll(lm_caps *c, bool force);         /* at most once a second (unless force): true = changed */
++int  caps_kbps(const lm_caps *c, int kbps);     /* kbps under the caps that apply now */
++int  caps_fps(const lm_caps *c, int fps);
++void caps_input_note(const char *path);         /* last input time, for lamina-power's dimming */
++
+ /* ------------------------------------------------------------------ lm_selftest.c */
+ int lamina_selftest(const char *path, int seconds, int fps);
+ 
+diff --git a/src/lamina/lm_caps.c b/src/lamina/lm_caps.c
+new file mode 100644
+index 0000000..88311ad
+--- /dev/null
++++ b/src/lamina/lm_caps.c
+@@ -0,0 +1,190 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * Limits on the stream that come from where this laptop is, checked once a second while it streams:
++ *  - 4G backup: Wi-Fi is preferred while both are up (NetworkManager's route metrics: Wi-Fi before
++ *    mobile broadband); when Wi-Fi drops the default route moves to 4G, Lamina Link (WireGuard)
++ *    roams with it and the stream carries on. On a METERED network (4G, a phone's hotspot: what
++ *    NetworkManager calls metered) the bitrate is kept under LAMINA_METERED_BITRATE (4000 kbps,
++ *    about 1.8 GB an hour) to save data.
++ *  - Battery saver (lamina-power writes /run/lamina/battery "<percent> <status> <saver 0/1>"):
++ *    bitrate under LAMINA_SAVER_BITRATE and LAMINA_SAVER_FPS frames per second.
++ */
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++/* argv (no shell, C locale) -> stdout into out; exit status or -1 */
++static int run(char *const argv[], char *out, size_t outn, int timeout_s) {
++  int p[2];
++  if (outn) out[0] = 0;
++  if (pipe2(p, O_CLOEXEC)) return -1;
++  pid_t pid = fork();
++  if (pid < 0) { close(p[0]); close(p[1]); return -1; }
++  if (pid == 0) {
++    int nul = open("/dev/null", O_RDWR);
++    if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
++    dup2(p[1], 1);
++    for (int fd = 3; fd < 1024; fd++) close(fd);
++    char *envp[] = { "LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
++    signal(SIGPIPE, SIG_DFL);
++    execvpe(argv[0], argv, envp);
++    _exit(127);
++  }
++  close(p[1]);
++  size_t n = 0;
++  uint64_t end = lm_now_us() + (uint64_t)timeout_s * 1000000ull;
++  bool killed = false;
++  for (;;) {
++    uint64_t now = lm_now_us();
++    if (now >= end) { kill(pid, SIGKILL); killed = true; break; }
++    struct pollfd pf = { .fd = p[0], .events = POLLIN };
++    int r = poll(&pf, 1, (int)((end - now) / 1000) + 1);
++    if (r < 0 && errno == EINTR) continue;
++    if (r <= 0) continue;
++    char buf[1024];
++    ssize_t k = read(p[0], buf, sizeof(buf));
++    if (k < 0 && errno == EINTR) continue;
++    if (k <= 0) break;
++    if (outn && n + 1 < outn) {
++      size_t c = (size_t)k < outn - 1 - n ? (size_t)k : outn - 1 - n;
++      memcpy(out + n, buf, c);
++      n += c;
++      out[n] = 0;
++    }
++  }
++  close(p[0]);
++  int st = 0;
++  while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
++  if (killed) return -1;
++  return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
++}
++
++/* the interface the default route goes out on now ("" = none) */
++static void default_iface(char *out, size_t n) {
++  out[0] = 0;
++  FILE *f = fopen("/proc/net/route", "r");
++  if (!f) return;
++  char line[256], ifc[32];
++  unsigned dst, gw, flags, metric, best = ~0u;
++  int refcnt, use;
++  while (fgets(line, sizeof(line), f))
++    if (sscanf(line, "%31s %x %x %x %d %d %u", ifc, &dst, &gw, &flags, &refcnt, &use, &metric) == 7 && dst == 0 &&
++        (flags & 1) && metric < best) {      /* RTF_UP; the lowest metric wins, as in the kernel */
++      best = metric;
++      snprintf(out, n, "%s", ifc);
++    }
++  fclose(f);
++}
++
++/* NetworkManager's word on it: 4G modems and phone hotspots are metered */
++static bool iface_metered(const char *ifc) {
++  char out[128] = "";
++  char *argv[] = { "nmcli", "-t", "-g", "GENERAL.METERED", "device", "show", (char *)ifc, NULL };
++  if (run(argv, out, sizeof(out), 3) != 0) return false;
++  return !strncmp(out, "yes", 3);
++}
++
++static void read_battery(lm_caps *c) {
++  c->battery = -1;
++  c->saver = false;
++  FILE *f = fopen(lm_env("LAMINA_BATTERY_FILE", "/run/lamina/battery"), "r");
++  if (!f) return;
++  char status[24] = "";
++  int pct = -1, saver = 0;
++  if (fscanf(f, "%d %23s %d", &pct, status, &saver) >= 1) {
++    c->battery = pct;
++    c->saver = saver != 0;
++    c->discharging = !strcasecmp(status, "discharging");
++  }
++  fclose(f);
++}
++
++bool caps_poll(lm_caps *c, bool force) {
++  static uint64_t last;
++  uint64_t now = lm_now_us();
++  if (!force && now - last < 1000000ull) return false;
++  last = now;
++  lm_caps n = *c;
++  char ifc[32];
++  default_iface(ifc, sizeof(ifc));
++  if (force || strcmp(ifc, c->iface)) {
++    snprintf(n.iface, sizeof(n.iface), "%s", ifc);
++    n.metered = *ifc && iface_metered(ifc);
++    if (!force) {
++      lm_mark("network: the stream now goes out on %s (was %s)%s", *ifc ? ifc : "nothing", *c->iface ? c->iface : "nothing",
++              n.metered ? ", metered (4G or a phone): saving data" : "");
++      char wl[96];
++      snprintf(wl, sizeof(wl), "/sys/class/net/%s/wireless", ifc);
++      if (n.metered && !c->metered) lm_show_label("On 4G", 2000);
++      else if (!n.metered && c->metered && *ifc && (access(wl, F_OK) == 0 || lm_env_int("LAMINA_TEST_WIRED_IS_WIFI", 0)))
++        lm_show_label("Back on Wi-Fi", 2000);
++    }
++  }
++  read_battery(&n);
++  bool changed = force || n.metered != c->metered || n.saver != c->saver;
++  if (!force && n.saver != c->saver) {
++    lm_mark("battery: saver %s (%d%%)", n.saver ? "on" : "off", n.battery);
++    if (n.saver) lm_show_label("Battery saver on", 2000);
++  }
++  /* almost empty: 2 s at 10 % and at 5 % (on battery; again after it charged) */
++  if (n.battery >= 0 && n.discharging) {
++    int lvl = n.battery <= 5 ? 5 : n.battery <= 10 ? 10 : 0;
++    if (lvl && (!c->warned || lvl < c->warned)) {
++      char t[64];
++      snprintf(t, sizeof(t), "Battery %d%%. Plug in soon.", n.battery);
++      lm_show_label(t, 2000);
++      lm_mark("battery: label \"%s\"", t);
++      n.warned = lvl;
++    }
++  } else {
++    n.warned = 0;
++  }
++  *c = n;
++  return changed;
++}
++
++int caps_kbps(const lm_caps *c, int kbps) {
++  if (c->metered) {
++    int m = lm_env_int("LAMINA_METERED_BITRATE", 4000);
++    if (m > 0 && m < kbps) kbps = m;
++  }
++  if (c->saver) {
++    int s = lm_env_int("LAMINA_SAVER_BITRATE", 5000);
++    if (s > 0 && s < kbps) kbps = s;
++  }
++  return kbps;
++}
++
++int caps_fps(const lm_caps *c, int fps) {
++  int s = lm_env_int("LAMINA_SAVER_FPS", 30);
++  return c->saver && s > 0 && s < fps ? s : fps;
++}
++
++/* last key/mouse input, for lamina-power (it dims the screen when idle on battery): written on the
++ * first input after a quiet spell and then at most every 5 s ($XDG_RUNTIME_DIR/lamina/input) */
++void caps_input_note(const char *path) {
++  static uint64_t written;
++  uint64_t in = evdev_last_input_us, now = lm_now_us();
++  (void)now;
++  if (!in || in == written || (written && in - written < 5000000ull)) return;   /* every 5 s at most while busy */
++  char tmp[600];
++  snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++  FILE *f = fopen(tmp, "w");
++  if (!f) return;
++  fprintf(f, "%llu\n", (unsigned long long)in);
++  fclose(f);
++  rename(tmp, path);
++  written = in;
++}
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index deea774..9c90418 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -274,6 +274,8 @@ static bool audio_on;
+ static pthread_mutex_t ui_mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t ui_cv = PTHREAD_COND_INITIALIZER;
+ static char ui_text[256] = "Starting...";
++static volatile int off_view;            /* the switched-off screen is up */
++static char off_code[96];                /* its code (from lamina-link), "" = not yet */
+ static uint64_t ui_seq;
+ static int ui_kicked;
+ 
+@@ -396,6 +398,12 @@ static void *ui_main(void *arg) {
+     if (wv) {
+       wifi_view(&wview);
+       text_wifi_screen(c, &wview);
++    } else if (off_view) {
++      char code[96];
++      pthread_mutex_lock(&ui_mu);
++      snprintf(code, sizeof(code), "%s", off_code);
++      pthread_mutex_unlock(&ui_mu);
++      text_switched_off_screen(c, code);
+     } else if (pv) {
+       text_pattern_screen(c, &pview);
+     } else {
+@@ -416,7 +424,7 @@ static void *ui_main(void *arg) {
+       snprintf(drawn_wtitle, sizeof(drawn_wtitle), "%s", wview.title);
+     }
+     if (!wv) drawn_wtitle[0] = 0;
+-    if (!wv && !pv && (seq != drawn_seq || drawn_wv == 1 || drawn_pv == 1)) lm_mark("splash shown: %s", text);
++    if (!wv && !pv && !off_view && (seq != drawn_seq || drawn_wv == 1 || drawn_pv == 1)) lm_mark("splash shown: %s", text);
+     if (pv && (!drawn_pv || pver != drawn_pver)) lm_mark("pattern drawn: %s", pview.title);
+     drawn_wv = wv;
+     drawn_wver = wver;
+@@ -663,6 +671,13 @@ static bool abr_live;                       /* the PC changes the bitrate live (
+ static int abr_live_cap;                    /* live: no probing above this ... */
+ static uint64_t abr_live_cap_until;         /* ... until then (90% of the rate that clogged) */
+ static double abr_loss_last;                /* loss % of the last full second */
++static int abr_max_cfg, fps_cfg;            /* LAMINA_BITRATE, LAMINA_FPS */
++static int abr_forced;                      /* a step to take now, whatever the round trip says */
++static char abr_forced_why[24];
++static char abr_restore_why[24] = "up_route_longer";
++static bool abr_capped;                     /* under a cap (4G, battery): the learned rate is not saved */
++static lm_caps caps;
++static char input_path[512];
+ static uint64_t abr_loss_t;
+ static LI_VIDEO_NET_STATS abr_loss_prev;
+ 
+@@ -786,6 +801,12 @@ static void abr_unclog(int kbps) {
+ 
+ /* a new bitrate to switch to now (and why), or 0 */
+ static int abr_decide(double rtt, double var, uint64_t now) {
++  if (abr_forced) {                                   /* a cap (4G, battery saver): now */
++    int nk = abr_forced;
++    abr_forced = 0;
++    snprintf(abr_reason, sizeof(abr_reason), "%s", abr_forced_why);
++    if (nk != abr_cur) return nk;
++  }
+   if (!abr_on || abr_base <= 0) return 0;
+   if (abr_check_at && now >= abr_check_at) {          /* did the last step down help? */
+     abr_check_at = 0;
+@@ -803,6 +824,7 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+       abr_base = r;
+       abr_unclog(abr_prev_kbps);
+       abr_restore_kbps = abr_prev_kbps;
++      snprintf(abr_restore_why, sizeof(abr_restore_why), "up_route_longer");
+       abr_bad_since = abr_severe_since = 0;
+       return 0;
+     }
+@@ -842,7 +864,7 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+     if (abr_restore_kbps && abr_restore_kbps > abr_cur) {
+       nk = abr_restore_kbps > abr_max ? abr_max : abr_restore_kbps;
+       abr_restore_kbps = 0;
+-      snprintf(abr_reason, sizeof(abr_reason), "up_route_longer");
++      snprintf(abr_reason, sizeof(abr_reason), "%s", abr_restore_why);
+       return nk;
+     }
+     return 0;
+@@ -868,7 +890,7 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+   if (abr_restore_kbps && still && abr_restore_kbps > abr_cur) {
+     int nk = abr_restore_kbps > abr_max ? abr_max : abr_restore_kbps;
+     abr_restore_kbps = 0;
+-    snprintf(abr_reason, sizeof(abr_reason), "up_route_longer");
++    snprintf(abr_reason, sizeof(abr_reason), "%s", abr_restore_why);
+     return nk;
+   }
+   bool watching = now - evdev_last_input_us >= 3000000ull;      /* no key/mouse for 3 s */
+@@ -890,14 +912,15 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+ }
+ 
+ static void abr_changed(int nk, uint64_t now, double rtt) {
+-  if (nk < abr_cur) abr_clogged(abr_cur);
+-  if (abr_live && nk < abr_cur && strcmp(abr_reason, "down_rtt")) {   /* remember where it clogged */
++  bool cap = !strncmp(abr_reason, "cap_", 4);          /* 4G or battery: not the line's fault */
++  if (nk < abr_cur && !cap) abr_clogged(abr_cur);
++  if (abr_live && nk < abr_cur && strcmp(abr_reason, "down_rtt") && !cap) {   /* remember where it clogged */
+     abr_live_cap = abr_cur * 9 / 10;
+     abr_live_cap_until = now + 120000000ull;
+   }
+   /* a moderate step down is judged ~6 s later (after the switch; 4 s when live): did the round
+    * trip come down? */
+-  abr_check_at = nk < abr_cur && rtt <= abr_base + 100 && strcmp(abr_reason, "down_loss") ?
++  abr_check_at = nk < abr_cur && rtt <= abr_base + 100 && strcmp(abr_reason, "down_loss") && !cap ?
+                  now + (abr_live ? 4000000ull : 6000000ull) : 0;
+   abr_rtt_before = rtt;
+   abr_prev_kbps = abr_cur;
+@@ -909,7 +932,7 @@ static void abr_changed(int nk, uint64_t now, double rtt) {
+   abr_cur = nk;
+   abr_last_change = now;
+   abr_bad_since = abr_good_since = abr_severe_since = 0;
+-  abr_save();
++  if (!abr_capped) abr_save();
+   stats_set_abr(abr_cur, abr_base, abr_on);
+ }
+ 
+@@ -1074,9 +1097,17 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   if (app < 0) { nap_ms(3000); return; }
+   int mask = 0;
+   for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
+-  abr_load(abr_max ? abr_max : cfg->stream.bitrate);   /* this network's learned rate */
++  caps_poll(&caps, true);                              /* on 4G? battery saver? */
++  abr_load(caps_kbps(&caps, abr_max_cfg));             /* this network's learned rate, under the caps */
++  abr_capped = abr_max < abr_max_cfg;
++  cfg->stream.fps = caps_fps(&caps, fps_cfg);
++  if (caps.metered || caps.saver)
++    lm_mark("stream: %s%s%s: at most %d kbps, %d fps", caps.metered ? "metered network" : "", caps.metered && caps.saver ? " + " : "",
++            caps.saver ? "battery saver" : "", abr_max, cfg->stream.fps);
+   cfg->stream.bitrate = abr_cur;      /* where the line last coped (adaptive), at most LAMINA_BITRATE */
+-  tell_pc_mode(at, cfg->stream.width, cfg->stream.height, cfg->stream.fps);
++  /* the PC's screen at this screen's own rate, not a capped stream rate (battery saver's 15 fps
++   * would leave the PC's screen at 15 Hz after the saver turns off mid-stream) */
++  tell_pc_mode(at, cfg->stream.width, cfg->stream.height, fps_cfg);
+   http_set_timeout(30);
+   int r = gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask);
+   if (r < 0) {
+@@ -1109,6 +1140,9 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   bool failed = false;
+   power_state();
+   unsigned power_seen = power_seq();
++  int capped_from = 0, fps_pending = 0;
++  bool gap_log = lm_env_int("LAMINA_GAP_LOG", 0) != 0;
++  uint64_t gap_rx = 0, gap_t = 0;
+   for (;;) {
+     if (terminated) {
+       if (power_state() == LM_POWER_AWAKE && power_seq() == power_seen) break;
+@@ -1128,6 +1162,57 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       lm_mark("power: picture back %.0f ms after the wake", (lm_now_us() - resume_wake_us) / 1000.0);
+       resume_wake_us = 0;
+     }
++    caps_input_note(input_path);
++    if (caps_poll(&caps, false)) {                     /* 4G came or went, battery saver on/off */
++      int was = abr_max, nmax = caps_kbps(&caps, abr_max_cfg);
++      abr_max = nmax;
++      abr_capped = nmax < abr_max_cfg;
++      if (abr_floor > abr_max) abr_floor = abr_max;
++      if (nmax < was) {
++        if (!capped_from) capped_from = abr_cur;
++        if (abr_cur > nmax) {
++          abr_forced = nmax;
++          snprintf(abr_forced_why, sizeof(abr_forced_why), caps.metered ? "cap_metered" : "cap_saver");
++        }
++      } else if (nmax > was) {
++        abr_floor = lm_env_int("LAMINA_ABR_FLOOR", 3000) < abr_max ? lm_env_int("LAMINA_ABR_FLOOR", 3000) : abr_max;
++        if (capped_from > abr_cur) {                   /* back on Wi-Fi / mains: the rate it had */
++          abr_restore_kbps = capped_from < nmax ? capped_from : nmax;
++          snprintf(abr_restore_why, sizeof(abr_restore_why), "cap_lifted");
++          if (!abr_on) { abr_forced = abr_restore_kbps; snprintf(abr_forced_why, sizeof(abr_forced_why), "cap_lifted"); }
++        }
++        capped_from = 0;
++      }
++      int want = caps_fps(&caps, fps_cfg);
++      fps_pending = want != cfg->stream.fps ? want : 0;
++      lm_mark("stream: limits now %d kbps, %d fps (%s%s)", abr_max, want, caps.metered ? "metered network" : "not metered",
++              caps.saver ? ", battery saver" : "");
++    }
++    if (fps_pending && lm_now_us() - lm_last_motion_us >= 1000000ull) {   /* a new frame rate: at a still moment */
++      int from = cfg->stream.fps;
++      cfg->stream.fps = fps_pending;
++      fps_pending = 0;
++      if (!renegotiate(server, cfg, app, mask, abr_cur)) {
++        lm_mark("stream: frame rate switch failed, reconnecting");
++        failed = true;
++        break;
++      }
++      stats_set_fps(cfg->stream.fps);
++      lm_mark("stream: %d -> %d fps", from, cfg->stream.fps);
++      t_conn = lm_now_us();
++    }
++    if (gap_log) {                                     /* test hook: how long nothing arrived */
++      LI_VIDEO_NET_STATS vs;
++      memset(&vs, 0, sizeof(vs));
++      LiGetVideoNetStats(&vs);
++      uint64_t tn = lm_now_us();
++      if (vs.rxPackets != gap_rx) {
++        if (gap_t && vs.rxPackets > gap_rx && tn - gap_t > 400000ull)
++          lm_mark("video: %.0f ms with nothing arriving", (tn - gap_t) / 1000.0);
++        gap_rx = vs.rxPackets;
++        gap_t = tn;
++      }
++    }
+     uint64_t now = lm_now_us();
+     if (wifi_visible()) {
+       lm_mark("stream: ending for the Wi-Fi screen");
+@@ -1188,6 +1273,32 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   for (int i = 0; i < 30 && !wifi_visible(); i++) usleep(100000);
+ }
+ 
++/* The line check's result in one line (approved 4 Dec 2026), from the newest
++ * /var/lib/lamina/state/linecheck-<network>.json (lamina-linecheck wrote it a moment ago) */
++static bool linecheck_result(char *out, size_t n) {
++  char net[40], path[128], buf[1024] = "";
++  network_key(net, sizeof(net));
++  snprintf(path, sizeof(path), "/var/lib/lamina/state/linecheck-%s.json", net);
++  FILE *f = fopen(path, "r");
++  if (!f) return false;
++  size_t k = fread(buf, 1, sizeof(buf) - 1, f);
++  fclose(f);
++  buf[k] = 0;
++  const char *d = strstr(buf, "\"down_mbps\":"), *g = strstr(buf, "\"grade\": \""), *c = strstr(buf, "\"ceiling_kbps\":");
++  if (!g) g = strstr(buf, "\"grade\":\"");
++  if (!d || !g || !c) return false;
++  double down = atof(d + strlen("\"down_mbps\":"));
++  int ceil_kbps = atoi(c + strlen("\"ceiling_kbps\":"));
++  g = strchr(g + 8, '"') + 1;
++  bool busy = *g == 'C' || *g == 'D' || *g == 'F';
++  if (busy)
++    snprintf(out, n, "Your line: %.0f Mbps, slows when busy. Set to %.0f Mbps.", down, ceil_kbps / 1000.0);
++  else
++    snprintf(out, n, "Your line: %.0f Mbps, stays quick when busy.", down);
++  lm_mark("linecheck: shown \"%s\"", out);
++  return true;
++}
++
+ /* ------------------------------------------------------------------ main */
+ int lamina_kiosk_main(int argc, char *argv[]) {
+   (void)argc; (void)argv;
+@@ -1209,6 +1320,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   mkdir(rundir, 0700);
+   snprintf(pin_path, sizeof(pin_path), "%s/pin", rundir);
+   snprintf(session_path, sizeof(session_path), "%s/session", rundir);
++  snprintf(input_path, sizeof(input_path), "%s/input", rundir);
+   session_state("idle");
+   pacer_load();
+ 
+@@ -1263,6 +1375,8 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+           config.stream.fps, config.stream.bitrate, codec, lm_overlay_on ? "on" : "off (Ctrl+Alt+Shift+L)", keydir);
+ 
+   abr_max = config.stream.bitrate;     /* LAMINA_BITRATE: the ceiling */
++  abr_max_cfg = abr_max;
++  fps_cfg = config.stream.fps;
+   cb = connection_callbacks;
+   cb.connectionTerminated = on_terminated;
+   cb.stageFailed = on_stage_failed;
+@@ -1295,18 +1409,55 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   lm_identity_ensure(keydir);
+   int known_retry = 0, https_hung = 0;
+   bool off_marked = false;
++  uint64_t lc_since = 0;
+   for (;;) {
+     char hn[128];
+     if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
+     if (lamina_switched_off()) {                         /* lost or stolen: no PC at all */
+       if (!off_marked) lm_mark("switched off: reaching no PC");
+       off_marked = true;
+-      status("%s", "");                                  /* the switched-off screen waits for its approved design */
++      char code[96] = "";
++      FILE *cf = fopen("/run/lamina/switch-on-code", "r");
++      if (cf) {
++        if (!fgets(code, sizeof(code), cf)) code[0] = 0;
++        fclose(cf);
++        code[strcspn(code, " \t\r\n")] = 0;
++      }
++      pthread_mutex_lock(&ui_mu);
++      bool changed = !off_view || strcmp(code, off_code);
++      snprintf(off_code, sizeof(off_code), "%s", code);
++      off_view = 1;
++      pthread_mutex_unlock(&ui_mu);
++      if (changed) {
++        lm_mark("switched-off screen shown (%s)", *code ? "with its code" : "no code yet");
++        lamina_ui_kick();
++      }
+       usleep(500000);
+       continue;
+     }
+-    if (off_marked) lm_mark("switched back on");
++    if (off_marked) {
++      lm_mark("switched back on");
++      off_view = 0;
++      lamina_ui_kick();
++    }
+     off_marked = false;
++    /* the line check (lamina-link, once per new network, ~12 s) goes before the first stream there */
++    if (access("/run/lamina/linecheck", F_OK) == 0) {
++      if (!lc_since) { lc_since = lm_now_us(); lm_mark("linecheck: waiting for it"); }
++      if (lm_now_us() - lc_since < 45000000ull) {
++        status("Checking your line...");
++        usleep(250000);
++        continue;
++      }
++    } else if (lc_since) {
++      lm_mark("linecheck: done after %.1f s", (lm_now_us() - lc_since) / 1e6);
++      lc_since = 0;
++      char line[160];
++      if (linecheck_result(line, sizeof(line))) {        /* one line, for 3 s */
++        status("%s", line);
++        sleep(3);
++      }
++    }
+     long long sig = link_sig();                       /* Lamina Link's PCs, as we look now */
+     /* sound cards can finish probing a little after we start: look again twice */
+     if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
+diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
+index d6a205c..8dee7ea 100644
+--- a/src/lamina/lm_text.c
++++ b/src/lamina/lm_text.c
+@@ -137,19 +137,23 @@ void text_status_screen(lm_canvas *c, const char *status, const char *note) {
+   pthread_mutex_unlock(&mu);
+ }
+ 
+-/* "Fast" / "Smooth" / "Auto" for a second after Ctrl+Alt+Shift+S: the status line's font and
+- * colours on a graphite plate, top centre. Returns the last row it covers. */
++/* The 2-second labels ("Fast" / "Smooth" / "Auto", "Battery saver on", "On 4G", ...): the status
++ * line's font, white on a graphite plate, top centre. Thin and small (the owner, 4 Dec 2026: the
++ * first version was "too thick"): 20 px pixel text on a 32 px plate at 1080p (30 px from 1600p).
++ * word NULL = the label lm_show_label() set. Returns the last row it covers. */
+ int text_label(lm_canvas *c, const char *word) {
+   if (!ready) return 0;
+-  int text_px = (int)(c->h * 0.035) / 10 * 10;
++  int text_px = (int)(c->h * 0.02) / 10 * 10;
+   if (text_px < 20) text_px = 20;
+-  int pad = text_px / 2;
++  int padv = text_px * 3 / 10, padh = text_px * 6 / 10;
+   pthread_mutex_lock(&mu);
+-  int tw = (int)width_of(f_text, text_px, word);
+-  int w = tw + 2 * pad, h = text_px + 2 * pad;
++  char wbuf[64];
++  snprintf(wbuf, sizeof(wbuf), "%s", word ? word : lm_label_text());
++  int tw = (int)width_of(f_text, text_px, wbuf);
++  int w = tw + 2 * padh, h = text_px + 2 * padv;
+   int x = (c->w - w) / 2, y = (int)(c->h * 0.06);
+   fill(c, x, y, w, h, C_BG);
+-  draw(c, f_text, text_px, x + pad, y + pad, word, C_FG, C_BG);
++  draw(c, f_text, text_px, x + padh, y + padv, wbuf, C_FG, C_BG);
+   pthread_mutex_unlock(&mu);
+   return y + h;
+ }
+@@ -419,3 +423,33 @@ void text_overlay_rgba(uint32_t *buf, int bw, int bh, int screen_h, int *used_w,
+     for (int x = 0; x < *used_w && x < bw; x++)
+       buf[y * bw + x] |= 0xFF000000u;   /* opaque ARGB */
+ }
++
++/* ------------------------------------------------------------------ switched off (lost or stolen)
++ * Approved 4 Dec 2026 (design/features_options.png, panel 1): the mock's 960x600 layout scaled to
++ * the screen. code "" = not known yet (no network): the bottom two lines wait for it. */
++void text_switched_off_screen(lm_canvas *c, const char *code) {
++  int w = c->w, h = c->h;
++  fill(c, 0, 0, w, h, C_BG);
++  if (!ready) return;
++  double k = h / 600.0;
++  int word_px = (int)(h * 0.10) / 10 * 10, big = (int)(h * 0.035) / 10 * 10, small = (int)(h * 0.028) / 10 * 10;
++  if (word_px < 40) word_px = 40;
++  if (big < 20) big = 20;
++  if (small < 20) small = 20;
++  pthread_mutex_lock(&mu);
++  text_at(c, f_word, word_px, w / 2.0, h * 0.40, 'm', "lamina", C_FG, C_BG);
++  text_at(c, f_text, big, w / 2.0, h * 0.40 + 78 * k, 'm', "This Lamina is switched off", C_FG, C_BG);
++  text_at(c, f_text, small, w / 2.0, h * 0.40 + 116 * k, 'm', "Its owner switched it off. It cannot reach any PC.", C_WGREY, C_BG);
++  if (code && *code) {
++    char g[128] = "";
++    size_t n = strlen(code), o = 0;
++    for (size_t i = 0; i < n && o + 3 < sizeof(g); i++) {      /* groups of 4: k7px 2mqd 9zta ... */
++      if (i && i % 4 == 0) g[o++] = ' ';
++      g[o++] = code[i];
++    }
++    g[o] = 0;
++    text_at(c, f_text, small, w / 2.0, h - 118 * k, 'm', "To switch it back on, the owner needs this code:", C_DIM, C_BG);
++    text_at(c, f_text, big, w / 2.0, h - 78 * k, 'm', g, C_FG, C_BG);
++  }
++  pthread_mutex_unlock(&mu);
++}

@@ -47,6 +47,17 @@ fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
 [ "$fails" -ge 3 ] && sleep 5          # keeps crashing: do not spin (systemd starts us again)
 /usr/local/bin/lamina-stream
 rc=$?
+if [ "$rc" = 5 ]; then
+    # switched back on by its owner (new keys, a new pairing): start afresh, not a failure
+    mark "lamina-stream: switched back on, starting afresh"
+    exit 0
+fi
+if [ "$rc" = 4 ]; then
+    # a hotel/cafe Wi-Fi login page has the screen (lamina-portal); back once it is closed
+    mark "lamina-stream: the Wi-Fi login page has the screen"
+    while [ -e /run/lamina/portal ]; do sleep 0.3; done
+    exit 0
+fi
 if [ "$rc" = 3 ]; then
     # No KMS display on this machine (lamina-stream drives the screen itself; there is no other
     # way to show a picture). Say so in plain text on the console, then try again.

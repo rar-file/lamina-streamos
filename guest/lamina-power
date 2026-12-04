@@ -1,0 +1,450 @@
+#!/usr/bin/python3 -I
+"""lamina-power (root): the lid.
+
+Lid closed  -> 1. tell lamina-stream ("sleep" in /run/lamina/power): it stops the stream cleanly
+                  and covers the screen with the plain wordmark;
+               2. at the same time tell the PC (Lamina Host, POST /v1/lock over Lamina Link): it
+                  locks itself;
+               3. suspend to RAM ourselves (/sys/power/state). Nothing else is told: Lamina Link
+                  (tailscaled) and the network stay as they are, so they are still there on wake.
+Lid opened  -> the machine wakes (the lid is a wake source); "awake" in /run/lamina/power and
+               lamina-stream goes straight back into the PC's session (instant resume).
+
+logind's own lid handling is held off while this runs (a "handle-lid-switch" block inhibitor, so
+no setting in the base is needed): logind would announce the sleep and NetworkManager would take
+every network down and up again around it, which costs seconds on wake.
+With an outside screen plugged in and the laptop's own panel present (docked: the second screen),
+closing the lid does nothing.
+
+Settings (stream.conf): LAMINA_LID_SLEEP=on/off. Lock on leave is the PC's setting (Lamina Host
+-lock-on-leave); the Lamina always says it is leaving.
+
+And the battery (battery saver):
+  - /run/lamina/battery "<percent> <status> <saver 0/1>" for lamina-stream, which then keeps the
+    stream under LAMINA_SAVER_BITRATE and LAMINA_SAVER_FPS. Saver on at LAMINA_SAVER_AT percent
+    (20) and below while on battery; off on mains power or 5 points above. LAMINA_SAVER=auto/on/off.
+  - On battery, no key or mouse for LAMINA_DIM_AFTER seconds (60): the screen dims to
+    LAMINA_DIM_LEVEL percent (30) of its brightness; the next key or mouse brings it straight back.
+  - A VM has no battery: LAMINA_BATTERY_SIM=<file with "<percent> <status>"> and
+    LAMINA_BACKLIGHT_SIM=<folder with brightness, max_brightness> stand in for them (tests).
+"""
+import fcntl, glob, json, os, re, select, socket, struct, subprocess, threading, time, urllib.request
+
+RUN = "/run/lamina"
+POWER = os.environ.get("LAMINA_POWER_FILE", RUN + "/power")
+EV_SW, SW_LID = 0x05, 0x00
+EVENT = struct.Struct("qqHHi")            # struct input_event (64-bit: timeval, type, code, value)
+EVIOCGSW = 0x8008451B                     # _IOR('E', 0x1b, 8 bytes)
+
+
+def conf():
+    """stream.conf + the test override, like the shell scripts read them"""
+    out = {}
+    for path in ("/opt/lamina/etc/defaults.conf", "/etc/lamina/stream.conf", RUN + "/override.conf"):
+        try:
+            for line in open(path, encoding="utf-8", errors="replace"):
+                m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)=(.*)$', line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip().strip('"')
+        except OSError:
+            pass
+    return out
+
+
+def mark(text):
+    print(text, flush=True)                        # the journal (lamina-power.service)
+    try:                                           # and the QEMU test port, when there is one
+        with open("/proc/uptime") as u:
+            up = u.read().split()[0]
+        with open("/dev/virtio-ports/lamina.markers", "w") as m:
+            m.write(f"LAMINA {up} {text}\n")
+    except OSError:
+        pass
+
+
+seq = 0
+
+
+def last_said():
+    """what the file says now (we may have been restarted): (state, seq)"""
+    try:
+        w = open(POWER).read().split()
+        return w[0], int(w[1])
+    except (OSError, IndexError, ValueError):
+        return "", 0
+
+
+def say(state):
+    """/run/lamina/power: '<state> <seq> <CLOCK_MONOTONIC us>' (lamina-stream reads it)"""
+    global seq
+    seq += 1
+    os.makedirs(RUN, exist_ok=True)
+    tmp = POWER + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f"{state} {seq} {time.monotonic_ns() // 1000}\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, POWER)
+
+
+def session():
+    for p in glob.glob("/run/lamina-kiosk/lamina/session") + glob.glob("/run/user/*/lamina/session"):
+        try:
+            return open(p).read().strip()
+        except OSError:
+            pass
+    return ""
+
+
+def lid_devices():
+    """input devices that report a lid switch (SW_LID = bit 0 of the 'sw' capability bitmap)"""
+    out = []
+    for cap in glob.glob("/sys/class/input/event*/device/capabilities/sw"):
+        try:
+            words = open(cap).read().split()
+        except OSError:
+            continue
+        if words and int(words[-1], 16) & (1 << SW_LID):
+            out.append("/dev/input/" + cap.split("/")[4])
+    return sorted(out)
+
+
+def lid_closed(fd):
+    buf = bytearray(8)
+    try:
+        fcntl.ioctl(fd, EVIOCGSW, buf)
+    except OSError:
+        return False
+    return bool(buf[0] & 1)
+
+
+def docked():
+    """the laptop's own panel is there and another screen is connected (the second screen)"""
+    internal, external = False, False
+    for st in glob.glob("/sys/class/drm/card*-*/status"):
+        name = st.split("/")[-2].split("-", 1)[1]
+        try:
+            on = open(st).read().strip() == "connected"
+        except OSError:
+            continue
+        if re.match(r"(eDP|LVDS|DSI)", name):
+            internal = True
+        elif on:
+            external = True
+    return internal and external
+
+
+def tell_pc():
+    """Lamina Host on the PC locks itself (only reachable over Lamina Link)"""
+    try:
+        ip = open(RUN + "/link-host").read().split()[0]
+    except (OSError, IndexError):
+        mark("lid: no PC on Lamina Link to tell")
+        return
+    t = time.monotonic()
+    try:
+        req = urllib.request.Request(f"http://{ip}:47903/v1/lock", data=b'{"reason":"lid"}', method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=1.5) as r:
+            ans = json.loads(r.read(200) or b"{}").get("result", "?")
+        mark(f"lid: told the PC, it says {ans} ({(time.monotonic() - t) * 1000:.0f} ms)")
+    except Exception as e:  # noqa: BLE001 (never let this stop the sleep)
+        mark(f"lid: could not tell the PC ({type(e).__name__}: {e})")
+
+
+def keep_wifi_up():
+    """ask the Wi-Fi to stay associated while the laptop sleeps (WoWLAN, where the chip has it),
+    so the picture is back without a new Wi-Fi handshake on wake. Magic packet: nothing sends
+    one, so it never wakes the laptop by itself."""
+    for phy in glob.glob("/sys/class/ieee80211/*"):
+        name = os.path.basename(phy)
+        try:
+            r = subprocess.run(["iw", "phy", name, "wowlan", "enable", "magic-packet"], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                return f"Wi-Fi {name} stays connected while asleep"
+            return f"Wi-Fi {name} cannot stay connected while asleep ({(r.stderr or r.stdout).strip()[:60]})"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return ""
+
+
+def handshake_age(ip):
+    """seconds since the last WireGuard handshake with the PC (tailscale status), or None"""
+    try:
+        st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True,
+                                       timeout=5).stdout)
+        for p in (st.get("Peer") or {}).values():
+            if ip in (p.get("TailscaleIPs") or []):
+                hs = p.get("LastHandshake") or ""
+                if hs.startswith("0001"):
+                    return None
+                import datetime
+                t = datetime.datetime.fromisoformat(hs.replace("Z", "+00:00"))
+                return round((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds(), 1)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+TS_SOCK = "/run/tailscale/tailscaled.sock"
+
+
+def renew_link():
+    """Right after the wake, before lamina-stream sends anything: have Lamina Link renew its older
+    WireGuard sessions (our tailscaled's "lamina-wake", link/patches/0002). Go's monotonic clock
+    stops during a suspend, so the Lamina's WireGuard still thinks its session with the PC is as
+    young as at the sleep, while the PC, awake all along, drops a session at 180 s; the Lamina then
+    kept sending into a dropped session until its own timers ran out (CI runs 14-16: 5-17 s to the
+    picture after a 30 s sleep). For each session older than 120 s it starts a new handshake at once
+    (retried after 0.5 s, then every 1 s). Younger sessions are left alone: renewing every one
+    (?older=0, CI run 19) made the short sleeps slower, not faster."""
+    t = time.monotonic()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(2)
+            c.connect(TS_SOCK)
+            c.sendall(b"POST /localapi/v0/lamina-wake HTTP/1.0\r\n"
+                      b"Host: local-tailscaled.sock\r\nContent-Length: 0\r\n\r\n")
+            got = b""
+            while len(got) < 4096:
+                b = c.recv(4096)
+                if not b:
+                    break
+                got += b
+        head, _, body = got.decode("utf-8", "replace").partition("\r\n\r\n")
+        status = head.split(" ", 2)[1] if head.count(" ") >= 1 else "?"
+        mark(f"link: at the wake, older Lamina Link sessions renewed ({status}: {body.strip()[:80]}; "
+             f"{(time.monotonic() - t) * 1000:.0f} ms)")
+    except (OSError, IndexError) as e:
+        mark(f"link: at the wake, could not ask Lamina Link to renew its sessions ({type(e).__name__})")
+
+
+def nudge_link():
+    """right after the wake, ping the PC over Lamina Link so its path (direct or relay) is checked
+    again at once instead of when the first packets of the stream find it stale; the answer (how
+    long, which path) goes to the markers: a slow resume shows whether Lamina Link was the wait"""
+    try:
+        ip = open(RUN + "/link-host").read().split()[0]
+    except (OSError, IndexError):
+        return
+
+    def handshake():
+        return handshake_age(ip)
+
+    def ping():
+        t = time.monotonic()
+        mark(f"link: at the wake, last WireGuard handshake with the PC {handshake()} s ago")
+        try:
+            r = subprocess.run(["tailscale", "ping", "-c", "1", "--until-direct=false", "--timeout", "3s", ip],
+                               capture_output=True, text=True, timeout=12)
+            first = next((l for l in r.stdout.splitlines() if l.startswith("pong")), "")
+            mark(f"link: after the wake, the PC answered a Lamina Link ping in {(time.monotonic() - t) * 1000:.0f} ms"
+                 + (f" ({first.split(' in ')[-1].strip()}, {first.split(' via ')[-1].split(' in ')[0].strip()})" if first
+                    else f" (no answer: {(r.stdout + r.stderr).strip().splitlines()[-1][:80] if (r.stdout + r.stderr).strip() else 'nothing'})"))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            mark(f"link: after the wake, no Lamina Link ping answer ({type(e).__name__})")
+        for after in (3, 8):                               # does a new handshake come, and when
+            time.sleep(after - (3 if after == 8 else 0))
+            mark(f"link: {after} s after the wake, last WireGuard handshake with the PC {handshake()} s ago")
+    threading.Thread(target=ping, daemon=True).start()
+
+
+def sleep_now():
+    t0 = time.monotonic()
+    say("sleep")
+    pc = threading.Thread(target=tell_pc, daemon=True)
+    pc.start()
+    if session() == "streaming":                       # lamina-stream stops it and covers the screen
+        while session() != "sleeping" and time.monotonic() - t0 < 1.5:
+            time.sleep(0.02)
+    pc.join(max(0.0, 1.6 - (time.monotonic() - t0)))
+    wl = keep_wifi_up()
+    mark(f"lid: going to sleep ({(time.monotonic() - t0) * 1000:.0f} ms after the lid closed, stream {session() or 'idle'})"
+         + (f"; {wl}" if wl else ""))
+    t1 = time.clock_gettime(time.CLOCK_BOOTTIME)          # (counts the time asleep, unlike monotonic)
+    try:
+        with open("/sys/power/state", "w") as f:       # returns once the machine is awake again
+            f.write("mem")
+        ok = "slept"
+    except OSError as e:
+        ok = f"could not sleep ({e})"
+    renew_link()
+    say("awake")
+    nudge_link()
+    mark(f"lid: awake ({ok} {time.clock_gettime(time.CLOCK_BOOTTIME) - t1:.1f} s; "
+         f"mem_sleep {open('/sys/power/mem_sleep').read().strip() if os.path.exists('/sys/power/mem_sleep') else '?'})")
+
+
+def battery_now(c):
+    """(percent, status) of the battery, or None (no battery: on mains for good)"""
+    sim = c.get("LAMINA_BATTERY_SIM", "")
+    if sim:
+        try:
+            w = open(sim).read().split()
+            return int(w[0]), (w[1] if len(w) > 1 else "Discharging").capitalize()
+        except (OSError, ValueError, IndexError):
+            return None
+    for d in sorted(glob.glob("/sys/class/power_supply/*")):
+        try:
+            if open(d + "/type").read().strip() != "Battery":
+                continue
+            return int(open(d + "/capacity").read()), open(d + "/status").read().strip()
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def backlight(c):
+    sim = c.get("LAMINA_BACKLIGHT_SIM", "")
+    found = [sim] if sim else sorted(glob.glob("/sys/class/backlight/*"))
+    return found[0] if found and os.path.exists(found[0] + "/brightness") else ""
+
+
+def last_input_us():
+    for p in glob.glob("/run/lamina-kiosk/lamina/input") + glob.glob("/run/user/*/lamina/input"):
+        try:
+            return int(open(p).read().split()[0])
+        except (OSError, ValueError, IndexError):
+            pass
+    return 0
+
+
+def battery_loop():
+    """battery saver for lamina-stream, and dimming when idle on battery"""
+    c = conf()
+    mode = c.get("LAMINA_SAVER", "auto")
+    at = int(c.get("LAMINA_SAVER_AT", "20") or 20)
+    dim_after = int(c.get("LAMINA_DIM_AFTER", "60") or 60)
+    dim_level = int(c.get("LAMINA_DIM_LEVEL", "30") or 30)
+    saver, said, dimmed_from, warned = False, "", None, set()
+    bl = backlight(c)
+    while True:
+        b = battery_now(c)
+        on_battery = b is not None and b[1] == "Discharging"
+        if mode == "on":
+            saver = True
+        elif mode == "off" or b is None:
+            saver = False
+        elif on_battery and b[0] <= at:
+            saver = True
+        elif not on_battery or b[0] >= at + 5:
+            saver = False
+        line = f"{b[0] if b else -1} {b[1] if b else 'none'} {1 if saver else 0}"
+        if line != said:
+            tmp = RUN + "/battery.tmp"
+            with open(tmp, "w") as f:
+                f.write(line + "\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, RUN + "/battery")
+            if b is not None and (not said or said.split()[2] != line.split()[2]):
+                mark(f"battery: {b[0]}% {b[1].lower()}, saver {'on' if saver else 'off'}")
+            said = line
+        if b is not None and on_battery:
+            for lvl in (10, 5):                     # the label for these waits for its approved design
+                if b[0] <= lvl and lvl not in warned:
+                    warned.add(lvl)
+                    mark(f"battery: {lvl}% or less")
+        else:
+            warned.clear()
+        # dim when idle on battery; any key or mouse brings it back at once
+        if bl:
+            idle = last_input_us()
+            idle_s = (time.monotonic_ns() // 1000 - idle) / 1e6 if idle else 0
+            try:
+                if dimmed_from is None and on_battery and idle and idle_s >= dim_after:
+                    cur = int(open(bl + "/brightness").read())
+                    mx = int(open(bl + "/max_brightness").read())
+                    low = max(1, mx * dim_level // 100)
+                    if cur > low:
+                        open(bl + "/brightness", "w").write(str(low))
+                        dimmed_from = cur
+                        mark(f"battery: dimmed after {idle_s:.0f} s idle ({cur} -> {low})")
+                elif dimmed_from is not None and (not on_battery or idle_s < dim_after):
+                    open(bl + "/brightness", "w").write(str(dimmed_from))
+                    mark(f"battery: brightness back ({dimmed_from})")
+                    dimmed_from = None
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.5 if dimmed_from is not None else 2)
+
+
+def battery_guard():
+    while True:
+        try:
+            battery_loop()
+        except Exception as e:  # noqa: BLE001 (the battery part must never take the lid down)
+            mark(f"battery: error {type(e).__name__}: {e}")
+            time.sleep(10)
+
+
+def hold_lid():
+    """logind leaves the lid to us while this inhibitor lives (it ends with us: our child, and
+    PR_SET_PDEATHSIG)"""
+    try:
+        return subprocess.Popen(["systemd-inhibit", "--what=handle-lid-switch", "--mode=block",
+                                 "--who=lamina-power", "--why=Lamina sleeps and resumes on the lid itself",
+                                 "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                preexec_fn=lambda: __import__("ctypes").CDLL(None).prctl(1, 9))
+    except OSError as e:
+        mark(f"lid: could not hold logind's lid handling ({e})")
+        return None
+
+
+def main():
+    threading.Thread(target=battery_guard, daemon=True).start()
+    if conf().get("LAMINA_LID_SLEEP", "on") == "off":
+        mark("lid: sleeping on lid close is off")
+        while True:
+            time.sleep(3600)
+    hold_lid()
+    global seq
+    state, seq = last_said()                   # restarted? carry on counting (lamina-stream compares)
+    if state == "sleep":                       # we died between "sleep" and "awake": it is awake now
+        say("awake")
+    fds = {}
+    last_scan = 0.0
+    while True:
+        if time.monotonic() - last_scan > 3:           # lid devices can appear later (and in tests)
+            last_scan = time.monotonic()
+            for dev in lid_devices():
+                if dev not in fds:
+                    try:
+                        fds[dev] = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                        mark(f"lid: watching {dev} ({'closed' if lid_closed(fds[dev]) else 'open'})")
+                    except OSError as e:
+                        mark(f"lid: cannot open {dev}: {e}")
+        if not fds:
+            time.sleep(3)
+            continue
+        r, _, _ = select.select(list(fds.values()), [], [], 3)
+        for fd in r:
+            try:
+                data = os.read(fd, EVENT.size * 64)
+            except OSError:
+                for k, v in list(fds.items()):
+                    if v == fd:
+                        os.close(fd); del fds[k]
+                continue
+            closed = None
+            for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                _, _, typ, code, value = EVENT.unpack_from(data, i)
+                if typ == EV_SW and code == SW_LID:
+                    closed = bool(value)
+            if closed is None:
+                continue
+            if not closed:
+                mark("lid: opened")
+                continue
+            mark("lid: closed")
+            if docked():
+                mark("lid: an outside screen is in use: staying awake")
+                continue
+            for _ in range(20):                           # woke up with the lid still shut: back to sleep
+                sleep_now()
+                time.sleep(2)
+                if not lid_closed(fd):
+                    break
+                mark("lid: still closed after waking, sleeping again")
+
+
+if __name__ == "__main__":
+    main()

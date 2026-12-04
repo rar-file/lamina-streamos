@@ -1,0 +1,12 @@
+# The lid: closed = the PC locks itself and this laptop sleeps; opened = straight back into the
+# PC's session. And the battery: the battery saver and dimming. (lamina-power; it holds logind's
+# own lid handling off while it runs.) A unit of the Lamina layer: layer-boot links it into
+# /run/systemd/system and starts it (units/start.list).
+[Unit]
+Description=StreamOS: the lid (sleep on close, instant resume on open) and the battery saver
+After=lamina-override.service systemd-udevd.service systemd-logind.service
+
+[Service]
+ExecStart=/opt/lamina/libexec/lamina-power
+Restart=always
+RestartSec=2

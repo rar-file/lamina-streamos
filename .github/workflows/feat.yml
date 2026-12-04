@@ -1,0 +1,245 @@
+name: features
+
+# The client features on v0.7 (v0.7.4: lid, switched off, line check, battery saver; the features
+# agent's branch feat/client-v07). Started by a push to that branch only.
+#   image                the StreamOS disk built from this branch (build.sh) WITHOUT any Lamina Link
+#                        key; kept in the Actions cache (never uploaded), rebuilt only when the
+#                        OS, engine or link sources change
+#   lid-lock-resume-off  lock on lid close and when the Lamina vanishes, sleep + instant resume,
+#                        switched off and back on; then line check, battery saver + dimming, 4G
+#                        backup; then the hotel Wi-Fi login page. The "PC" is a real Sunshine on
+#                        the runner (software x264, a virtual screen with a clock) behind
+#                        lamina-hostlink (Linux build), all on a THROWAWAY Lamina Link (Headscale
+#                        in a container on the runner; never production)
+#   lamina-host          Lamina Host for Linux (Sunshine 63d35f7 + host/sunshine-patches, with
+#                        symbols), kept in the Actions cache; the lid job's "lamina" leg uses it
+#   cloud-pc             our own cloud PC: a Linux Mint (Cinnamon) VM with Sunshine (x264, no GPU)
+#                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
+on:
+  push:
+    branches: [feat/client-v07]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: have
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Enable KVM
+        if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        if: steps.have.outputs.cache-hit != 'true'
+        timeout-minutes: 12
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get $APT update && timeout 360 sudo apt-get $APT install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 apt-utils xz-utils && break
+            sleep 5
+          done
+          sudo apt-get remove -y passt || true
+      - name: Go caches (Lamina Link build)
+        if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: dl/gocache
+          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
+          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: Build the image (no Lamina Link key inside)
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          LAMINA_HOST: 192.0.2.1
+          LAMINA_LABEL: your PC
+          LAMINA_RES: 1280x720
+          LAMINA_FPS: "30"
+          LAMINA_BITRATE: "10000"
+          GO_CACHE: dl/gocache
+        run: |
+          bash build/build.sh
+          grep -E "WARN" work/provision.log | head -20 || true
+          ls -la work/lamina.qcow2 work/link/out/
+          python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+
+  lamina-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=lamina-host-deb-${{ hashFiles('host/sunshine-patches/**', 'build/build_lamina_host_linux.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: deb
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/restore@v4
+        if: steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: dl/ccache-host
+          key: lamina-host-ccache-${{ github.sha }}
+          restore-keys: lamina-host-ccache-
+      - name: Build Lamina Host for Linux (Sunshine 63d35f7 + our patches)
+        if: steps.deb.outputs.cache-hit != 'true'
+        run: bash build/build_lamina_host_linux.sh
+      - uses: actions/cache/save@v4
+        if: always() && steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: dl/ccache-host
+          key: lamina-host-ccache-${{ github.sha }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
+        if: steps.deb.outputs.cache-hit != 'true'
+        with:
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
+          key: ${{ steps.key.outputs.key }}
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        run: python3 build/no_secrets.py dl/lamina-host.deb
+      - uses: actions/upload-artifact@v4
+        if: steps.nosecrets.outcome == 'success'
+        with:
+          # Lamina Host for Linux (GPL-3.0: Sunshine 63d35f7 + host/sunshine-patches, sources public)
+          name: lamina-host-linux-deb
+          path: dl/lamina-host.deb
+          retention-days: 14
+
+  lid-lock-resume-off:
+    needs: [image, lamina-host]
+    # the stock leg runs even when the Lamina Host build failed (its leg then stops at the cache)
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    # the PC: Sunshine 2026.914 as released ("stock"), and Lamina Host (the same + our patches,
+    # with symbols); both with PulseAudio, like the cloud PC
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [stock, lamina]
+    name: lid-lock-resume-off (${{ matrix.host }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner
+        run: nproc; free -m; df -h / | tail -1
+      - uses: actions/cache/restore@v4
+        if: matrix.host == 'lamina'
+        with:
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
+          key: ${{ needs.lamina-host.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils gdb tcpdump python3-cryptography && break
+            sleep 5
+          done
+      - name: Throwaway Lamina Link (Headscale, production version)
+        run: bash build/ci_headscale.sh start
+      - name: Sunshine on the runner (the PC; the owner's release, 2026.914)
+        run: |
+          SUN_HOST=${{ matrix.host }} bash build/ci_sunshine.sh install
+          P=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
+          echo "::add-mask::$P"
+          echo "SUN_PASS=$P" >> "$GITHUB_ENV"
+      - name: Start the PC side (Sunshine, lamina-hostlink with lock on leave)
+        run: |
+          SUN_SOUND=pulse bash build/ci_sunshine.sh start
+          # every Lamina -> PC control packet (hostlink -> Sunshine on lo), for ctl_tagcheck.py; never uploaded
+          sudo sh -c 'nohup tcpdump -i lo -n -s 400 -U -w work/ctl.pcap "udp dst port 47999" > work/tcpdump.log 2>&1 &' 
+          mkdir -p out/feat work/hl
+          printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/hl/key
+          printf '#!/bin/sh\necho "locked $(date +%%T.%%N)" >> %s/out/feat/locks.txt\n' "$PWD" > work/ci_lock.sh
+          chmod +x work/ci_lock.sh
+          nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
+            -authkey-file work/hl/key -stats "" -target 127.0.0.1 -lock-cmd "$PWD/work/ci_lock.sh" \
+            -log-conns -log "$PWD/out/feat/hostlink.log" > out/feat/hostlink.stderr 2>&1 &
+          for i in $(seq 60); do grep -q "on Lamina Link as" out/feat/hostlink.log 2>/dev/null && break; sleep 1; done
+          cat out/feat/hostlink.log
+          (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)
+          (python3 build/sunshine_health.py out/feat/sunshine-health.log out/feat/sunshine-stacks.txt > /dev/null 2>&1 &)
+      - name: "Feature test: lid (lock + sleep + instant resume), switched off and back on, vanished"
+        run: |
+          (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
+          sudo python3 build/feattest.py work/lamina.qcow2 out/feat --override work/override-feat.conf \
+            --admin "env HS='bash build/ci_headscale.sh hs' bash link/lamina-link-admin" \
+            --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 120
+      - name: "Feature test: line check on a bloated line, battery saver + dimming, 4G backup (two network cards)"
+        if: success() || failure()
+        run: |
+          pkill -f acceptpin.py || true
+          (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
+          (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
+          sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf --pcap work/ctl.pcap
+      - name: Logs
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" out || true
+          rm -f out/feat/*.sock
+          bash build/ci_headscale.sh logs 150 > out/feat/headscale.log 2>&1 || true
+          cp work/sunshine/*.log out/feat/ 2>/dev/null || true
+          # which control packets failed Sunshine's tag check and why (uses the session keys in the
+          # log and the capture, both kept on the runner)
+          sudo pkill tcpdump || true; sleep 1
+          sudo chmod a+r work/ctl.pcap 2>/dev/null || true
+          python3 build/ctl_tagcheck.py work/ctl.pcap work/sunshine/sunshine.log > out/feat/ctl-tagcheck.txt 2>&1 || true
+          tail -30 out/feat/ctl-tagcheck.txt || true
+          # Sunshine's debug log prints each pairing step's values and each session's key: not uploaded
+          sed -i -E '/ (salt|clientchallenge|serverchallengeresp|clientpairingsecret|clientcert|serverchallenge|pairingsecret|rikey|rikeyid) -- /d; /BEGIN CERTIFICATE/,/END CERTIFICATE/d' out/feat/sunshine.log 2>/dev/null || true
+          bash build/ci_headscale.sh hs nodes list > out/feat/nodes.txt 2>&1 || true
+          tail -40 out/feat/hostlink.log || true
+      - name: "No secrets in anything that is uploaded (public repo): no Lamina Link key (not even the throwaway ones), no password"
+        id: nosecrets
+        if: always()
+        env:
+          NO_SECRETS_VARS: SUN_PASS
+        run: python3 build/no_secrets.py out/feat
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
+        with:
+          name: feat-${{ matrix.host }}
+          path: out/feat/
+          retention-days: 14
+
