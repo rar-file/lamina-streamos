@@ -47,6 +47,7 @@ func main() {
 	keyFile := flag.String("authkey-file", "", "file holding LAMINA_LINK_HOST_KEY=<pre-auth key> (only needed to join the first time)")
 	target := flag.String("target", "127.0.0.1", "where Sunshine listens")
 	portOffset := flag.Int("port-offset", 0, "Sunshine's ports are the standard ones plus this (a second Sunshine with a different base port)")
+	udpPort := flag.Int("link-port", 0, "the UDP port Lamina Link (WireGuard) uses on this machine; 0 = any. A fixed one can be forwarded by the router, so Laminas reach this PC directly instead of through a relay")
 	alsoOffset := flag.Int("also-offset", 0, "also forward a second Sunshine on the standard ports plus this (e.g. 100: the PC's second screen for a Lamina's monitor)")
 	logFile := flag.String("log", "", "log file (default: <dir>/../hostlink.log)")
 	verbose := flag.String("verbose", "", "also write tsnet's own log to this file")
@@ -95,6 +96,7 @@ func main() {
 		Hostname:   *name,
 		ControlURL: *server,
 		AuthKey:    readKey(*keyFile),
+		Port:       uint16(*udpPort),
 		Logf:       func(string, ...any) {}, // tsnet's own chatter stays out of our log (see -verbose)
 		UserLogf:   log.Printf,
 	}
