@@ -81,6 +81,7 @@ LOCKARGS=(-lock-on-leave=false)
 while true; do
     lamina-hostlink -dir "$ID/hostlink" -hostname "$PC_NAME" -login-server "$LINK_SERVER" \
         -authkey-file /run/lamina/key -stats 127.0.0.1:47901 -target 127.0.0.1 "${LOCKARGS[@]}" \
+        -mode-cmd "/opt/lamina/res.sh mode" \
         -log "$ID/hostlink.log" > /var/log/lamina/hostlink.stderr 2>&1
     log "lamina-hostlink ended ($?), again in 5 s"
     sleep 5

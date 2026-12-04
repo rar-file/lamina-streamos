@@ -60,6 +60,9 @@ func main() {
 	sunCA := flag.String("sunshine-ca", "", "Sunshine's config/credentials/cacert.pem, to pin its web API's TLS")
 	lockOn := flag.Bool("lock-on-leave", true, "lock this PC when its Lamina's lid closes, or when a Lamina that was streaming is gone for -lock-after")
 	lockAfter := flag.Duration("lock-after", 20*time.Second, "how long a streaming Lamina may be silent before this PC locks")
+	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
+	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
+	vddInstance := flag.String("vdd-instance", "", "(Windows) the virtual display's PnP instance id, restarted after a new mode")
 	lockCmd := flag.String("lock-cmd", "", "lock with this command instead (no shell), e.g. \"loginctl lock-sessions\" on a Linux PC")
 	tryWindow := flag.Bool("try-window", false, "show the pairing window once with the demo pattern 101011100 (top row: left and right; middle: centre and right; bottom: left), print the result, exit")
 	flag.Parse()
@@ -188,7 +191,8 @@ func main() {
 			return laminaCaller(ctx, lc, remote)
 		}})
 		isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
-		mux.Handle("/v1/line/", &lineHandler{caller: isLamina}) // line check: throughput
+		mux.Handle("/v1/line/", &lineHandler{caller: isLamina})                                // line check: throughput
+		mux.Handle("/v1/mode", newModeHandler(isLamina, *modeCmd, *vddSettings, *vddInstance)) // the Lamina's exact screen mode
 		if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
 			log.Printf("line check: udp %d: %v", linePort, err)
 		} else { // line check: round trips
