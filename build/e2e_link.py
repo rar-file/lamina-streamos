@@ -296,7 +296,9 @@ try:
                 cur_size = size
                 continue
             cur_size = size
-            hold(4)
+            # Sunshine keeps sending the previous session's stream for ~10 s after a restart:
+            # measure only once it has stopped
+            hold(15)
         say(f"PACKETS {size}: measuring {a.hold} s")
         b = snap(f"p{size}a")
         tb = now()
