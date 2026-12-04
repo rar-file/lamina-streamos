@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh', 'build/build_extras.sh', 'build/current_base.sh', 'build/extras/**') }}-x2" >> "$GITHUB_OUTPUT"
+        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh', 'build/build_extras.sh', 'build/current_base.sh', 'build/extras/**') }}-x3-${{ hashFiles('.github/workflows/feat.yml') }}" >> "$GITHUB_OUTPUT"
       - id: have
         uses: actions/cache/restore@v4
         with:
