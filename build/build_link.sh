@@ -14,7 +14,13 @@ mkdir -p dl work
 [ -f dl/tailscale-src.zip ] || curl -fsSL -o dl/tailscale-src.zip "https://proxy.golang.org/tailscale.com/@v/v${TS_VER}.zip"
 echo "$TS_ZIP_SHA256  dl/tailscale-src.zip" | sha256sum -c -
 rm -rf work/link && mkdir -p work/link/out
-docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -euxo pipefail -c '
+# GO_CACHE=<folder>: keep Go's module and build caches there (CI restores it between runs)
+CACHE_ARGS=()
+if [ -n "${GO_CACHE:-}" ]; then
+    mkdir -p "$GO_CACHE/mod" "$GO_CACHE/build"
+    CACHE_ARGS=(-v "$(cd "$GO_CACHE" && pwd):/gocache" -e GOMODCACHE=/gocache/mod -e GOCACHE=/gocache/build)
+fi
+docker run --rm -e TS_VER="$TS_VER" "${CACHE_ARGS[@]}" -v "$PWD:/repo" -w /repo golang:1.27 bash -euxo pipefail -c '
   apt-get update -qq && apt-get install -y -qq unzip patch >/dev/null
   mkdir -p /tmp/ts && unzip -q dl/tailscale-src.zip -d /tmp/ts
   SRC=/tmp/ts/tailscale.com@v$TS_VER
@@ -32,5 +38,6 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink .   # a Linux PC (cloud PC, CI)
   rm -rf tailscale-src
   chmod -R a+rwX /repo/work/link
+  [ ! -d /gocache ] || chmod -R a+rwX /gocache
 '
 ls -la work/link/out

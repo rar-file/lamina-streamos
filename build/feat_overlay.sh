@@ -32,7 +32,7 @@ if [ -d work/me-root/usr/local ]; then
     sudo chroot "$M" sh -c 'for f in /usr/local/bin/moonlight /usr/local/lib/*.so*; do ldd "$f" | grep "not found" && exit 1; done; true'
 fi
 # our scripts and units
-sudo install -m 0755 guest/lamina-link guest/lamina-power "$M/usr/lib/lamina/"
+sudo install -m 0755 guest/lamina-link guest/lamina-power guest/lamina-linecheck "$M/usr/lib/lamina/"
 sudo install -m 0644 guest/lamina-power.service "$M/etc/systemd/system/"
 sudo ln -sf /etc/systemd/system/lamina-power.service "$M/etc/systemd/system/multi-user.target.wants/lamina-power.service"
 # the lid is lamina-power's (logind would announce the sleep and NetworkManager would take the
@@ -40,7 +40,7 @@ sudo ln -sf /etc/systemd/system/lamina-power.service "$M/etc/systemd/system/mult
 sudo install -d "$M/etc/systemd/logind.conf.d"
 printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' |
     sudo tee "$M/etc/systemd/logind.conf.d/91-lamina-lid.conf" >/dev/null
-sudo python3 -m py_compile "$M/usr/lib/lamina/lamina-power"
+sudo python3 -m py_compile "$M/usr/lib/lamina/lamina-power" "$M/usr/lib/lamina/lamina-linecheck"
 sudo rm -rf "$M/usr/lib/lamina/__pycache__"
 bash -n guest/lamina-link
 ls -la "$M/usr/lib/lamina" "$M/usr/local/bin"

@@ -51,15 +51,19 @@ jobs:
         run: cd img && sha256sum -c ./*.sha256 && xz -d -T0 ./*.img.xz && ls -la
       - name: Engine with this branch's patches (debian:trixie container)
         run: bash build/build_me.sh
-      - name: Lamina Link binaries (+ Lamina Host's Go tests, incl. lock on leave)
-        run: bash build/build_link.sh
+      - name: Go caches (Lamina Link build)
+        uses: actions/cache@v4
+        with:
+          path: dl/gocache
+          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
+          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: "Lamina Link binaries (+ Lamina Host's Go tests: pairing, lock on leave, line check)"
+        run: GO_CACHE=dl/gocache bash build/build_link.sh
       - name: Lay this branch over the image
         run: sudo bash build/feat_overlay.sh img/*.img
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
-      - name: Sunshine on the runner (the PC)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Sunshine on the runner (the PC; the owner's release, 2026.914)
         run: |
           bash build/ci_sunshine.sh install
           echo "SUN_PASS=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')" >> "$GITHUB_ENV"
@@ -82,6 +86,12 @@ jobs:
           sudo python3 build/feattest.py img/*.img out/feat --override work/override-feat.conf \
             --admin "env HS='bash build/ci_headscale.sh hs' bash link/lamina-link-admin" \
             --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 30
+      - name: "Feature test: line check on a bloated line, battery saver + dimming, 4G backup (two network cards)"
+        run: |
+          pkill -f acceptpin.py || true
+          (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
+          (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
+          sudo python3 build/feattest_net.py img/*.img out/feat --override work/override-net.conf
       - name: Logs
         if: always()
         run: |
@@ -120,7 +130,7 @@ jobs:
       - name: Linux Mint 22.3 Cinnamon ISO
         run: |
           mkdir -p dl
-          curl -fsSL -o dl/mint.iso https://mirrors.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o dl/mint.iso https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
           echo "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4  dl/mint.iso" | sha256sum -c -
           xorriso -indev dl/mint.iso -ls /casper 2>/dev/null | head -20 || true
           xorriso -osirrox on -indev dl/mint.iso -extract /boot/grub/grub.cfg dl/grub.cfg 2>/dev/null && grep -m3 linux dl/grub.cfg || true
@@ -139,17 +149,18 @@ jobs:
           path: img
       - name: Unpack
         run: cd img && sha256sum -c ./*.sha256 && xz -d -T0 ./*.img.xz && ls -la
+      - name: Go caches (Lamina Link build)
+        uses: actions/cache@v4
+        with:
+          path: dl/gocache
+          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
+          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
       - name: Lamina Link binaries (lamina-hostlink for Linux)
-        run: bash build/build_link.sh
+        run: GO_CACHE=dl/gocache bash build/build_link.sh
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
-      - name: Sunshine package for the cloud PC
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/LizardByte/Sunshine/releases/latest |
-                python3 -c 'import json,sys; r=json.load(sys.stdin); print(next(a["browser_download_url"] for a in r["assets"] if a["name"]=="sunshine-ubuntu-24.04-amd64.deb"))')
-          echo "$url"; curl -fsSL -o dl/sunshine.deb "$url"
+      - name: Sunshine package for the cloud PC (the owner's release, 2026.914)
+        run: bash build/get_sunshine.sh
       - name: "Make the cloud PC (lamina-cloudpc disks)"
         run: |
           printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/pc.key

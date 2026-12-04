@@ -10,10 +10,8 @@ W=$PWD/work/sunshine
 mkdir -p "$W"
 case "${1:-}" in
 install)
-    url=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN:-}" https://api.github.com/repos/LizardByte/Sunshine/releases/latest |
-          python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["tag_name"], file=sys.stderr); print(next(a["browser_download_url"] for a in r["assets"] if a["name"]=="sunshine-ubuntu-24.04-amd64.deb"))')
-    curl -fsSL -o "$W/sunshine.deb" "$url"
-    sudo apt-get install -y -qq --no-install-recommends "$W/sunshine.deb" xvfb x11-apps pulseaudio >/dev/null
+    bash "$(dirname "$0")/get_sunshine.sh"
+    sudo apt-get install -y -qq --no-install-recommends "$PWD/dl/sunshine.deb" xvfb x11-apps pulseaudio >/dev/null
     sunshine --version 2>/dev/null | head -2 || true
     ;;
 start)
@@ -23,7 +21,7 @@ start)
     sleep 1
     export DISPLAY=:99
     pulseaudio --start --exit-idle-time=-1 > "$W/pulse.log" 2>&1 || echo "no PulseAudio (no sound in the stream)"
-    xclock -update 1 -geometry 400x400+440+160 > /dev/null 2>&1 &   # something that changes every second
+    xclock -update 5 -geometry 400x400+440+160 > /dev/null 2>&1 &   # something that changes every 5 s
     C=$HOME/.config/sunshine
     mkdir -p "$C"
     cat > "$C/sunshine.conf" <<'EOF'

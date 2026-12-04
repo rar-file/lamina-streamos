@@ -1,0 +1,24 @@
+# feattest_net.py's settings for the test VM (the Lamina Link key is added by the workflow)
+LAMINA_LINK=on
+LAMINA_LINK_SERVER=http://10.0.2.2:8080
+LAMINA_HOST=192.0.2.1
+LAMINA_PC_LABEL=
+LAMINA_PIN=4242
+LAMINA_RES=1280x720
+LAMINA_SCREEN=1280x720
+LAMINA_FPS=30
+LAMINA_BITRATE=10000
+LAMINA_STATS_REPORT=off
+# the "Wi-Fi" card: 8 Mbit/s down, 5 up, a deep queue (bufferbloat, like the owner's line)
+LAMINA_TEST_SHAPE_DOWN=8mbit
+LAMINA_TEST_SHAPE_UP=5mbit
+LAMINA_TEST_SHAPE_QUEUE=300
+LAMINA_TEST_WIRED_IS_WIFI=1
+# a pretend battery and backlight (feat_test_root.sh); dim after 15 s idle; saver at 15 fps
+LAMINA_BATTERY_SIM=/run/lamina-test/battery
+LAMINA_BACKLIGHT_SIM=/run/lamina-test/backlight
+LAMINA_DIM_AFTER=15
+LAMINA_SAVER_FPS=15
+# on "4G": at most 3 Mbit/s; log every gap in the video
+LAMINA_METERED_BITRATE=3000
+LAMINA_GAP_LOG=1

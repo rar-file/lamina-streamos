@@ -100,7 +100,9 @@ EOF
     fi
     rm -f "$d/casper-rw.img"
     truncate -s "${OVERLAY_GB}G" "$d/casper-rw.img"
-    mkfs.ext4 -q -F -L casper-rw -d "$t" "$d/casper-rw.img"
+    # one partition from 1 MiB (casper looks for its "casper-rw" filesystem on partitions)
+    printf 'label: dos\nstart=2048, type=83\n' | sfdisk -q "$d/casper-rw.img"
+    mkfs.ext4 -q -F -L casper-rw -d "$t" -E offset=1048576 "$d/casper-rw.img" "$((OVERLAY_GB * 1024 * 1024 - 1024))k"
     rm -rf "$t"
     if [ ! -f "$d/id.img" ]; then
         truncate -s 512M "$d/id.img"
@@ -119,7 +121,7 @@ run() {   # NAME: QEMU in the foreground
     # shellcheck disable=SC2086
     exec qemu-system-x86_64 -name "lamina-cloudpc-$n" -machine q35,accel=kvm -cpu host -smp "$CPUS" -m "$RAM" \
         -kernel "$BASE/iso/vmlinuz" -initrd "$BASE/iso/initrd.lz" \
-        -append "boot=casper persistent noprompt quiet splash console=tty0 console=ttyS0,115200 ---" \
+        -append "boot=casper persistent username=mint hostname=lamina-$n noprompt quiet splash console=tty0 console=ttyS0,115200 ---" \
         -drive "file=$ISO,media=cdrom,readonly=on" \
         -drive "file=$d/casper-rw.img,if=virtio,format=raw" -drive "file=$d/id.img,if=virtio,format=raw" \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0 "${lan[@]}" \
