@@ -166,6 +166,63 @@ def keep_wifi_up():
     return ""
 
 
+def pc_ip():
+    try:
+        return open(RUN + "/link-host").read().split()[0]
+    except (OSError, IndexError):
+        return ""
+
+
+def handshake_age(ip):
+    """seconds since the last WireGuard handshake with the PC (tailscale status), or None"""
+    try:
+        st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True,
+                                       timeout=5).stdout)
+        for p in (st.get("Peer") or {}).values():
+            if ip in (p.get("TailscaleIPs") or []):
+                hs = p.get("LastHandshake") or ""
+                if hs.startswith("0001"):
+                    return None
+                import datetime
+                t = datetime.datetime.fromisoformat(hs.replace("Z", "+00:00"))
+                return round((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds(), 1)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def link_first():
+    """Right after the wake, before lamina-stream sends anything: when the WireGuard keys with the PC
+    are (nearly) expired (WireGuard drops a session older than 180 s), confirm the direct path first
+    with a Lamina Link ping. Otherwise the new handshake set off by the first packet can leave by a
+    stale route and wait for WireGuard's 5 s retry (CI run 15: keys 195 s old at the wake, handshake
+    after 4.6 s, picture back after 5.2 s). With fresh keys nothing waits."""
+    ip = pc_ip()
+    if not ip:
+        return
+    age = handshake_age(ip)
+    if age is not None and age < 150:
+        return
+    t = time.monotonic()
+    try:
+        pr = subprocess.Popen(["tailscale", "ping", "-c", "1", "--until-direct=false", "--timeout", "2s", ip],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        got = ""
+        while time.monotonic() - t < 2.5:                 # the first pong is enough (the CLI lingers)
+            r, _, _ = select.select([pr.stdout], [], [], 0.05)
+            if r:
+                line = pr.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("pong"):
+                    got = line.strip()
+                    break
+        mark(f"link: keys {age} s old at the wake: path checked before the stream "
+             f"({(time.monotonic() - t) * 1000:.0f} ms, {'pong' if got else 'no pong'})")
+    except OSError:
+        pass
+
+
 def nudge_link():
     """right after the wake, ping the PC over Lamina Link so its path (direct or relay) is checked
     again at once instead of when the first packets of the stream find it stale; the answer (how
@@ -176,21 +233,7 @@ def nudge_link():
         return
 
     def handshake():
-        """seconds since the last WireGuard handshake with the PC (tailscale status), or None"""
-        try:
-            st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True,
-                                           timeout=5).stdout)
-            for p in (st.get("Peer") or {}).values():
-                if ip in (p.get("TailscaleIPs") or []):
-                    hs = p.get("LastHandshake") or ""
-                    if hs.startswith("0001"):
-                        return None
-                    import datetime
-                    t = datetime.datetime.fromisoformat(hs.replace("Z", "+00:00"))
-                    return round((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds(), 1)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
-        return None
+        return handshake_age(ip)
 
     def ping():
         t = time.monotonic()
@@ -229,6 +272,7 @@ def sleep_now():
         ok = "slept"
     except OSError as e:
         ok = f"could not sleep ({e})"
+    link_first()
     say("awake")
     nudge_link()
     mark(f"lid: awake ({ok} {time.clock_gettime(time.CLOCK_BOOTTIME) - t1:.1f} s; "
