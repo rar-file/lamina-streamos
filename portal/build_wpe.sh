@@ -4,8 +4,9 @@
 # under /opt/lamina-portal. Only what a login page needs: HTML, CSS, JavaScript, forms, cookies,
 # TLS. Left out: video/audio (GStreamer), WebRTC, WebGL/WebXR, speech synthesis (flite), AVIF,
 # JPEG XL, colour management, WOFF2, XSLT, PDF.js, spell checking, accessibility (ATK), gamepads,
-# WebDriver, the Wayland/headless/legacy (libwpe) platforms, docs, introspection; JavaScript keeps
-# its JIT but not the top tier (FTL) or WebAssembly.
+# WebDriver, the remote inspector, the GPU process, the Wayland/headless/legacy (libwpe) platforms,
+# docs, introspection. (JavaScriptCore is left as WebKit builds it: turning off its top JIT tier or
+# WebAssembly does not compile in 2.54.)
 #
 # Output: work/wpe/lamina-portal-wpe-<arch>.tar.xz (the /opt/lamina-portal tree), work/wpe/size.txt
 #         (its size, and the Debian packages it needs that the base does not have, with their size)
@@ -43,8 +44,7 @@ docker run --rm -e WPE_VER="$WPE_VER" -e JOBS="${JOBS:-$(nproc)}" -v "$PWD:/repo
     -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF \
     -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_DRM=ON -DENABLE_WPE_PLATFORM_HEADLESS=OFF \
     -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_LEGACY_API=OFF -DENABLE_WPE_QT_API=OFF \
-    -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_FTL_JIT=OFF -DENABLE_WEBASSEMBLY=OFF -DENABLE_WEBASSEMBLY_BBQJIT=OFF \
-    -DENABLE_WEBASSEMBLY_OMGJIT=OFF -DENABLE_REMOTE_INSPECTOR=OFF -DENABLE_GPU_PROCESS=OFF -DENABLE_SAMPLING_PROFILER=OFF
+    -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_REMOTE_INSPECTOR=OFF -DENABLE_GPU_PROCESS=OFF
   cmake --build build -j"$JOBS"
   DESTDIR=/out cmake --install build --strip
   rm -rf /out/opt/lamina-portal/include /out/opt/lamina-portal/lib/pkgconfig /out/opt/lamina-portal/share/doc
