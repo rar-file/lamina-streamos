@@ -262,6 +262,27 @@ jobs:
           "capture at the Lamina's size ($want): $res"
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
 
+      - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
+        timeout-minutes: 16
+        run: |
+          $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          $want = @($env:CLIENT_RES) + ($env:CLIENT_RES_MORE -split ' ' | Where-Object { $_ })
+          $t0 = Get-Date
+          do {
+            $missing = @($want | Where-Object { -not (Select-String -Path $log -Pattern "Desktop resolution \[$_\]" -Quiet) })
+            if (-not $missing) { break }
+            Start-Sleep 10
+          } while (((Get-Date) - $t0).TotalMinutes -lt 14)
+          Select-String -Path $hl -Pattern 'mode: ' | Select-Object -Last 8 | ForEach-Object Line
+          Select-String -Path $log -Pattern 'Desktop resolution|Display refresh rate|Requested frame rate' | Select-Object -Last 12 | ForEach-Object Line
+          foreach ($r in $want) {
+            $cap = Select-String -Path $log -Pattern "Desktop resolution \[$r\]" -Quiet
+            $asked = Select-String -Path $hl -Pattern "asks $r@\d+: ok" -Quiet
+            "$r : the Lamina asked for it and the virtual display took it: $asked; Sunshine captured it: $cap"
+          }
+          if ($missing) { throw "never captured at: $($missing -join ', ')" }
+
       - name: "Pairing by pattern (info): Lamina Link answered and opened its window in the user's session"
         if: always()
         continue-on-error: true
@@ -343,7 +364,10 @@ jobs:
           (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=hw:Loopback,1,0\n' \
             "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$CLIENT_RES" > override.conf)
           ROOT=(); [ -f streamos/build/calls_test_root.sh ] && ROOT=(--root-script streamos/build/calls_test_root.sh)   # a test camera (vivid)
-          python3 streamos/build/vmtest.py usb/*.img out --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
+          # one disk for all starts below: this Lamina's identity (paired once) stays
+          IMG=$(ls "$PWD"/usb/*.img | head -1)
+          qemu-img create -q -f qcow2 -b "$IMG" -F raw client.qcow2
+          python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 1500 --res "$CLIENT_RES" --override override.conf "${ROOT[@]}" \
             --tag ci-host --pin-fallback --stream-samples 150 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
             || { rm -f override.conf; exit 1; }
@@ -358,6 +382,22 @@ jobs:
           assert not black, f"{len(black)} near-black samples: the capture went black"
           print("no sample was black (desktop, then the lock screen)")
           PY
+
+      - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          for R in $CLIENT_RES_MORE; do
+            (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+              "$CI_KEY" "$LINK_NAME" "$PIN" "$R" > override-size.conf)
+            python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$R" --override override-size.conf \
+              --tag "size-$R" --no-shots --stream-samples 20 \
+              --expect "streaming" --expect "screen: the PC's screen is now $R@" --expect "video: the PC sends $R, exactly this screen's size" \
+              || { rm -f override-size.conf; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; exit 1; }
+            rm -f override-size.conf
+            grep -h "display: \|screen: \|video: the PC sends" "out/size-$R-markers.log" | cut -c1-160
+          done
+          grep -h "screen: \|video: the PC sends" out/ci-host-markers.log | cut -c1-160
 
       - name: "No secrets in the client's results"
         id: nosecrets
