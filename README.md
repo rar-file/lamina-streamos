@@ -1,5 +1,16 @@
 # Lamina StreamOS v0
 
+> The current version is on the **`v0.7`** branch (updates, Lamina Link, pairing, Wi-Fi). This
+> `main` branch still holds the first prototype.
+>
+> **Licences:** the other projects' code keeps its own licence and notices.
+> - moonlight-embedded / moonlight-common-c (GPL-3.0) patches: `engine/patches` + `engine/NOTICE`
+> - Tailscale (BSD-3-Clause) patch: `link/` + `link/NOTICE`
+> - Sunshine (GPL-3.0) patches: `lamina-host` branch, `host/sunshine-patches/NOTICE`
+>
+> All three are on the newer branches. Lamina's own code has no licence yet; the owner will
+> decide.
+
 A tiny Debian 13 that boots straight into a full-screen remote-desktop stream of one PC
 (Moonlight client, the PC runs Sunshine) and is nothing else: no desktop, no menus, no shell.
 
