@@ -132,9 +132,13 @@ static int run(int port, bool make_camera) {
   if (make_camera) {
     HRESULT hr = MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
                                        MFVirtualCameraAccess_AllUsers, L"Lamina Cam", CLSID_LAMINA_CAM, nullptr, 0, &vcam);
-    if (SUCCEEDED(hr)) hr = vcam->Start(nullptr);
-    if (SUCCEEDED(hr)) logp("camera \"Lamina Cam\" is there for every app");
-    else logp("could not create the Lamina Cam camera (0x%08lX): Windows 11 and the registered LaminaCamSource.dll are needed", hr);
+    if (FAILED(hr)) {
+      logp("could not create the Lamina Cam camera (0x%08lX): Windows 11 and the registered LaminaCamSource.dll are needed", hr);
+    } else if (FAILED(hr = vcam->Start(nullptr))) {
+      logp("the Lamina Cam camera was created but would not start (0x%08lX); Windows' camera privacy setting must allow desktop apps", hr);
+    } else {
+      logp("camera \"Lamina Cam\" is there for every app");
+    }
   }
 
   Decoder dec;

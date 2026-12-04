@@ -62,6 +62,17 @@ jobs:
           "regsvr32 exit code: $($p.ExitCode)"
           Get-ChildItem 'HKLM:\SOFTWARE\Classes\CLSID\{273CF838-EA69-41B6-8ECF-73D08467AEB1}' -Recurse -ErrorAction SilentlyContinue | Select-Object Name
 
+      - name: "Camera privacy: let desktop apps use cameras (Windows 11's usual setting; a fresh Server denies)"
+        run: |
+          foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam',
+                         'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam',
+                         'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged') {
+            "$k was: $((Get-ItemProperty $k -Name Value -ErrorAction SilentlyContinue).Value)"
+            New-Item -Force $k | Out-Null
+            Set-ItemProperty $k -Name Value -Value Allow
+          }
+          Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' -ErrorAction SilentlyContinue | Format-List | Out-String -Width 200
+
       - name: "Lamina Cam end to end: lamina-cam.exe + a fake Lamina sending frames + a call app opening the camera"
         run: |
           python -m pip install --quiet pillow

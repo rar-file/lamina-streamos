@@ -36,7 +36,7 @@ int wmain(int argc, wchar_t **argv) {
     UINT32 len = 0;
     devs[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len);
     wprintf(L"  %ls\n", name ? name : L"?");
-    if (name && !wcscmp(name, L"Lamina Cam")) lamina = devs[i];
+    if (name && !wcsncmp(name, L"Lamina Cam", 10)) lamina = devs[i];   // Windows adds " (Windows Virtual Camera)"
     CoTaskMemFree(name);
   }
   if (!lamina) { printf("FAIL: no camera called Lamina Cam\n"); return 2; }
