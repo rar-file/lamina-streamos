@@ -216,7 +216,7 @@ jobs:
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 240 --res "$LAMINA_RES" --tag layercheck \
             --override work/override-shipped.conf --root-script build/layer_test_root.sh \
             --expect "every file after the first screen)" --expect "every file checked after the first screen" \
-            --expect "every file was clean at the last full check" --expect "lamina-test: stage 2: changed a file" \
+            --expect "unchanged since their last full check" --expect "lamina-test: stage 2: changed a file" \
             --expect "a file was changed (found after start)" --expect "can't be used (a file was changed)" \
             --expect "lamina-test: stage 4: final start"
           python3 - <<'PYORDER'
@@ -224,7 +224,7 @@ jobs:
           import re
           text = open("out/test/layercheck-markers.log", errors="replace").read()
           steps = ["every file after the first screen)", "every file checked after the first screen", "): clean",
-                   "lamina-test: stage 1 done", "every file was clean at the last full check",
+                   "lamina-test: stage 1 done", "every file after the first screen)", "unchanged since their last full check",
                    "lamina-test: stage 2: changed a file", "every file after the first screen)",
                    "a file was changed (found after start)", "lamina-test: stage 3 done",
                    "can't be used (a file was changed)", "lamina-test: stage 4: final start"]

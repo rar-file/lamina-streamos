@@ -5,7 +5,8 @@
 # Four starts of one test machine (the stage survives the restarts):
 #   1. the boot checks only the layer's signature and file list; every file's SHA-256 is checked
 #      after the first screen and found clean (a stamp is kept)  -> restart
-#   2. the stamp matches: no file is hashed at all; then one layer file is changed  -> restart
+#   2. after the first screen the stamp matches: no file is hashed at all; then one layer file is
+#      changed  -> restart
 #   3. the stamp no longer matches: every file is checked after the first screen, and the changed
 #      file is found  -> restart
 #   4. every file is checked BEFORE anything starts, the changed layer is refused
@@ -33,7 +34,7 @@ again() {
 }
 case $(cat $S 2>/dev/null || echo 1) in
 1) waitfor "every file checked after the first screen" && again 2 "stage 1 done" ;;
-2) waitfor "(read-only at /opt/lamina)" || exit 0
+2) waitfor "unchanged since their last full check" || exit 0
    v=$(cat /opt/lamina/VERSION)
    printf '# changed by CI test 9b\n' >> "/var/lib/lamina/layers/$v/etc/defaults.conf"
    again 3 "stage 2: changed a file of v$v" ;;

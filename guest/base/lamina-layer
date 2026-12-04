@@ -11,11 +11,11 @@
 #                               it carries the SHA-256 of SHA256SUMS ("files_sha256")
 # At every boot the chosen version is re-checked before anything of ours starts: signature, the
 # signed file list, nothing missing and nothing extra (a few ms). Every file's SHA-256 (the slow
-# part: ~0.4 s) is checked after our first screen instead, at idle priority, by
-# lamina-layer-verify.service (lamina-layer --deferred); a clean result is kept as a stamp in
-# /var/lib/lamina/update/verified/<version> (the signed file list's SHA-256 + every file's inode,
-# size and mtime), so a layer is hashed again only when a file was touched or the stamp is 7 days
-# old. If the deferred pass finds a changed file, the next boot checks every file BEFORE it starts
+# part: reading the whole layer, 0.1-0.4 s) is checked after our first screen instead, at idle
+# priority, by lamina-layer-verify.service (lamina-layer --deferred); a clean result is kept as a
+# stamp in /var/lib/lamina/update/verified/<version> (the signed file list's SHA-256 + every file's
+# inode, size and mtime), so a layer is hashed again only when a file was touched or the stamp is
+# 7 days old. If the deferred pass finds a changed file, the next boot checks every file BEFORE it starts
 # anything (as for a new layer) and goes back to the previous good version.
 # A version that fails is not used (rollback to the previous good one).
 # /opt/lamina is a read-only bind mount of the chosen folder, so nothing at runtime can change
@@ -110,7 +110,9 @@ if [ "${1:-}" = --deferred ]; then
     for _ in $(seq 240); do [ -e /run/lamina/ui/healthy ] && break; sleep 0.5; done
     t0=$(date +%s%N)
     signed=""
-    if check_layer "$L/$v"; then
+    if stamp_ok "$v"; then
+        mark "layer: v$v files unchanged since their last full check ($(( ($(date +%s%N) - t0) / 1000000 )) ms): not hashed again"
+    elif check_layer "$L/$v"; then
         stamp "$v"
         mark "layer: v$v every file checked after the first screen ($signed, $(wc -l < "$L/$v/SHA256SUMS") files, $(( ($(date +%s%N) - t0) / 1000000 )) ms): clean"
     else
@@ -124,19 +126,15 @@ if [ "${1:-}" = --deferred ]; then
     exit 0
 fi
 
-checked=""; full=""; clean=""
+checked=""; full=""
 valid() {   # version $1 is there and its files check out (each version is checked once per boot)
     [ -n "$1" ] && [ -d "$L/$1" ] || { why="it is not on disk"; return 1; }
     case " $checked " in *" $1 "*) return 0 ;; esac
-    local t0 ms mode=quick how
+    local t0 ms mode=quick how="signature and file list; every file after the first screen"
     t0=$(date +%s%N)
     signed=""
     if [ -e "$U/fullcheck" ]; then
         mode=full; how="every file (a file was changed since the last start)"
-    elif stamp_ok "$1"; then
-        clean="$clean $1"; how="signature and file list; every file was clean at the last full check"
-    else
-        how="signature and file list; every file after the first screen"
     fi
     check_layer "$L/$1" $mode || return 1
     ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -218,7 +216,7 @@ mark "layer: v$pick (read-only at /opt/lamina)"
 # screen (lamina-layer-verify.service)
 case " $full " in
     *" $pick "*) stamp "$pick"; rm -f "$U/fullcheck" ;;
-    *) case " $clean " in *" $pick "*) ;; *) echo "$pick" > /run/lamina/layer-verify ;; esac ;;
+    *) echo "$pick" > /run/lamina/layer-verify ;;
 esac
 # a layer may need a little setup of its own at boot (only volatile things, under /run)
 if [ -x /opt/lamina/libexec/layer-boot ]; then
