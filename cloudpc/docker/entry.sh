@@ -42,8 +42,10 @@ chmod 0666 /dev/uinput 2>/dev/null
 # system D-Bus, the screen
 mkdir -p /run/dbus && rm -f /run/dbus/pid && dbus-daemon --system --fork
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
-Xvfb :0 -screen 0 "${RES}x24" -nolisten tcp +extension GLX +extension RANDR > /var/log/lamina/xvfb.log 2>&1 &
+/usr/lib/xorg/Xorg :0 -config /etc/X11/lamina-dummy.conf -noreset -nolisten tcp -novtswitch -sharevts \
+    -logfile /var/log/lamina/xorg.log > /var/log/lamina/xorg.out 2>&1 &
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.2; done
+DISPLAY=:0 xrandr -s "$RES" 2>/dev/null || log "screen: no mode $RES"
 install -d -o "$U" -g "$U" -m 0700 /run/user/1000
 
 # the desktop and Sunshine, as the user (session.sh restarts Sunshine if it ends)

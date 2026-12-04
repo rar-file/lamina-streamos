@@ -21,6 +21,13 @@ COPY sunshine.deb /tmp/sunshine.deb
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/sunshine.deb \
  && rm -rf /var/lib/apt/lists/* /tmp/sunshine.deb
 
+# the screen: Xorg with the dummy driver (real 60 Hz modes; with Xvfb's rate-less modes Cinnamon's
+# compositor kept one core busy at idle); Mint's own artwork (wallpaper, themes, defaults)
+COPY xorg-dummy.conf /etc/X11/lamina-dummy.conf
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xserver-xorg-core xserver-xorg-video-dummy mint-artwork mint-cursor-themes \
+ && rm -rf /var/lib/apt/lists/*
+
 # the desktop user "mint", uid 1000 (the base image's own uid-1000 user is renamed)
 RUN u=$(getent passwd 1000 | cut -d: -f1); \
     if [ -n "$u" ] && [ "$u" != mint ]; then g=$(id -gn "$u"); usermod -l mint -d /home/mint -m "$u"; groupmod -n mint "$g"; fi; \
