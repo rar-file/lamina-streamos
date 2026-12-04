@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 12:17:51 +0000
+Subject: [PATCH] lamina-stream: let the PC set its screen to the Lamina's size
+ (no -nosops): Lamina Host's virtual display takes the Lamina's own resolution
+ and rate
+
+---
+ src/lamina/lm_kiosk.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 04ce7c1..5df3adb 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -874,8 +874,10 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   else if (!strcasecmp(codec_cfg, "AV1")) codec = "av1";
+   char keydir[512];
+   snprintf(keydir, sizeof(keydir), "%s", lm_env("LAMINA_KEYDIR", "/var/lib/lamina/client"));
++  /* no -nosops: the PC (Lamina Host with its virtual display) may set its screen to this Lamina's
++   * own size and rate; a plain Sunshine without display settings ignores it */
+   char *av[] = { "lamina-stream", "stream", "-app", (char *)lm_env("LAMINA_APP", "Desktop"), "-width", w, "-height", h,
+-                 "-fps", fps, "-bitrate", br, "-codec", (char *)codec, "-nosops", "-keydir", keydir, (char *)host, NULL };
++                 "-fps", fps, "-bitrate", br, "-codec", (char *)codec, "-keydir", keydir, (char *)host, NULL };
+   CONFIGURATION config;
+   config_parse((int)(sizeof(av) / sizeof(av[0])) - 1, av, &config);
+   config.stream.supportedVideoFormats = VIDEO_FORMAT_H264;

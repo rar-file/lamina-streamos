@@ -304,7 +304,7 @@ def hotkey_tests():
 
 
 if a.stream_samples:
-    want = [w for w in want if w[1] != "streaming"]      # never a picture of the PC's screen
+    want = [w for w in want if w[1] not in ("streaming", "paired")]   # never a picture of the PC's screen
 samples, stream_t0, next_sample = [], None, 0.0
 
 

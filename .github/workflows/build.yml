@@ -142,57 +142,60 @@ jobs:
           cat out/test/fakehost-pair.log
           grep -qx allowed out/test/pair/pair-results.txt
 
-      - name: "Test boot 9: updates: ignores a tampered manifest, takes v0.7.1 from a test feed, restarts into it; a broken v0.7.2 goes back to v0.7.1 by itself"
+      - name: "Test boot 9: updates: ignores a tampered manifest, takes the next version (V.1) from a test feed, restarts into it; a broken V.2 goes back to V.1 by itself"
         env:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: |
           pkill -f build/fakehost.py || true
-          rm -rf work/t071 work/t072 work/testfeed work/chk && mkdir -p work/testfeed out/test work/chk/0.7.0
+          V=$(cat guest/VERSION); G=$V.1; X=$V.2        # this image's version, a good next one, a broken one
+          rm -rf work/t071 work/t072 work/testfeed work/chk && mkdir -p work/testfeed out/test work/chk/$V
           # the boot-time file check (lamina-layer --check) on this build's own layer: good as built,
           # then a changed file, an added file and an edited file list must each be refused
-          tar -xJf work/layer/layer-0.7.0.tar.xz -C work/chk/0.7.0 && cp work/layer/manifest.json* work/chk/0.7.0/
+          tar -xJf work/layer/layer-$V.tar.xz -C work/chk/$V && cp work/layer/manifest.json* work/chk/$V/
           export LAMINA_UPDATE_KEY=guest/base/lamina-update.pub.pem
-          bash guest/base/lamina-layer --check work/chk/0.7.0 | tee /dev/stderr | grep -qx "ok (signed)"
-          echo x >> work/chk/0.7.0/etc/defaults.conf
-          ! bash guest/base/lamina-layer --check work/chk/0.7.0
-          tar -xJf work/layer/layer-0.7.0.tar.xz -C work/chk/0.7.0 etc/defaults.conf && touch work/chk/0.7.0/libexec/layer-boot
-          ! bash guest/base/lamina-layer --check work/chk/0.7.0
-          rm work/chk/0.7.0/libexec/layer-boot && sed -i '1s/^./0/' work/chk/0.7.0/SHA256SUMS
-          ! bash guest/base/lamina-layer --check work/chk/0.7.0
+          bash guest/base/lamina-layer --check work/chk/$V | tee /dev/stderr | grep -qx "ok (signed)"
+          echo x >> work/chk/$V/etc/defaults.conf
+          ! bash guest/base/lamina-layer --check work/chk/$V
+          tar -xJf work/layer/layer-$V.tar.xz -C work/chk/$V etc/defaults.conf && touch work/chk/$V/libexec/layer-boot
+          ! bash guest/base/lamina-layer --check work/chk/$V
+          rm work/chk/$V/libexec/layer-boot && sed -i '1s/^./0/' work/chk/$V/SHA256SUMS
+          ! bash guest/base/lamina-layer --check work/chk/$V
           unset LAMINA_UPDATE_KEY
           printf 'ci-test-link-key-not-a-real-key\n' > work/testfeed/link.key
-          # v0.7.1: the same layer, a new version number (and a fresh Lamina Link key on the feed)
+          # V.1: the same layer, a new version number (and a fresh Lamina Link key on the feed)
           cp -a work/layer-tree work/t071
           LINK_KEY_SHA256=$(sha256sum work/testfeed/link.key | cut -d' ' -f1) \
-            bash build/build_layer.sh pack work/t071 0.7.1 ci-test work/testfeed/071
-          # v0.7.2: deliberately broken (the kiosk can never start)
+            bash build/build_layer.sh pack work/t071 $G ci-test work/testfeed/071
+          # V.2: deliberately broken (the kiosk can never start)
           cp -a work/layer-tree work/t072
           printf '#!/bin/sh\necho "deliberately broken test layer" >&2\nexit 1\n' > work/t072/libexec/lamina-start
           rm -f work/t072/local/bin/moonlight && printf '#!/bin/sh\nexit 1\n' > work/t072/local/bin/moonlight
           chmod 0755 work/t072/libexec/lamina-start work/t072/local/bin/moonlight
-          bash build/build_layer.sh pack work/t072 0.7.2 ci-test work/testfeed/072
+          bash build/build_layer.sh pack work/t072 $X ci-test work/testfeed/072
           python3 build/testfeed.py 8099 out/test/testfeed.log work/testfeed/071 work/testfeed/072 work/testfeed/link.key > /dev/null 2>&1 &
           FEED=$!
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=10\nLAMINA_UPDATE_TEST_REBOOT=1\nLAMINA_UPDATE_HEALTH_SECONDS=45\n' > work/override-update.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 360 --res "$LAMINA_RES" --override work/override-update.conf \
             --tag update --update-test \
-            --expect "layer: v0.7.0 files checked (signed" --expect "(read-only at /opt/lamina)" \
-            --expect "update: running v0.7.0 (signed)" --expect "update: manifest signature bad, ignored" \
-            --expect "update: Lamina Link key refreshed" --expect "update: v0.7.1 ready" \
-            --expect "layer: trying v0.7.1" --expect "update note shown: Updated to v0.7.1" \
-            --expect "update: v0.7.1 confirmed (was v0.7.0)" --expect "update: v0.7.2 ready" \
-            --expect "layer: trying v0.7.2" --expect "layer: v0.7.2 failed its first start" \
-            --expect "layer: v0.7.2 did not bring up its first screen; back on v0.7.1" \
-            --expect "update: v0.7.2 skipped (it failed to start before)" || { kill $FEED; cat out/test/testfeed.log; exit 1; }
+            --expect "layer: v$V files checked (signed" --expect "(read-only at /opt/lamina)" \
+            --expect "update: running v$V (signed)" --expect "update: manifest signature bad, ignored" \
+            --expect "update: Lamina Link key refreshed" --expect "update: v$G ready" \
+            --expect "layer: trying v$G" --expect "update note shown: Updated to v$G" \
+            --expect "update: v$G confirmed (was v$V)" --expect "update: v$X ready" \
+            --expect "layer: trying v$X" --expect "layer: v$X failed its first start" \
+            --expect "layer: v$X did not bring up its first screen; back on v$G" \
+            --expect "update: v$X skipped (it failed to start before)" || { kill $FEED; cat out/test/testfeed.log; exit 1; }
           kill $FEED || true
           cat out/test/testfeed.log
-          python3 - <<'PYORDER'
+          V=$V G=$G X=$X python3 - <<'PYORDER'
           # the story must happen in this order (each line after the one before)
+          import os
+          V, G, X = os.environ["V"], os.environ["G"], os.environ["X"]
           text = open("out/test/update-markers.log", errors="replace").read()
-          steps = ["update: running v0.7.0", "update: manifest signature bad", "update: v0.7.1 ready",
-                   "layer: trying v0.7.1", "update: v0.7.1 confirmed",
-                   "update: v0.7.2 ready", "layer: trying v0.7.2", "layer: v0.7.2 failed its first start",
-                   "back on v0.7.1", "layer: v0.7.1", "update: v0.7.2 skipped"]
+          steps = [f"update: running v{V}", "update: manifest signature bad", f"update: v{G} ready",
+                   f"layer: trying v{G}", f"update: v{G} confirmed",
+                   f"update: v{X} ready", f"layer: trying v{X}", f"layer: v{X} failed its first start",
+                   f"back on v{G}", f"layer: v{G}", f"update: v{X} skipped"]
           pos = 0
           for st in steps:
               i = text.find(st, pos)
