@@ -294,3 +294,67 @@ image build.
   UI design first).
 - **VirtualBox** (`.ova`): made from the same disk with `VBoxManage` (host side): 2 vCPU, 2 GB,
   VMSVGA 128 MB, Intel HD Audio, USB tablet, NAT, BIOS.
+
+## The features of 4 Dec 2026 (branch feat/*; see the commits for details)
+
+- **Lock on leave** (`hostlink/presence.go`, Lamina Host): the PC locks itself when its Lamina's lid
+  closes (the Lamina says so: `POST /v1/lock` on tcp 47903, Lamina Link only, Laminas only) or
+  when a Lamina that was streaming sends nothing for 20 s. Never while another Lamina streams this
+  PC; a PC nobody streamed is never locked. Windows: `LockWorkStation` in the user's session (as a
+  service: the console session is disconnected, which also lands on the lock screen). Settings:
+  `-lock-on-leave` (default on), `-lock-after 20s`, `-lock-cmd` (e.g. `loginctl lock-sessions` on a
+  Linux PC). Go tests in `presence_test.go`.
+- **Lid: sleep and instant resume** (`guest/lamina-power`, engine patch 0006): lid closed ->
+  lamina-stream stops the stream cleanly and shows only the wordmark, the PC is told to lock,
+  and lamina-power suspends the laptop itself (logind's lid handling is off, so NetworkManager
+  never takes the network down around the sleep). Lid opened -> lamina-stream goes straight back
+  into the PC's session (`/resume` + stream setup, retried every 100 ms until the network is back;
+  no probe, no app list). Markers: `power: picture back <ms> after the wake`. `LAMINA_LID_SLEEP`.
+  With an outside monitor connected and the laptop's own panel present, the lid does nothing.
+- **Lost or stolen: switched off** (`link/lamina-link-admin`, `guest/lamina-link`):
+  `lamina-link-admin off NAME` expires the Lamina's node and the join key it used. The Lamina
+  then forgets its keys (Lamina Link, the image's join key, its pairing, saved Wi-Fi), reaches no
+  PC, and shows the approved "switched off" screen with Headscale's registration code;
+  `lamina-link-admin on CODE` lets it back in (it pairs again). The state survives restarts
+  (`/var/lib/lamina/switched-off`).
+- **Line check** (`guest/lamina-linecheck`, `hostlink/linecheck.go`): once per network, before
+  the first stream there, about 12 s over Lamina Link:
+  - down and up to the PC (4 TCP streams each);
+  - round trips while the line is idle and while it is busy (UDP echo on 47904): bufferbloat,
+    graded like Waveform.
+  It sets the network's starting bitrate and ceiling, and shows one line ("Your line: 48 Mbps,
+  stays quick when busy."). `LAMINA_LINECHECK`.
+- **4G backup** (engine patch 0007):
+  - Wi-Fi is preferred while both are up (NetworkManager's route metrics). When Wi-Fi drops, the
+    default route moves to 4G, Lamina Link roams with it and the stream carries on.
+  - On a metered network (NetworkManager's "metered": 4G modems, phone hotspots) the bitrate stays
+    under `LAMINA_METERED_BITRATE` (4000).
+  - 2-second labels "On 4G" / "Back on Wi-Fi".
+  - A real 4G modem needs `modemmanager` (and its APN set up) in the base image: not added yet.
+- **Battery saver** (`guest/lamina-power`, patch 0007):
+  - at 20 % on battery (`LAMINA_SAVER_AT`; `LAMINA_SAVER=auto/on/off`), bitrate under
+    `LAMINA_SAVER_BITRATE` (5000) and `LAMINA_SAVER_FPS` (30), the new frame rate at a still moment;
+  - idle on battery for `LAMINA_DIM_AFTER` (60 s), the screen dims to `LAMINA_DIM_LEVEL` (30 %),
+    and a key brings it back;
+  - labels "Battery saver on" and "Battery 10%. Plug in soon." / "... 5% ...".
+- **Hotel/cafe Wi-Fi login page** (`guest/lamina-portal`, `guest/lamina-portal-browser`, patch
+  0009). A plain-HTTP probe (`LAMINA_PORTAL_PROBE`, default Debian's
+  `http://network-test.debian.org/nm`) finds a login page in the way. It then opens by itself in
+  the approved frame: GTK 4 + WebKit under cage, as the user `lamina-portal` in its own session
+  on tty2. While it is open:
+  - nftables keeps that user from tailscale0, 100.64.0.0/10, fd7a:115c:a1e0::/48, LAMINA_HOST
+    and loopback;
+  - the unit hides our state.
+  It closes once the probe gets its answer (or with Esc). Cost: about +350 MB installed
+  (python3-gi + gir1.2-webkit-6.0). This belongs in the base image, not the updatable layer.
+- **The 2-second labels** are thinner (owner, 4 Dec): 20 px pixel text on a 32 px plate at 1080p
+  (30 px from 1600p), Fast/Smooth/Auto included.
+- **Second screen**: see `docs/second-screen.md` (client part built, PC side not).
+- **Cloud PC** (`cloudpc/lamina-cloudpc`): Linux Mint Cinnamon VMs with Sunshine (software x264)
+  and Lamina Host:
+  - create / reset (a clean desktop; same node and pairings) / delete / list;
+  - the Mint ISO is shared read-only, and each PC has a `casper-rw` overlay + an identity disk.
+- **CI**: `.github/workflows/feat.yml` (push to `feat/ci`):
+  - builds its own image with no Lamina Link key;
+  - throwaway Headscale, Sunshine 2026.914 on the runner;
+  - tests `build/feattest*.py`, `build/cloudpc_test.py`.
