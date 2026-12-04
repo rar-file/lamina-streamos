@@ -10,7 +10,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_display.c  | 470 ++++++++++++++++++++
  src/lamina/lm_kiosk.c    | 913 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 ++++++++++
- src/lamina/lm_pair.c     | 238 ++++++++++
+ src/lamina/lm_pair.c     | 241 +++++++++++
  src/lamina/lm_selftest.c | 120 +++++
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++
  src/lamina/lm_text.c     | 415 ++++++++++++++++++
@@ -18,7 +18,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_video.c    | 425 ++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4184 insertions(+)
+ 13 files changed, 4187 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -1850,10 +1850,10 @@ index 0000000..5a93266
 +}
 diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
 new file mode 100644
-index 0000000..7ea8aa3
+index 0000000..2bab8af
 --- /dev/null
 +++ b/src/lamina/lm_pair.c
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,241 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1984,7 +1984,10 @@ index 0000000..7ea8aa3
 +/* -1 = no Lamina Host here (use the PIN screen); 0 = handled (paired or try again later) */
 +int pair_with_host(PSERVER_DATA server, const char *host, const char *keydir, const char *pin, const char *pc) {
 +  static char no_host[64];                      /* a PC without Lamina Host: do not ask it again */
-+  if (lm_pair_use_pin || !strcmp(no_host, host)) return -1;
++  if (lm_pair_use_pin || !strcmp(no_host, host)) {
++    view_set(0, 0, NULL);                       /* the PIN screen, not a leftover pattern */
++    return -1;
++  }
 +  char fp[65], nonce[33], commit[65], pattern[10], line[256];
 +  unsigned char nb[16];
 +  if (!cert_fingerprint(keydir, fp) || getrandom(nb, sizeof(nb), 0) != sizeof(nb)) return -1;
