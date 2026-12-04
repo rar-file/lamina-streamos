@@ -4,9 +4,9 @@
        net::peer_t peer;  ///< Connected ENet peer for the control channel.
        std::uint32_t seq;  ///< Sequence number for the next encrypted control message.
  
-+      // Lamina: control packets that failed their AES-GCM tag check, in the current 10 s window
-+      int lamina_bad_tags = 0;  ///< How many in the window.
-+      std::chrono::steady_clock::time_point lamina_bad_window;  ///< When the window started.
++      // Lamina: control packets that failed their AES-GCM tag check
++      std::chrono::steady_clock::time_point lamina_last_good {std::chrono::steady_clock::now()};  ///< Last packet that decrypted.
++      int lamina_bad_tags = 0;  ///< Dropped so far (for the log).
 +
        platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
        safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
@@ -15,32 +15,32 @@
    }
  
    /**
-+   * @brief Lamina: one control packet failed its AES-GCM tag check. Drop it and count it; the
-+   * session ends only when failures persist (more than 5 in 10 s). A single stale packet (an
-+   * earlier connection's, which ENet can attribute to this peer: its address check is disabled
-+   * for roaming and its session id has only 2 bits) must not end a healthy stream.
++   * @brief Lamina: one control packet failed its AES-GCM tag check. While the session's own packets
++   * keep decrypting (one in the last 10 s), the bad one is dropped and counted: it is a stray packet
++   * of an earlier connection, which ENet attributes to this one (every connection is peer 0,
++   * session 0, and its sender-address check is off); after a Wi-Fi/4G switch they come in bursts of
++   * 6-9 (Lamina CI, 4 Dec 2026). Only a session whose packets have all failed for 10 s ends.
 +   * @return true to keep the session (the packet is dropped), false to end it.
 +   */
 +  static bool lamina_tolerate_bad_tag(session_t *session, const char *where, std::uint32_t seq, std::size_t length) {
-+    auto now = std::chrono::steady_clock::now();
 +    auto &c = session->control;
-+    if (c.lamina_bad_tags == 0 || now - c.lamina_bad_window > 10s) {
-+      c.lamina_bad_window = now;
-+      c.lamina_bad_tags = 0;
-+    }
++    auto healthy = std::chrono::steady_clock::now() - c.lamina_last_good < 10s;
 +    ++c.lamina_bad_tags;
-+    auto from = c.peer ? platf::from_sockaddr_ex((sockaddr *) &c.peer->address.address) : std::make_pair(std::uint16_t {0}, std::string {"?"});
-+    BOOST_LOG(warning) << "Lamina: dropped a control packet that failed its tag check ("sv << where << ", seq "sv << seq
-+                       << ", "sv << length << " bytes, from "sv << from.second << ':' << from.first << "): "sv
-+                       << c.lamina_bad_tags << " in the last 10 s"sv;
-+    return c.lamina_bad_tags <= 5;
++    if (c.lamina_bad_tags <= 20 || !healthy) {
++      auto from = c.peer ? platf::from_sockaddr_ex((sockaddr *) &c.peer->address.address) : std::make_pair(std::uint16_t {0}, std::string {"?"});
++      BOOST_LOG(warning) << "Lamina: "sv << (healthy ? "dropped"sv : "no good control packet for 10 s, ending on"sv)
++                         << " a control packet that failed its tag check ("sv << where << ", seq "sv << seq << ", "sv
++                         << length << " bytes, from "sv << from.second << ':' << from.first << "): "sv << c.lamina_bad_tags
++                         << " so far"sv;
++    }
++    return healthy;
 +  }
 +
 +  /**
     * @brief Call the handler for a given control stream message.
     * @param type The message type.
     * @param session The session the message was received on.
-@@ -1246,6 +1272,9 @@
+@@ -1246,12 +1272,16 @@
        auto &iv = session->control.legacy_input_enc_iv;
        if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
          // something went wrong :(
@@ -50,7 +50,14 @@
  
          BOOST_LOG(error) << "Failed to verify tag"sv;
  
-@@ -1301,6 +1330,9 @@
+         session::stop(*session);
+         return;
+       }
++      session->control.lamina_last_good = std::chrono::steady_clock::now();
+ 
+       if (tagged_cipher_length >= 16 + iv.size()) {
+         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
+@@ -1301,12 +1331,16 @@
        std::vector<uint8_t> plaintext;
        if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
          // something went wrong :(
@@ -60,3 +67,10 @@
  
          BOOST_LOG(error) << "Failed to verify tag"sv;
  
+         session::stop(*session);
+         return;
+       }
++      session->control.lamina_last_good = std::chrono::steady_clock::now();
+ 
+       auto type = *(std::uint16_t *) plaintext.data();
+       std::string_view next_payload {(char *) plaintext.data() + 4, plaintext.size() - 4};
