@@ -51,9 +51,14 @@ gpu_args() {
 run_pc() {
     local n=$1 c; c=$(cname "$n")
     local -a g; mapfile -t g < <(gpu_args)
+    # Lamina's own scripts come from $BASE/image, read-only: a fix to one needs no image rebuild
+    local -a sc=()
+    for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py; do
+        [ -f "$BASE/image/$f" ] && sc+=(-v "$BASE/image/$f:/opt/lamina/$f:ro")
+    done
     docker run -d --name "$c" --hostname "cloudpc-$n" --restart unless-stopped \
         --memory "$MEM" --memory-swap "$MEM" --cpus "$CPUS" --shm-size 512m \
-        "${g[@]}" \
+        "${g[@]}" "${sc[@]}" \
         --device /dev/uinput --device-cgroup-rule 'c 13:* rmw' -v /dev/input:/dev/input \
         -v "$c-home:/home/mint" -v "$c-id:/var/lib/lamina-id" -v "$BASE/pcs/$n:/run/lamina:ro" \
         --log-opt max-size=10m --log-opt max-file=2 \
