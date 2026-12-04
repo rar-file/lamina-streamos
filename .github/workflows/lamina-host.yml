@@ -68,7 +68,6 @@ jobs:
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-toolchain
-            mingw-w64-ucrt-x86_64-qt6-static
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-python-jinja
@@ -91,7 +90,7 @@ jobs:
           export PATH="$PATH:$(cygpath "$NODEJS_PATH")"
           cmake -B build -G Ninja -S . \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF \
+            -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DSUNSHINE_ENABLE_TRAY=OFF \
             -DSUNSHINE_ASSETS_DIR=assets \
             -DSUNSHINE_PUBLISHER_NAME="Lamina (prototype; Sunshine by LizardByte)"
           ninja -C build 2>&1 | tail -n 300
