@@ -52,7 +52,18 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
 - **FPS**: `LAMINA_FPS` 60 / 90 / 120. Above 60 only helps if the PC renders that fast too: a
   120 Hz monitor on the PC, or a virtual display set to 120 Hz. (Sunshine's `minimum_fps_target`
   keeps frames coming at the stream rate on a still desktop, which also keeps pacing steady.)
-- **Bitrate**: 20 Mbps default at 1080p (`LAMINA_BITRATE`).
+- **Bitrate: never clog the user's line.** 10 Mbps ceiling by default at 1080p (`LAMINA_BITRATE`),
+  and adaptive below it (`LAMINA_ABR=on`). A 20 Mbps stream on a ~23/5 Mbps line with bad
+  bufferbloat pushed the round trip from 9 ms to 300 ms within seconds. Neither Sunshine nor the
+  GameStream protocol can change a running stream's bitrate, so a change is a quick
+  re-negotiation (stop, resume the same app with the new bitrate, start); the last frame stays
+  on screen for that second. Baseline = the lowest round trip over the last 5 minutes. Down:
+  round trip more than 20 ms above the baseline (or rttvar above 15 ms) for 1 s -> x0.7, floor
+  3 Mbps (`LAMINA_ABR_FLOOR`). Up: within 8 ms of the baseline for 30 s -> +15% (at least
+  +1 Mbps) up to the ceiling; a step up that brings congestion back within 15 s doubles the wait
+  before the next. The rate that worked is remembered, so the next session starts there. The
+  meter shows `rate` and `rtt ... base`, and the stats report carries `bitrate_kbps` and
+  `rtt_base_ms`.
 
 ## Lag meter (hidden; Ctrl+Alt+Shift+L)
 

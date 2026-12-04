@@ -28,8 +28,12 @@ LAMINA_SCREEN=@RES@
 # (a 120 Hz monitor on it, or a virtual display set to 120 Hz).
 LAMINA_FPS=@FPS@
 
-# Bitrate in kbit/s (20000 = 20 Mbps, plenty for a 1080p desktop).
+# Bitrate ceiling in kbit/s (10000 = 10 Mbps, plenty for a 1080p desktop). With LAMINA_ABR=on
+# (default) lamina-stream goes below it whenever the line gets congested (never clog the line);
+# LAMINA_ABR_FLOOR is the lowest it goes.
 LAMINA_BITRATE=@BITRATE@
+LAMINA_ABR=on
+LAMINA_ABR_FLOOR=3000
 
 # direct = lamina-stream drives the screen itself (no compositor); cage = the v0 path.
 LAMINA_DISPLAY=direct

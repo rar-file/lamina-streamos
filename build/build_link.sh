@@ -21,12 +21,12 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   for p in link/patches/*.patch; do patch -d "$SRC" -p1 --forward --batch < "$p"; done
   export GOTOOLCHAIN=auto CGO_ENABLED=0
   cd "$SRC"
-  GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscaled ./cmd/tailscaled
-  GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscale ./cmd/tailscale
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscaled ./cmd/tailscaled
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscale ./cmd/tailscale
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
-  GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
-  GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
+  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
+  GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
   rm -rf tailscale-src
   chmod -R a+rwX /repo/work/link
 '

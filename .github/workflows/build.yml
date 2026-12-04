@@ -20,9 +20,9 @@ on:
         required: true
         default: "60"
       bitrate:
-        description: "Stream bitrate, kbit/s"
+        description: "Stream bitrate ceiling, kbit/s (adaptive below it)"
         required: true
-        default: "20000"
+        default: "10000"
 
 permissions:
   contents: read

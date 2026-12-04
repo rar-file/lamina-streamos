@@ -5,18 +5,18 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  lag meter, self-test
 
 ---
- CMakeLists.txt           |  16 ++
- src/lamina/lamina.h      | 121 +++++++++
- src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 529 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 175 +++++++++++++
- src/lamina/lm_selftest.c | 120 +++++++++
- src/lamina/lm_stats.c    | 420 +++++++++++++++++++++++++++++++
- src/lamina/lm_text.c     | 227 +++++++++++++++++
- src/lamina/lm_util.c     |  68 +++++
- src/lamina/lm_video.c    | 370 +++++++++++++++++++++++++++
+ CMakeLists.txt           |  16 +
+ src/lamina/lamina.h      | 122 ++++++++
+ src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 662 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 175 +++++++++++
+ src/lamina/lm_selftest.c | 120 +++++++
+ src/lamina/lm_stats.c    | 432 +++++++++++++++++++++++++
+ src/lamina/lm_text.c     | 227 ++++++++++++++
+ src/lamina/lm_util.c     |  68 ++++
+ src/lamina/lm_video.c    | 370 ++++++++++++++++++++++
  src/main.c               |  11 +
- 11 files changed, 2516 insertions(+)
+ 11 files changed, 2662 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -56,10 +56,10 @@ index 2be10fd..0ffd283 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..8ec2a1f
+index 0000000..075bfab
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,122 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -130,7 +130,7 @@ index 0000000..8ec2a1f
 +int  text_label(lm_canvas *c, const char *word); /* plain label, top centre; returns its bottom row */
 +
 +/* ------------------------------------------------------------------ lm_stats.c */
-+#define LM_OVERLAY_LINES 12
++#define LM_OVERLAY_LINES 13
 +#define LM_OVERLAY_CHARS 32
 +extern volatile int lm_overlay_on;              /* the lag meter is visible */
 +void stats_start(void);                         /* ticker thread: 500 ms windows, a log line every 5 s */
@@ -143,6 +143,7 @@ index 0000000..8ec2a1f
 +void stats_render_parts(uint64_t wait_us, uint64_t convert_us, uint64_t overlay_us);
 +void stats_set_info(int w, int h, int fps, int kbps);
 +void stats_set_report_host(const char *host, const char *path);   /* path: "link" or "direct" */
++void stats_set_abr(int kbps, double rtt_base_ms, int adaptive);  /* current bitrate + RTT baseline */
 +void stats_flush_log(void);                     /* log (and report) the current 5 s window now */
 +void stats_dropped(void);
 +void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
@@ -648,10 +649,10 @@ index 0000000..093889d
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..8fea1e9
+index 0000000..d6c3a15
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,662 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -950,6 +951,90 @@ index 0000000..8fea1e9
 +#endif
 +}
 +
++
++/* ------------------------------------------------------------------ adaptive bitrate
++ * Lamina must never clog the user's line. Neither Sunshine nor the GameStream protocol can change
++ * the bitrate of a running stream, so a change is a quick re-negotiation: stop, resume the same app
++ * on the PC with the new bitrate, start again. The last frame stays on screen meanwhile (about a
++ * second), so steps down are quick and big, steps up slow and rare:
++ *   baseline = the lowest round trip seen over the last 5 minutes (any session to this PC)
++ *   down: rtt more than 20 ms above the baseline (or rttvar above 15 ms) for 1 s -> x0.7, floor 3 Mbps
++ *   up:   rtt within 8 ms of the baseline for 30 s -> x1.15 (at least +1 Mbps), up to LAMINA_BITRATE;
++ *         a step up that brings congestion back within 15 s doubles the wait before the next one
++ * The rate that worked is remembered on the install, so the next session starts there. */
++#define ABR_SECONDS 300
++static struct { double rtt; uint64_t t; } abr_hist[ABR_SECONDS];
++static int abr_head, abr_count;
++static uint64_t abr_bucket_t;
++static double abr_bucket_min = 1e9, abr_base;
++static int abr_on, abr_max, abr_floor, abr_cur;
++static uint64_t abr_bad_since, abr_good_since, abr_last_change, abr_last_up, abr_up_wait = 30000000ull;
++static const char *ABR_STATE = "/var/lib/lamina/state/bitrate";
++
++static void abr_init(int max_kbps) {
++  abr_on = strcmp(lm_env("LAMINA_ABR", "on"), "off") != 0;
++  abr_max = max_kbps;
++  abr_floor = lm_env_int("LAMINA_ABR_FLOOR", 3000);
++  if (abr_floor > abr_max) abr_floor = abr_max;
++  abr_cur = abr_max;
++  FILE *f = fopen(ABR_STATE, "r");
++  int learned = 0;
++  if (f) { if (fscanf(f, "%d", &learned) != 1) learned = 0; fclose(f); }
++  if (abr_on && learned >= abr_floor && learned < abr_max) abr_cur = learned;
++  stats_set_abr(abr_cur, abr_base, abr_on);
++}
++
++static void abr_save(void) {
++  FILE *f = fopen(ABR_STATE, "w");
++  if (f) { fprintf(f, "%d\n", abr_cur); fclose(f); }
++}
++
++static void abr_sample(double rtt, uint64_t now) {
++  if (rtt < abr_bucket_min) abr_bucket_min = rtt;
++  if (now - abr_bucket_t < 1000000ull) return;
++  abr_hist[abr_head].rtt = abr_bucket_min;
++  abr_hist[abr_head].t = now;
++  abr_head = (abr_head + 1) % ABR_SECONDS;
++  if (abr_count < ABR_SECONDS) abr_count++;
++  abr_bucket_t = now;
++  abr_bucket_min = 1e9;
++  double base = 1e9;
++  for (int i = 0; i < abr_count; i++)
++    if (abr_hist[i].t + (uint64_t)ABR_SECONDS * 1000000ull > now && abr_hist[i].rtt < base) base = abr_hist[i].rtt;
++  if (base < 1e9) abr_base = base;
++}
++
++/* a new bitrate to switch to now, or 0 */
++static int abr_decide(double rtt, double var, uint64_t now) {
++  if (!abr_on || abr_base <= 0) return 0;
++  bool bad = rtt > abr_base + 20 || var > 15;
++  bool good = rtt <= abr_base + 8 && var <= 8;
++  if (bad) { if (!abr_bad_since) abr_bad_since = now; } else abr_bad_since = 0;
++  if (good) { if (!abr_good_since) abr_good_since = now; } else abr_good_since = 0;
++  if (abr_bad_since && now - abr_bad_since >= 1000000ull && now - abr_last_change >= 4000000ull) {
++    int nk = abr_cur * 7 / 10;
++    if (nk < abr_floor) nk = abr_floor;
++    if (abr_last_up && now - abr_last_up < 15000000ull && abr_up_wait < 300000000ull) abr_up_wait *= 2;
++    if (nk < abr_cur - 300) return nk;
++  }
++  if (abr_good_since && abr_cur < abr_max && now - abr_good_since >= abr_up_wait && now - abr_last_change >= abr_up_wait) {
++    int nk = abr_cur * 115 / 100;
++    if (nk < abr_cur + 1000) nk = abr_cur + 1000;
++    if (nk > abr_max) nk = abr_max;
++    return nk;
++  }
++  return 0;
++}
++
++static void abr_changed(int nk, uint64_t now) {
++  abr_last_up = nk > abr_cur ? now : 0;
++  abr_cur = nk;
++  abr_last_change = now;
++  abr_bad_since = abr_good_since = 0;
++  abr_save();
++  stats_set_abr(abr_cur, abr_base, abr_on);
++}
++
 +/* ------------------------------------------------------------------ one stream */
 +static volatile int terminated, term_code;
 +static CONNECTION_LISTENER_CALLBACKS cb;
@@ -966,11 +1051,48 @@ index 0000000..8fea1e9
 +
 +static void on_started(void) { lm_mark("stream: connection started"); }
 +
-+static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name) {
++static int start_connection(PSERVER_DATA server, PCONFIGURATION cfg) {
++  terminated = 0;
++  return LiStartConnection(&server->serverInfo, &cfg->stream, &cb, &lamina_video_callbacks,
++#ifdef HAVE_ALSA
++                           audio_on ? &audio_callbacks_alsa : NULL,
++#else
++                           NULL,
++#endif
++                           NULL, 0, (void *)audio_dev, 0);
++}
++
++/* switch the running stream to kbps: the app keeps running on the PC; the last frame stays on
++ * screen until the new stream's first frame replaces it */
++static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, const char *at, const char *keydir, int kbps) {
++  uint64_t t0 = lm_now_us();
++  lm_video_blocked = 1;              /* no frames while we swap; lm_video_live stays set */
++  stats_rtt_allow(0);
++  LiStopConnection();
++  cfg->stream.bitrate = kbps;
++  SERVER_DATA s2;
++  memset(&s2, 0, sizeof(s2));
++  http_set_timeout(10);
++  if (gs_init(&s2, (char *)at, 47989, keydir, 0, true) != GS_OK) return false;
++  *server = s2;
++  int app = find_app(server, cfg->app);
++  int mask = 0;
++  for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
++  if (app < 0 || gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask) < 0) return false;
++  stats_set_info(cfg->stream.width, cfg->stream.height, cfg->stream.fps, cfg->stream.bitrate);
++  lm_video_blocked = 0;
++  if (start_connection(server, cfg) != 0) return false;
++  stats_rtt_allow(1);
++  lm_mark("bitrate: now %d kbps (switched in %.0f ms)", kbps, (lm_now_us() - t0) / 1000.0);
++  return true;
++}
++
++static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name, const char *at, const char *keydir) {
 +  int app = find_app(server, cfg->app);
 +  if (app < 0) { sleep(3); return; }
 +  int mask = 0;
 +  for (int i = 0; i < evdev_gamepads && i < 16; i++) mask = (mask << 1) | 1;
++  cfg->stream.bitrate = abr_cur;      /* where the line last coped (adaptive), at most LAMINA_BITRATE */
 +  http_set_timeout(30);
 +  int r = gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask);
 +  if (r < 0) {
@@ -982,18 +1104,11 @@ index 0000000..8fea1e9
 +  audio_on = audio_probe();
 +  stats_set_info(cfg->stream.width, cfg->stream.height, cfg->stream.fps, cfg->stream.bitrate);
 +  session_state("streaming");
-+  terminated = 0;
 +  lm_video_blocked = 0;
 +  lm_video_live = 0;
 +  stats_set_fps(cfg->stream.fps);
 +  stats_stream_begin("stream");
-+  r = LiStartConnection(&server->serverInfo, &cfg->stream, &cb, &lamina_video_callbacks,
-+#ifdef HAVE_ALSA
-+                        audio_on ? &audio_callbacks_alsa : NULL,
-+#else
-+                        NULL,
-+#endif
-+                        NULL, 0, (void *)audio_dev, 0);
++  r = start_connection(server, cfg);
 +  if (r != 0) {
 +    stats_stream_end();
 +    lm_mark("stream: could not start (%d)", r);
@@ -1002,14 +1117,32 @@ index 0000000..8fea1e9
 +    return;
 +  }
 +  stats_rtt_allow(1);
-+  lm_mark("stream: connected to %s (%dx%d@%d, %d kbps, audio %s)", name, cfg->stream.width, cfg->stream.height,
-+          cfg->stream.fps, cfg->stream.bitrate, audio_on ? "on" : "off");
-+  uint64_t t0 = lm_now_us();
++  lm_mark("stream: connected to %s (%dx%d@%d, %d kbps%s, audio %s)", name, cfg->stream.width, cfg->stream.height,
++          cfg->stream.fps, cfg->stream.bitrate, abr_on ? " adaptive" : "", audio_on ? "on" : "off");
++  uint64_t t0 = lm_now_us(), t_conn = t0;
++  bool failed = false;
 +  while (!terminated) {
 +    usleep(100000);
-+    if (!lm_video_live && lm_now_us() - t0 > (uint64_t)connect_timeout * 1000000ull) {
++    uint64_t now = lm_now_us();
++    if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
 +      lm_mark("stream: timeout (no video)");
 +      break;
++    }
++    uint32_t rtt = 0, var = 0;
++    if (now - t_conn > 1500000ull && LiGetEstimatedRttInfo(&rtt, &var)) {   /* ENet starts at a fake 500 ms */
++      abr_sample(rtt, now);
++      stats_set_abr(abr_cur, abr_base, abr_on);
++      int nk = abr_decide(rtt, var, now);
++      if (nk) {
++        lm_mark("bitrate: %d -> %d kbps (rtt %u ms, rttvar %u, baseline %.0f ms)", abr_cur, nk, rtt, var, abr_base);
++        abr_changed(nk, now);
++        if (!renegotiate(server, cfg, at, keydir, nk)) {
++          lm_mark("bitrate: switch failed, reconnecting");
++          failed = true;
++          break;
++        }
++        t_conn = lm_now_us();
++      }
 +    }
 +  }
 +  /* cover first, then stop: our screen goes up before the engine tears down */
@@ -1019,10 +1152,10 @@ index 0000000..8fea1e9
 +  lamina_ui_kick();
 +  usleep(100000);
 +  stats_rtt_allow(0);
-+  LiStopConnection();
++  LiStopConnection();                /* safe even if a failed switch already stopped it */
 +  stats_stream_end();
 +  session_state("idle");
-+  lm_mark("stream: ended (%s %d)", terminated ? "code" : "timeout", terminated ? term_code : 0);
++  lm_mark("stream: ended (%s %d)", terminated ? "code" : failed ? "switch" : "timeout", terminated ? term_code : 0);
 +  sleep(3);
 +}
 +
@@ -1071,7 +1204,7 @@ index 0000000..8fea1e9
 +  snprintf(w, sizeof(w), "%d", rw & ~1);
 +  snprintf(h, sizeof(h), "%d", rh & ~1);
 +  snprintf(fps, sizeof(fps), "%d", lm_env_int("LAMINA_FPS", 60));
-+  snprintf(br, sizeof(br), "%d", lm_env_int("LAMINA_BITRATE", 20000));
++  snprintf(br, sizeof(br), "%d", lm_env_int("LAMINA_BITRATE", 10000));
 +  const char *codec_cfg = lm_env("LAMINA_CODEC", "H.264");
 +  const char *codec = "h264";
 +  if (!strcasecmp(codec_cfg, "H.265") || !strcasecmp(codec_cfg, "HEVC") || !strcasecmp(codec_cfg, "h265")) codec = "h265";
@@ -1088,6 +1221,7 @@ index 0000000..8fea1e9
 +  lm_mark("config: %dx%d@%d %d kbps %s, lag meter %s, keys in %s", config.stream.width, config.stream.height,
 +          config.stream.fps, config.stream.bitrate, codec, lm_overlay_on ? "on" : "off (Ctrl+Alt+Shift+L)", keydir);
 +
++  abr_init(config.stream.bitrate);
 +  cb = connection_callbacks;
 +  cb.connectionTerminated = on_terminated;
 +  cb.stageFailed = on_stage_failed;
@@ -1177,7 +1311,7 @@ index 0000000..8fea1e9
 +      continue;
 +    }
 +    status("Connecting to %s...", name);
-+    stream_once(&server, &config, name);
++    stream_once(&server, &config, name, cur_host, keydir);
 +  }
 +  return 0;
 +}
@@ -1490,10 +1624,10 @@ index 0000000..c15e114
 +}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
 new file mode 100644
-index 0000000..877125b
+index 0000000..dee8671
 --- /dev/null
 +++ b/src/lamina/lm_stats.c
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,432 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1548,6 +1682,8 @@ index 0000000..877125b
 +static int active;                 /* 0 idle, 1 stream, 2 selftest */
 +static int stream_fps = 60;
 +static int info_w, info_h, info_kbps;
++static volatile int abr_kbps, abr_adaptive;
++static volatile double abr_base_ms;
 +static int rtt_allowed;
 +static unsigned late_win_base, late_log_base;
 +static char session[12] = "0";
@@ -1693,6 +1829,12 @@ index 0000000..877125b
 +
 +void stats_set_fps(int fps) { stream_fps = fps > 0 ? fps : 60; }
 +
++void stats_set_abr(int kbps, double rtt_base_ms, int adaptive) {
++  abr_kbps = kbps;
++  abr_base_ms = rtt_base_ms;
++  abr_adaptive = adaptive;
++}
++
 +void stats_set_info(int w, int h, int fps, int kbps) {
 +  info_w = w; info_h = h; info_kbps = kbps;
 +  stats_set_fps(fps);
@@ -1762,9 +1904,11 @@ index 0000000..877125b
 +  const char *what = act == 1 ? "stream" : act == 2 ? "self-test" : "idle";
 +  snprintf(l[n++], LM_OVERLAY_CHARS, "lag meter  %s", what);
 +  snprintf(l[n++], LM_OVERLAY_CHARS, "mode    %s  buf %.1f ms", pacer_mode_name(ps->mode), ps->buffer_ms);
++  snprintf(l[n++], LM_OVERLAY_CHARS, "rate    %.1f Mbps %s", (abr_kbps ? abr_kbps : info_kbps) / 1000.0,
++           abr_adaptive ? "adaptive" : "fixed");
 +  if (act && s->any) {
 +    snprintf(l[n++], LM_OVERLAY_CHARS, "fps     %5.1f  drop %u", s->fps, s->dropped);
-+    if (have_rtt) snprintf(l[n++], LM_OVERLAY_CHARS, "rtt     %5.1f ms", rtt);
++    if (have_rtt) snprintf(l[n++], LM_OVERLAY_CHARS, "rtt     %5.1f ms  base %.0f", rtt, abr_base_ms);
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "rtt        -- ms");
 +    if (s->host > 0) snprintf(l[n++], LM_OVERLAY_CHARS, "host    %5.1f ms", s->host);
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "host       -- ms");
@@ -1778,7 +1922,7 @@ index 0000000..877125b
 +    else snprintf(l[n++], LM_OVERLAY_CHARS, "client  %5.1f ms", s->pipeline);
 +  } else {
 +    const char *names[] = { "fps", "rtt", "host", "network", "jitter", "late", "decode", "render", "present", "total" };
-+    for (int i = 0; i < 10; i++)
++    for (int i = 0; i < 10 && n < LM_OVERLAY_LINES; i++)
 +      snprintf(l[n++], LM_OVERLAY_CHARS, "%-7s    --", names[i]);
 +  }
 +  pthread_mutex_lock(&mu);
@@ -1793,10 +1937,10 @@ index 0000000..877125b
 +                       const lm_pace_snap *ps, unsigned late) {
 +  const char *kind = act == 2 ? "selftest" : "stream";
 +  double total = estimate(s, have_rtt ? rtt : 0);
-+  lm_mark("stats %s mode=%s buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
++  lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
 +          "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
 +          "present=%.1f client=%.1f total_est=%.1f overlay=%d",
-+          kind, pacer_mode_name(ps->mode), s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
++          kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
 +          ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
 +          s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on);
 +  if (!report_on) return;
@@ -1813,10 +1957,12 @@ index 0000000..877125b
 +           "\"fps_cfg\":%d,\"kbps\":%d,\"fps\":%.1f,\"frames\":%u,\"drop\":%u,\"late\":%u,\"late_total\":%u,"
 +           "\"buffer_ms\":%.2f,\"jitter_p95_ms\":%.2f,\"jitter_max_ms\":%.2f,\"rtt_ms\":%s,\"rttvar_ms\":%u,"
 +           "\"host_ms\":%.2f,\"xfer_ms\":%.2f,\"queue_ms\":%.2f,\"decode_ms\":%.2f,\"render_ms\":%.2f,"
-+           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d}",
++           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d,"
++           "\"bitrate_kbps\":%d,\"rtt_base_ms\":%.1f,\"adaptive\":%d}",
 +           kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
 +           info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
-+           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on);
++           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on,
++           abr_kbps ? abr_kbps : info_kbps, abr_base_ms, abr_adaptive);
 +  pthread_mutex_lock(&rep_mu);
 +  snprintf(rep_body, sizeof(rep_body), "%s", body);
 +  rep_pending = 1;
