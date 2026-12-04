@@ -8,6 +8,8 @@ ARCH=$(dpkg --print-architecture)
 
 echo "== perf: leftovers of the Debian cloud image a kiosk never runs"
 # Exact list (no autoremove: apt would also take auto-installed packages we need, e.g. python3).
+# cloud-initramfs-growroot grew the root partition to the whole disk at every boot (growpart in the
+# initramfs); the 4 GiB root has ~3 GB free after this, so it stays as built (and so does the fs).
 # apt is asked first what it would remove; anything outside this list stops the build.
 apt-mark manual python3 iproute2 procps kmod dbus >/dev/null
 SLIM="apt-listchanges apt-utils bash-completion bind9-host bind9-libs bsdextrautils cloud-image-utils
@@ -23,7 +25,8 @@ SLIM="apt-listchanges apt-utils bash-completion bind9-host bind9-libs bsdextraut
  python3-jsonpatch python3-jsonschema python3-jsonschema-specifications python3-jwt python3-markupsafe
  python3-netplan python3-oauthlib python3-referencing python3-reportbug python3-requests python3-rpds-py
  python3-urllib3 python3-yaml qemu-utils reportbug runit-helper screen socat ssh-import-id sudo tcpdump
- traceroute vim vim-common vim-runtime vim-tiny wget whiptail"
+ traceroute vim vim-common vim-runtime vim-tiny wget whiptail
+ cloud-initramfs-growroot gdisk"
 installed=""
 for p in $SLIM; do dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'ok installed' && installed="$installed $p"; done
 if [ -n "$installed" ]; then
@@ -141,6 +144,9 @@ if grep -qE '^[^#]\S*\s+/boot/efi\s+vfat\s' /etc/fstab; then
     sed -i -E 's|^([^#]\S*\s+/boot/efi\s+vfat\s+)(\S+)|\1\2,noauto,x-systemd.automount,x-systemd.idle-timeout=30|' /etc/fstab
     grep /boot/efi /etc/fstab
 fi
+# the root partition is no longer grown (see above): no growfs check at every boot either
+sed -i -E 's/,x-systemd\.growfs//; s/x-systemd\.growfs,//' /etc/fstab
+grep -E '\s/\s' /etc/fstab
 # user sessions (the kiosk's) need not wait for the network: no remote logins or network homes here
 # (Debian's unit orders it after network.target, i.e. after NetworkManager has started)
 U=/usr/lib/systemd/system/systemd-user-sessions.service
@@ -148,6 +154,18 @@ if [ -r "$U" ] && grep -q '^After=.*network.target' "$U"; then
     sed -e 's/^\(After=.*\) network\.target/\1/' -e 's/^After=network\.target \(.*\)/After=\1/' "$U" > /etc/systemd/system/systemd-user-sessions.service
     if grep -q network.target /etc/systemd/system/systemd-user-sessions.service; then echo "FATAL: user-sessions override"; exit 1; fi
     grep '^After=' /etc/systemd/system/systemd-user-sessions.service
+fi
+# AppArmor stays as it is; its ~100 profiles are compiled here, once, for the image's kernel (its
+# feature set, captured from 6.12.118: guest/apparmor-kernel-features), so no boot compiles them:
+# apparmor.service took 0.66 s on CI's every (first) boot, a cached load is ~10x quicker. After the
+# purges above, which remove some profiles. Another kernel's features give another cache folder,
+# and that boot simply compiles as before.
+if [ -x /usr/sbin/apparmor_parser ] && [ -r "$(dirname "$0")/apparmor-kernel-features" ]; then
+    rm -rf /var/cache/apparmor/*
+    apparmor_parser --write-cache --skip-kernel-load --quiet \
+        --kernel-features "$(dirname "$0")/apparmor-kernel-features" -- /etc/apparmor.d ||
+        echo "WARN: AppArmor cache not precompiled (the first boot compiles it)"
+    for d in /var/cache/apparmor/*/; do echo "perf: AppArmor cache $d: $(ls "$d" | wc -l) profiles"; done
 fi
 # first boot does not redo what the build already did (ldconfig, hwdb, journal catalog: 0.3+ s)
 ldconfig
