@@ -59,6 +59,8 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   grep -q "HAVE_LAMINA" /work/me-src/build/CMakeFiles/moonlight.dir/flags.make
   DESTDIR=/work/me-root cmake --install /work/me-src/build
   ln -sf moonlight /work/me-root/usr/local/bin/lamina-stream
+  # lamina-calls: the Lamina's mic for calls on the PC (our own program, engine/calls)
+  gcc -O2 -Wall -Wextra -o /work/me-root/usr/local/bin/lamina-calls /engine/calls/lamina-calls.c -lasound -lopus
   # GPL: licence, our notice and the exact patches travel inside the image
   D=/work/me-root/usr/share/doc/lamina-stream
   mkdir -p $D/patches

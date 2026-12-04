@@ -37,6 +37,12 @@ export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
     amixer -q sset "$c" 90% unmute >/dev/null 2>&1 || true
 done) &
 
+# the Lamina's mic for calls on the PC: sends only while a stream runs and the PC asks for it
+# (LAMINA_MIC=on); one copy per kiosk session
+if [ "${LAMINA_MIC:-off}" = on ] && [ -x /opt/lamina/local/bin/lamina-calls ] && ! pgrep -u "$(id -u)" -x lamina-calls >/dev/null; then
+    /opt/lamina/local/bin/lamina-calls 2>&1 | logger -t lamina-calls &
+fi
+
 fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
 [ "$fails" -ge 3 ] && sleep 5          # keeps crashing: do not spin (systemd starts us again)
 /usr/local/bin/lamina-stream
