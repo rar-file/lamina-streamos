@@ -71,7 +71,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-static
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-jinja2
+            mingw-w64-ucrt-x86_64-python-jinja
 
       - name: Node.js (Sunshine's web UI is built with npm)
         uses: actions/setup-node@v4
