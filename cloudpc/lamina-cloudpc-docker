@@ -27,7 +27,9 @@
 #   lamina-cloudpc-docker logs N [WHAT]         WHAT: session|sunshine|hostlink|input|watchdog|xvfb|lamina-stats
 #
 # Limits per cloud PC: MEM (default 2560m), CPUS (default 3). SCREEN=gpu (default: the desktop on the
-# NVIDIA GPU, when $BASE/nvidia-files.txt exists) or SCREEN=dummy (software screen, NVENC only). Settings live in $BASE/pcs/N/config
+# NVIDIA GPU, when $BASE/nvidia-files.txt exists) or SCREEN=dummy (software screen, NVENC only).
+# HOST=lamina (default: Lamina Host's sunshine binary, when $BASE/image/sunshine-lamina-host exists) or
+# HOST=stock (Sunshine 2026.914 as released). Settings live in $BASE/pcs/N/config
 # (root only): passwords are made here and never printed.
 set -euo pipefail
 BASE=${BASE:-/opt/lamina-cloudpc}
@@ -92,6 +94,10 @@ run_pc() {
     for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py robot_motion.sh; do
         [ -f "$BASE/image/$f" ] && sc+=(-v "$BASE/image/$f:/opt/lamina/$f:ro")
     done
+    # Lamina Host (Sunshine 2026.914 + our patches, host/sunshine-patches) and the v0.7 lamina-hostlink,
+    # when present, replace the image's own binaries (read-only), so neither needs an image rebuild
+    [ "${HOST:-lamina}" = lamina ] && [ -f "$BASE/image/sunshine-lamina-host" ] && sc+=(-v "$BASE/image/sunshine-lamina-host:/usr/bin/sunshine:ro")
+    [ -f "$BASE/image/lamina-hostlink-v07" ] && sc+=(-v "$BASE/image/lamina-hostlink-v07:/usr/local/bin/lamina-hostlink:ro")
     docker run -d --name "$c" --hostname "cloudpc-$n" --restart unless-stopped \
         --memory "$MEM" --memory-swap "$MEM" --cpus "$CPUS" --shm-size 512m \
         "${g[@]}" "${sc[@]}" \
