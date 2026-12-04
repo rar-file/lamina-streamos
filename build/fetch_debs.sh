@@ -7,7 +7,8 @@
 set -euxo pipefail
 cd "$(dirname "$0")/.."
 rm -rf dl/debs; mkdir -p dl/debs
-cat guest/packages.txt work/me-runtime-packages.txt 2>/dev/null | grep -E '^[a-z0-9]' | sort -u > work/all-packages.txt
+# EXTRA_PACKAGES_FILE: more packages for a test image (e.g. guest/packages-portal-webkitgtk.txt)
+cat guest/packages.txt work/me-runtime-packages.txt ${EXTRA_PACKAGES_FILE:-} 2>/dev/null | grep -E '^[a-z0-9]' | sort -u > work/all-packages.txt
 docker run --rm -v "$PWD/dl/debs:/out" -v "$PWD/work/all-packages.txt:/packages.txt:ro" debian:trixie bash -euxc '
   # firmware for real laptops (GPU, Ethernet) lives in Debian main archive component non-free-firmware
   sed -i "s/^Components: main$/Components: main non-free-firmware/" /etc/apt/sources.list.d/debian.sources

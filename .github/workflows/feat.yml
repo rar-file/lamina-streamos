@@ -69,6 +69,7 @@ jobs:
           LAMINA_FPS: "30"
           LAMINA_BITRATE: "10000"
           GO_CACHE: dl/gocache
+          EXTRA_PACKAGES_FILE: guest/packages-portal-webkitgtk.txt   # the login page's browser: test images only
         run: |
           bash build/build.sh
           grep -E "WARN|WebKit for the login page" work/provision.log | head -20 || true

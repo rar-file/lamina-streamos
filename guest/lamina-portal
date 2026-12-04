@@ -136,6 +136,9 @@ def sandbox(on, c):
 
 
 def open_browser(url, name, c):
+    if subprocess.run(["python3", "-c", 'import gi; gi.require_version("WebKit", "6.0")'], capture_output=True).returncode:
+        mark("portal: a login page is in the way, but this image has no browser for it")
+        return False
     with open(FLAG, "w") as f:
         f.write(f"open {url}\n")
     for _ in range(300):                                  # lamina-stream steps aside (once the Wi-Fi screen closed)
@@ -150,6 +153,7 @@ def open_browser(url, name, c):
     sh("systemctl", "reset-failed", UNIT)
     sh("systemctl", "start", UNIT)
     mark(f"portal: browser open ({name})")
+    return True
 
 
 def close_browser(why):
@@ -207,8 +211,9 @@ def main():
                 dismissed[gw] = now
             continue
         if kind == "portal" and now - dismissed.get(gw, -1e9) > 600:
-            open_browser(r[1], network_name(), c)
-            is_open = True
+            is_open = open_browser(r[1], network_name(), c)
+            if not is_open:
+                dismissed[gw] = now
 
 
 if __name__ == "__main__":

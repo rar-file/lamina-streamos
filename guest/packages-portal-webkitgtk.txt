@@ -1,0 +1,5 @@
+# The hotel/cafe Wi-Fi login page's browser as built so far (lamina-portal-browser: GTK 4 + WebKitGTK
+# under cage): about +350 MB installed, too big for the base. CI only (feat.yml: EXTRA_PACKAGES_FILE)
+# until a small browser is chosen (see the README).
+python3-gi
+gir1.2-webkit-6.0
