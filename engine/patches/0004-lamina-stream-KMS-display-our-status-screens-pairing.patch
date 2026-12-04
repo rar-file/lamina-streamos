@@ -8,9 +8,9 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  CMakeLists.txt           |  17 +
  src/lamina/lamina.h      | 163 +++++++
  src/lamina/lm_display.c  | 470 ++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 913 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 219 ++++++++++
- src/lamina/lm_pair.c     | 241 +++++++++++
+ src/lamina/lm_kiosk.c    | 926 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 219 +++++++++
+ src/lamina/lm_pair.c     | 241 ++++++++++
  src/lamina/lm_selftest.c | 120 +++++
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++
  src/lamina/lm_text.c     | 415 ++++++++++++++++++
@@ -18,7 +18,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  src/lamina/lm_video.c    | 425 ++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4187 insertions(+)
+ 13 files changed, 4200 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -706,10 +706,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..1595422
+index 0000000..13c0b80
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,913 @@
+@@ -0,0 +1,926 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1056,8 +1056,10 @@ index 0000000..1595422
 + *         (a full queue, or buffers overflowing on the way, show up as loss, not only as delay)
 + *   live (a Lamina Host that changes the bitrate of the running stream, no reconnect): steps are
 + *         invisible, so they are small and quick, like a video call: down x0.8 after 1 s of a
-+ *         higher round trip (0.3 s when clogged) or 2 s of loss, up +10% after 10 s calm, at most
-+ *         one step per 2 s (down) or 10 s (up); no waiting for a still picture.
++ *         higher round trip or 2 s of loss, x0.7 when clogged (0.3 s; then 2 s for the queue to
++ *         drain before the next cut); a moderate rise waits for the route check (a longer route is
++ *         not a clogged line) before cutting again; up +10% after 10 s calm, but for 2 minutes
++ *         after a cut only up to 90% of the rate that clogged (the e2e test sawtoothed without).
 + *   a longer path is not a clogged line: if ~6 s after a moderate step down the round trip has
 + *   not come down and the video lost nothing (a full queue drops packets; a longer route does
 + *   not), the route itself got slower (e.g. +80 ms): the baseline moves there and the rate we
@@ -1081,6 +1083,8 @@ index 0000000..1595422
 +static int abr_prev_kbps, abr_restore_kbps; /* the rate before it; a rate to bring back */
 +static int abr_lossy_secs;                  /* seconds in a row with > 5% video loss */
 +static bool abr_live;                       /* the PC changes the bitrate live (Lamina Host) */
++static int abr_live_cap;                    /* live: no probing above this ... */
++static uint64_t abr_live_cap_until;         /* ... until then (90% of the rate that clogged) */
 +static double abr_loss_last;                /* loss % of the last full second */
 +static uint64_t abr_loss_t;
 +static LI_VIDEO_NET_STATS abr_loss_prev;
@@ -1236,19 +1240,24 @@ index 0000000..1595422
 +  if (good) { if (!abr_good_since) abr_good_since = now; } else abr_good_since = 0;
 +  if (abr_live) {                                     /* invisible steps: small and quick */
 +    int nk = 0;
-+    if (abr_severe_since && now - abr_severe_since >= 300000ull && now - abr_last_change >= 1000000ull) {
++    int cap = abr_live_cap && now < abr_live_cap_until ? abr_live_cap : abr_max;
++    if (abr_severe_since && now - abr_severe_since >= 300000ull && now - abr_last_change >= 2000000ull) {
 +      nk = abr_cur * 7 / 10;
 +      snprintf(abr_reason, sizeof(abr_reason), "down_clogged");
-+    } else if (((abr_bad_since && now - abr_bad_since >= 1000000ull) || abr_lossy_secs >= 2) &&
-+               now - abr_last_change >= 2000000ull) {
++    } else if (abr_lossy_secs >= 2 && now - abr_last_change >= 2000000ull) {
 +      nk = abr_cur * 8 / 10;
-+      snprintf(abr_reason, sizeof(abr_reason), abr_lossy_secs >= 2 ? "down_loss" : "down_rtt");
++      snprintf(abr_reason, sizeof(abr_reason), "down_loss");
++    } else if (abr_bad_since && now - abr_bad_since >= 1000000ull && now - abr_last_change >= 2000000ull &&
++               !abr_check_at) {                       /* a moderate rise: first see if the route got longer */
++      nk = abr_cur * 8 / 10;
++      snprintf(abr_reason, sizeof(abr_reason), "down_rtt");
 +    } else if (abr_good_since && now - abr_good_since >= 10000000ull && now - abr_last_change >= 10000000ull &&
-+               abr_cur < abr_max && abr_cur < abr_ceiling - 300) {
++               abr_cur < abr_max && abr_cur < abr_ceiling - 300 && abr_cur < cap - 100) {
 +      nk = abr_cur * 11 / 10;
 +      if (nk < abr_cur + 300) nk = abr_cur + 300;
 +      if (nk > abr_max) nk = abr_max;
 +      if (nk >= abr_ceiling) nk = abr_ceiling - 300;
++      if (nk > cap) nk = cap;
 +      snprintf(abr_reason, sizeof(abr_reason), "up_live");
 +    }
 +    if (nk && nk < abr_floor) nk = abr_floor;
@@ -1305,6 +1314,10 @@ index 0000000..1595422
 +
 +static void abr_changed(int nk, uint64_t now, double rtt) {
 +  if (nk < abr_cur) abr_clogged(abr_cur);
++  if (abr_live && nk < abr_cur && strcmp(abr_reason, "down_rtt")) {   /* remember where it clogged */
++    abr_live_cap = abr_cur * 9 / 10;
++    abr_live_cap_until = now + 120000000ull;
++  }
 +  /* a moderate step down is judged ~6 s later (after the switch; 4 s when live): did the round
 +   * trip come down? */
 +  abr_check_at = nk < abr_cur && rtt <= abr_base + 100 && strcmp(abr_reason, "down_loss") ?
