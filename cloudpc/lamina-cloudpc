@@ -1,0 +1,173 @@
+#!/bin/bash
+# lamina-cloudpc: Lamina cloud PCs on one Linux server with KVM. A cloud PC is a Linux Mint
+# (Cinnamon) desktop that a Lamina streams, exactly like a PC at home: Sunshine (software x264, no
+# GPU needed) + Lamina Host on Lamina Link. Renting a server is the owner's decision; this only
+# manages VMs on a machine you already have.
+#
+# A cloud PC = the Mint ISO (read-only, one copy shared by all of them) + two small disks:
+#   casper-rw.img  its desktop's changes (Mint's own "persistent live" overlay); reset = new one
+#   id.img         who it is: its Lamina Link node, Sunshine's identity and pairings (kept on reset)
+#
+#   lamina-cloudpc create NAME --key-file F [--ram MB] [--cpus N] [--res WxH]   make it and start it
+#   lamina-cloudpc reset NAME      a clean desktop again; still the same PC to its Laminas
+#   lamina-cloudpc delete NAME     stop it, delete its disks (then: lamina-link-admin to drop its node)
+#   lamina-cloudpc list
+#   lamina-cloudpc disks NAME ...  make its disks only (create without starting; the CI uses this)
+#   lamina-cloudpc run NAME        QEMU in the foreground (what its systemd unit runs)
+#
+# Server settings (/etc/lamina-cloudpc/server.conf, or the environment):
+#   BASE=/var/lib/lamina-cloudpc  ISO=<linuxmint-22.3-cinnamon-64bit.iso>  LINK_SERVER=https://lamina-link.rar.md
+#   SUNSHINE_DEB=<sunshine-ubuntu-24.04-amd64.deb>  HOSTLINK=<lamina-hostlink (Linux build)>
+#   QEMU_EXTRA="..." (more QEMU arguments)  OVERLAY_GB=20
+#   LAN_NETDEV=<QEMU -netdev for the second card, id=lan> (default: a multicast LAN of the cloud PCs)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+[ -r /etc/lamina-cloudpc/server.conf ] && . /etc/lamina-cloudpc/server.conf
+BASE=${BASE:-/var/lib/lamina-cloudpc}
+LINK_SERVER=${LINK_SERVER:-https://lamina-link.rar.md}
+OVERLAY_GB=${OVERLAY_GB:-20}
+die() { echo "lamina-cloudpc: $*" >&2; exit 1; }
+name_ok() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || die "name: lowercase letters, digits, - (max 31)"; }
+
+iso_boot() {   # the ISO's kernel + initrd, extracted once
+    local d=$BASE/iso
+    [ -s "$d/vmlinuz" ] && [ -s "$d/initrd.lz" ] && return
+    [ -r "${ISO:-}" ] || die "ISO= the Linux Mint Cinnamon ISO"
+    mkdir -p "$d"
+    if command -v xorriso >/dev/null; then
+        xorriso -osirrox on -indev "$ISO" -extract /casper/vmlinuz "$d/vmlinuz" -extract /casper/initrd.lz "$d/initrd.lz" 2>/dev/null
+    else
+        local m; m=$(mktemp -d); mount -o loop,ro "$ISO" "$m"
+        cp "$m/casper/vmlinuz" "$m/casper/initrd.lz" "$d/"; umount "$m"; rmdir "$m"
+    fi
+    chmod 0644 "$d"/*
+}
+
+disks() {   # NAME [--key-file F] [--ram MB] [--cpus N] [--res WxH] [--pin PIN] [--lan-ip IP/24]
+    local n=$1; shift; name_ok "$n"
+    local d=$BASE/$n ram=4096 cpus=2 res=1920x1080 key="" pin="" lan=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --key-file) key=$2; shift ;; --ram) ram=$2; shift ;; --cpus) cpus=$2; shift ;;
+            --res) res=$2; shift ;; --pin) pin=$2; shift ;; --lan-ip) lan=$2; shift ;;
+            *) die "unknown option $1" ;;
+        esac; shift
+    done
+    [[ "$res" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]] || die "bad --res"
+    mkdir -p "$d"; chmod 0700 "$d"
+    iso_boot
+    if [ ! -f "$d/vm.conf" ]; then
+        printf 'RAM=%s\nCPUS=%s\nRES=%s\nLAN_IP=%s\nPIN=%s\n' "$ram" "$cpus" "$res" "$lan" "$pin" > "$d/vm.conf"
+        umask 077
+        printf 'SUN_PASS=%s\n' "$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" > "$d/sunshine.secret"
+        if [ -n "$key" ]; then grep -q '^LAMINA_LINK_HOST_KEY=' "$key" && cp "$key" "$d/key" || printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(cat "$key")" > "$d/key"; fi
+    fi
+    # shellcheck source=/dev/null
+    . "$d/vm.conf"; . "$d/sunshine.secret"
+    # the overlay: our setup, Sunshine's package, Lamina Host; nothing else of the desktop changes
+    local t; t=$(mktemp -d)
+    local u=$t/upper
+    install -d "$u/etc/lamina-cloudpc" "$u/etc/systemd/system/multi-user.target.wants" "$u/usr/local/bin" \
+        "$u/usr/local/sbin" "$u/opt/lamina-cloudpc" "$t/work"
+    printf 'LINK_SERVER=%s\nPC_NAME=lamina-host-%s\nSUN_PASS=%s\nPIN=%s\nRES=%s\n' "$LINK_SERVER" "$n" "$SUN_PASS" "${PIN:-}" "$RES" \
+        > "$u/etc/lamina-cloudpc/config"
+    [ -f "$d/key" ] && install -m 0600 "$d/key" "$u/etc/lamina-cloudpc/key"
+    chmod 0600 "$u/etc/lamina-cloudpc/config"
+    install -m 0755 "$HERE/setup.sh" "$u/usr/local/sbin/lamina-cloudpc-setup"
+    install -m 0644 "$HERE/acceptpin.py" "$u/opt/lamina-cloudpc/"
+    install -m 0755 "${HOSTLINK:?HOSTLINK= the Linux lamina-hostlink}" "$u/usr/local/bin/lamina-hostlink"
+    install -m 0644 "${SUNSHINE_DEB:?SUNSHINE_DEB= Sunshine for Ubuntu 24.04}" "$u/opt/lamina-cloudpc/sunshine.deb"
+    cat > "$u/etc/systemd/system/lamina-cloudpc.service" <<'EOF'
+[Unit]
+Description=Lamina cloud PC: Sunshine + Lamina Host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/lamina-cloudpc-setup
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    ln -s /etc/systemd/system/lamina-cloudpc.service "$u/etc/systemd/system/multi-user.target.wants/"
+    if [ -n "${LAN_IP:-}" ]; then          # a second network card on a LAN shared with other VMs
+        install -d -m 0700 "$u/etc/NetworkManager/system-connections"
+        printf '[connection]\nid=lamina-lan\ntype=ethernet\n[ethernet]\nmac-address=52:54:00:77:00:10\n[ipv4]\nmethod=manual\naddress1=%s\nnever-default=true\n[ipv6]\nmethod=disabled\n' \
+            "$LAN_IP" > "$u/etc/NetworkManager/system-connections/lamina-lan.nmconnection"
+        chmod 0600 "$u/etc/NetworkManager/system-connections/lamina-lan.nmconnection"
+    fi
+    rm -f "$d/casper-rw.img"
+    truncate -s "${OVERLAY_GB}G" "$d/casper-rw.img"
+    mkfs.ext4 -q -F -L casper-rw -d "$t" "$d/casper-rw.img"
+    rm -rf "$t"
+    if [ ! -f "$d/id.img" ]; then
+        truncate -s 512M "$d/id.img"
+        mkfs.ext4 -q -F -L lamina-id "$d/id.img"
+    fi
+    echo "$n: disks ready in $d (overlay ${OVERLAY_GB} GB sparse, identity 512 MB)"
+}
+
+run() {   # NAME: QEMU in the foreground
+    local n=$1; name_ok "$n"; local d=$BASE/$n
+    [ -f "$d/vm.conf" ] || die "no cloud PC $n"
+    # shellcheck source=/dev/null
+    . "$d/vm.conf"
+    local lan=()
+    [ -n "${LAN_IP:-}" ] && lan=(-netdev "${LAN_NETDEV:-socket,id=lan,mcast=230.0.77.1:7701}" -device virtio-net-pci,netdev=lan,mac=52:54:00:77:00:10)
+    # shellcheck disable=SC2086
+    exec qemu-system-x86_64 -name "lamina-cloudpc-$n" -machine q35,accel=kvm -cpu host -smp "$CPUS" -m "$RAM" \
+        -kernel "$BASE/iso/vmlinuz" -initrd "$BASE/iso/initrd.lz" \
+        -append "boot=casper persistent noprompt quiet splash console=tty0 console=ttyS0,115200 ---" \
+        -drive "file=$ISO,media=cdrom,readonly=on" \
+        -drive "file=$d/casper-rw.img,if=virtio,format=raw" -drive "file=$d/id.img,if=virtio,format=raw" \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0 "${lan[@]}" \
+        -vga none -device "VGA,xres=${RES%x*},yres=${RES#*x},edid=on" -display none \
+        -audiodev none,id=snd0 -device intel-hda -device hda-output,audiodev=snd0 \
+        -device qemu-xhci -device usb-tablet -serial "file:$d/serial.log" ${QEMU_EXTRA:-}
+}
+
+unit() {
+    [ -f /etc/systemd/system/lamina-cloudpc@.service ] && return
+    cat > /etc/systemd/system/lamina-cloudpc@.service <<EOF
+[Unit]
+Description=Lamina cloud PC %i
+After=network-online.target
+
+[Service]
+ExecStart=$HERE/lamina-cloudpc run %i
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+}
+
+case "${1:-}" in
+create)
+    shift; n=${1:?NAME}; [ ! -e "$BASE/$n" ] || die "$n exists"
+    disks "$@"; unit; systemctl enable --now "lamina-cloudpc@$n"
+    echo "$n: started. It joins Lamina Link as lamina-host-$n; a Lamina reaches it with LAMINA_LINK_PC=lamina-host-$n." ;;
+reset)
+    n=${2:?NAME}; name_ok "$n"; [ -f "$BASE/$n/vm.conf" ] || die "no cloud PC $n"
+    systemctl stop "lamina-cloudpc@$n" 2>/dev/null || true
+    disks "$n"; systemctl start "lamina-cloudpc@$n" 2>/dev/null || true
+    echo "$n: clean desktop again (its Lamina Link node and pairings are kept)" ;;
+delete)
+    n=${2:?NAME}; name_ok "$n"; [ -d "$BASE/$n" ] || die "no cloud PC $n"
+    systemctl disable --now "lamina-cloudpc@$n" 2>/dev/null || true
+    rm -rf "${BASE:?}/$n"
+    echo "$n: deleted. Remove its node too: lamina-link-admin (node lamina-host-$n)" ;;
+list)
+    for d in "$BASE"/*/vm.conf; do
+        [ -f "$d" ] || continue
+        n=$(basename "$(dirname "$d")")
+        printf '%-20s %-10s %s\n' "$n" "$(systemctl is-active "lamina-cloudpc@$n" 2>/dev/null || true)" "$(tr '\n' ' ' < "$d" | sed 's/PIN=[^ ]*//')"
+    done ;;
+disks) shift; disks "$@" ;;
+run) run "${2:?NAME}" ;;
+*) sed -n '2,25p' "$0"; exit 2 ;;
+esac
