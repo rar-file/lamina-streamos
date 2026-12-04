@@ -47,7 +47,9 @@ PY
                 "$(tr -s ' \n' ' ' < "$c" | cut -c1-600)" > /dev/virtio-ports/lamina.markers
         done
     ) &
-    aplay -q -D hw:Loopback,0,0 /run/lamina/mictest.wav 2>/run/lamina/aplay.err
+    # the same buffer and period as lamina-calls asks for (40 ms / 10 ms): the loopback refuses to
+    # start a capture whose setup differs from the running playback (EIO)
+    aplay -q -D hw:Loopback,0,0 --buffer-time=40000 --period-time=10000 /run/lamina/mictest.wav 2>/run/lamina/aplay.err
     printf 'LAMINA %s test: aplay ended (%s): %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$?" \
         "$(tr '\n' ' ' < /run/lamina/aplay.err | cut -c1-300)" > /dev/virtio-ports/lamina.markers
 ) </dev/null >/dev/null 2>&1 &
