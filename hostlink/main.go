@@ -88,7 +88,7 @@ func main() {
 		}
 		f, err := os.OpenFile(lf, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err == nil {
-			log.SetOutput(io.MultiWriter(os.Stderr, f))
+			log.SetOutput(io.MultiWriter(f, os.Stderr)) // the file first: a service has no stderr, and MultiWriter stops at the first error
 		}
 		log.SetFlags(log.LstdFlags)
 
