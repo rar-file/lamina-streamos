@@ -42,7 +42,18 @@ Write-Host '== virtual display'
 Remove-LaminaVdd -StateDir $Data
 
 Write-Host '== files'
-Remove-Item -Recurse -Force $Dest -ErrorAction SilentlyContinue
+# Windows' camera service keeps Lamina Cam's source DLL loaded after an app used it: let it go
+# (it starts again by itself the next time an app wants a camera)
+foreach ($fs in 'FrameServerMonitor', 'FrameServer') {
+    if ((Get-Service $fs -ErrorAction SilentlyContinue).Status -eq 'Running') { Stop-Service $fs -Force -ErrorAction SilentlyContinue }
+}
+for ($i = 0; $i -lt 10 -and (Test-Path $Dest); $i++) {
+    Remove-Item -Recurse -Force $Dest -ErrorAction SilentlyContinue
+    if (Test-Path $Dest) { Start-Sleep 1 }
+}
+if (Test-Path $Dest) {
+    Get-ChildItem -Recurse -File $Dest | ForEach-Object { Write-Host "still there: $($_.FullName)" }
+}
 if (-not $KeepSettings) { Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue }
 Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LaminaHost' -ErrorAction SilentlyContinue
 
