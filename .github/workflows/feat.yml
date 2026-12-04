@@ -95,9 +95,16 @@ jobs:
                 run=${item%%:*}; art=${item#*:}; [ "$art" != "$item" ] || art=lamina-portal-wpe-amd64
                 rm -rf work/wpe-art && mkdir -p work/wpe-art
                 gh run download "$run" -R "${{ github.repository }}" -n "$art" -D work/wpe-art
-                tar -xJf "$(ls work/wpe-art/*.tar.xz | head -1)" -C "build/extras/$name"
-                [ ! -f work/wpe-art/runtime-packages.txt ] || pkgs="$pkgs $(xargs < work/wpe-art/runtime-packages.txt)"
-                echo "$name: $art from run $run"
+                tarf=$(find work/wpe-art -name '*.tar.xz' | head -1)
+                # a tree of usr/... goes in as it is; one relative to its prefix (./lib/..., e.g. the
+                # minimal Mesa) goes under usr/lib/lamina-portal, the prefix it was built for
+                tar -tJf "$tarf" > work/wpe-art.list
+                dest="build/extras/$name"
+                grep -qE '^(\./)?usr/' work/wpe-art.list || dest="build/extras/$name/usr/lib/lamina-portal"
+                mkdir -p "$dest" && tar -xJf "$tarf" -C "$dest"
+                rp=$(find work/wpe-art -name runtime-packages.txt | head -1)
+                [ -z "$rp" ] || pkgs="$pkgs $(xargs < "$rp")"
+                echo "$name: $art from run $run into ${dest#build/extras/$name}/"
               done
               # with its own (minimal) Mesa beside it, Debian's Mesa stays out (libgbm1 alone would
               # pull mesa-libgallium and libllvm19: 85 MB)
