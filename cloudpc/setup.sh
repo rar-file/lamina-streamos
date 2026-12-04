@@ -34,7 +34,7 @@ if ! command -v sunshine >/dev/null; then
 fi
 uid=$(id -u "$U")
 HOMEU=$(getent passwd "$U" | cut -d: -f6)
-mkdir -p "$HOMEU/.config"
+install -d -o "$U" -g "$(id -g "$U")" "$HOMEU/.config"
 if [ ! -L "$HOMEU/.config/sunshine" ]; then rm -rf "$HOMEU/.config/sunshine"; ln -s "$ID/sunshine" "$HOMEU/.config/sunshine"; fi
 cat > "$ID/sunshine/sunshine.conf" <<EOF
 capture = x11
