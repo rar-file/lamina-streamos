@@ -1,34 +1,101 @@
 name: features
 
-# The features of 4 Dec 2026, tested on a StreamOS image from a green build.yml run (the "usb"
-# artifact; SOURCE_RUN below) with this branch's engine and scripts laid over it, against
-# a THROWAWAY Lamina Link (Headscale in a container on the runner; never production):
-#   lid-lock-resume-off  lock on lid close (and when the Lamina vanishes), sleep + instant resume,
-#                        switched off and back on (lost/stolen); the "PC" is a real Sunshine on the
-#                        runner (software x264, a virtual screen with a clock), through
-#                        lamina-hostlink (Linux build) on Lamina Link
+# The features of 4 Dec 2026. Started by a push to the branch "feat/ci" only.
+#   image                the StreamOS disk built from this branch (build.sh) WITHOUT any Lamina Link
+#                        key; kept in the Actions cache (never uploaded), rebuilt only when the
+#                        OS, engine or link sources change
+#   lid-lock-resume-off  lock on lid close and when the Lamina vanishes, sleep + instant resume,
+#                        switched off and back on; then line check, battery saver + dimming, 4G
+#                        backup; then the hotel Wi-Fi login page. The "PC" is a real Sunshine on
+#                        the runner (software x264, a virtual screen with a clock) behind
+#                        lamina-hostlink (Linux build), all on a THROWAWAY Lamina Link (Headscale
+#                        in a container on the runner; never production)
 #   cloud-pc             our own cloud PC: a Linux Mint (Cinnamon) VM with Sunshine (x264, no GPU)
 #                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
-# Started by a push to the branch "feat/ci" only.
 on:
   push:
     branches: [feat/ci]
 
 permissions:
   contents: read
-  actions: read
-
-env:
-  SOURCE_RUN: "47274526768"      # build-streamos v0.6, green, 4 Dec 05:31
 
 jobs:
-  lid-lock-resume-off:
+  image:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=featimg-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: have
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Enable KVM
+        if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        if: steps.have.outputs.cache-hit != 'true'
+        timeout-minutes: 12
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get $APT update && timeout 360 sudo apt-get $APT install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils squashfs-tools python3 apt-utils xz-utils && break
+            sleep 5
+          done
+          sudo apt-get remove -y passt || true
+      - name: Go caches (Lamina Link build)
+        if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: dl/gocache
+          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
+          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: Build the image (no Lamina Link key inside)
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          LAMINA_HOST: 192.0.2.1
+          LAMINA_LABEL: your PC
+          LAMINA_RES: 1280x720
+          LAMINA_FPS: "30"
+          LAMINA_BITRATE: "10000"
+          GO_CACHE: dl/gocache
+        run: |
+          bash build/build.sh
+          grep -E "WARN|WebKit for the login page" work/provision.log | head -20 || true
+          ls -la work/lamina.qcow2 work/link/out/
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ steps.key.outputs.key }}
+
+  lid-lock-resume-off:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Runner
         run: nproc; free -m; df -h / | tail -1
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -37,36 +104,17 @@ jobs:
       - name: Install tools
         run: |
           for i in 1 2 3; do
-            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xz-utils && break
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils && break
             sleep 5
           done
-      - name: The image under test (USB artifact of a green build run)
-        uses: actions/download-artifact@v4
-        with:
-          name: usb
-          run-id: ${{ env.SOURCE_RUN }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: img
-      - name: Unpack
-        run: cd img && sha256sum -c ./*.sha256 && xz -d -T0 ./*.img.xz && ls -la
-      - name: Engine with this branch's patches (debian:trixie container)
-        run: bash build/build_me.sh
-      - name: Go caches (Lamina Link build)
-        uses: actions/cache@v4
-        with:
-          path: dl/gocache
-          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
-          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
-      - name: "Lamina Link binaries (+ Lamina Host's Go tests: pairing, lock on leave, line check)"
-        run: GO_CACHE=dl/gocache bash build/build_link.sh
-      - name: Lay this branch over the image
-        run: sudo bash build/feat_overlay.sh img/*.img
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
       - name: Sunshine on the runner (the PC; the owner's release, 2026.914)
         run: |
           bash build/ci_sunshine.sh install
-          echo "SUN_PASS=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')" >> "$GITHUB_ENV"
+          P=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
+          echo "::add-mask::$P"
+          echo "SUN_PASS=$P" >> "$GITHUB_ENV"
       - name: Start the PC side (Sunshine, lamina-hostlink with lock on leave)
         run: |
           bash build/ci_sunshine.sh start
@@ -82,20 +130,25 @@ jobs:
           (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)
       - name: "Feature test: lid (lock + sleep + instant resume), switched off and back on, vanished"
         run: |
-          (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_LINK_KEY=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=4242\nLAMINA_RES=1280x720\nLAMINA_SCREEN=1280x720\nLAMINA_FPS=30\nLAMINA_BITRATE=6000\nLAMINA_STATS_REPORT=off\n' "$(bash build/ci_headscale.sh key)" > work/override-feat.conf)
-          sudo python3 build/feattest.py img/*.img out/feat --override work/override-feat.conf \
+          (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
+          sudo python3 build/feattest.py work/lamina.qcow2 out/feat --override work/override-feat.conf \
             --admin "env HS='bash build/ci_headscale.sh hs' bash link/lamina-link-admin" \
             --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 30
       - name: "Feature test: line check on a bloated line, battery saver + dimming, 4G backup (two network cards)"
+        if: success() || failure()
         run: |
           pkill -f acceptpin.py || true
           (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
           (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
-          sudo python3 build/feattest_net.py img/*.img out/feat --override work/override-net.conf
+          sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf
+      - name: "Feature test: hotel Wi-Fi login page (simulated Wi-Fi with a captive portal)"
+        if: success() || failure()
+        run: sudo python3 build/feattest_portal.py work/lamina.qcow2 out/feat
       - name: Logs
         if: always()
         run: |
           sudo chown -R "$(id -u)" out || true
+          rm -f out/feat/*.sock
           bash build/ci_headscale.sh logs 150 > out/feat/headscale.log 2>&1 || true
           cp work/sunshine/*.log out/feat/ 2>/dev/null || true
           bash build/ci_headscale.sh hs nodes list > out/feat/nodes.txt 2>&1 || true
@@ -104,18 +157,24 @@ jobs:
         if: always()
         with:
           name: feat
-          path: |
-            out/feat/
-            work/me-build.log
+          path: out/feat/
           retention-days: 14
 
   cloud-pc:
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - name: Runner
         run: nproc; free -m; df -h / | tail -1
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -124,7 +183,7 @@ jobs:
       - name: Install tools
         run: |
           for i in 1 2 3; do
-            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xz-utils xorriso && break
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xorriso && break
             sleep 5
           done
       - name: Linux Mint 22.3 Cinnamon ISO
@@ -132,31 +191,6 @@ jobs:
           mkdir -p dl
           curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o dl/mint.iso https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
           echo "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4  dl/mint.iso" | sha256sum -c -
-          xorriso -indev dl/mint.iso -ls /casper 2>/dev/null | head -20 || true
-          xorriso -osirrox on -indev dl/mint.iso -extract /boot/grub/grub.cfg dl/grub.cfg 2>/dev/null && grep -m3 linux dl/grub.cfg || true
-      - name: How the ISO's casper keeps a persistent overlay (for the record)
-        run: |
-          mkdir -p work/initrd && xorriso -osirrox on -indev dl/mint.iso -extract /casper/initrd.lz work/initrd.lz 2>/dev/null || true
-          sudo apt-get install -y -qq initramfs-tools-core >/dev/null 2>&1 || true
-          unmkinitramfs work/initrd.lz work/initrd 2>/dev/null || true
-          grep -rn -E "casper-rw|upperdir|/cow/upper|persistent" work/initrd/*/scripts/casper work/initrd/scripts/casper 2>/dev/null | head -20 || true
-      - name: The image under test (USB artifact of a green build run)
-        uses: actions/download-artifact@v4
-        with:
-          name: usb
-          run-id: ${{ env.SOURCE_RUN }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: img
-      - name: Unpack
-        run: cd img && sha256sum -c ./*.sha256 && xz -d -T0 ./*.img.xz && ls -la
-      - name: Go caches (Lamina Link build)
-        uses: actions/cache@v4
-        with:
-          path: dl/gocache
-          key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
-          restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
-      - name: Lamina Link binaries (lamina-hostlink for Linux)
-        run: GO_CACHE=dl/gocache bash build/build_link.sh
       - name: Throwaway Lamina Link (Headscale, production version)
         run: bash build/ci_headscale.sh start
       - name: Sunshine package for the cloud PC (the owner's release, 2026.914)
@@ -172,14 +206,15 @@ jobs:
       - name: "Cloud PC test: a StreamOS VM streams the Mint VM over Lamina Link"
         run: |
           mkdir -p out/cloudpc
-          (umask 077; printf 'LAMINA_LINK=on\nLAMINA_LINK_SERVER=http://10.0.2.2:8080\nLAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=lamina-host-mint1\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=4242\nLAMINA_RES=1280x720\nLAMINA_SCREEN=1280x720\nLAMINA_FPS=30\nLAMINA_BITRATE=8000\nLAMINA_STATS_REPORT=off\n' "$(bash build/ci_headscale.sh key)" > work/override-cloudpc.conf)
-          sudo env BASE="$PWD/work/cloudpc" ISO="$PWD/dl/mint.iso" python3 build/cloudpc_test.py img/*.img out/cloudpc \
+          (umask 077; { cat build/override-cloudpc.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-cloudpc.conf)
+          sudo env BASE="$PWD/work/cloudpc" ISO="$PWD/dl/mint.iso" python3 build/cloudpc_test.py work/lamina.qcow2 out/cloudpc \
             --override work/override-cloudpc.conf --cloudpc-dir work/cloudpc/mint1 \
             --cloudpc-cmd "env BASE=$PWD/work/cloudpc ISO=$PWD/dl/mint.iso LAN_NETDEV=socket,id=lan,listen=127.0.0.1:7701 bash cloudpc/lamina-cloudpc run mint1"
       - name: Logs
         if: always()
         run: |
           sudo chown -R "$(id -u)" out || true
+          rm -f out/cloudpc/*.sock
           bash build/ci_headscale.sh logs 100 > out/cloudpc/headscale.log 2>&1 || true
           bash build/ci_headscale.sh hs nodes list > out/cloudpc/nodes.txt 2>&1 || true
           grep -E "CLOUDPC|casper|overlay" out/cloudpc/cloudpc-pc-serial.log | tail -60 || true

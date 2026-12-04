@@ -193,6 +193,20 @@ printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHa
     > /etc/systemd/logind.conf.d/91-lamina-lid.conf
 python3 -m py_compile /usr/lib/lamina/lamina-power /usr/lib/lamina/lamina-linecheck && rm -rf /usr/lib/lamina/__pycache__
 
+echo "== hotel/cafe Wi-Fi login pages: found with a plain HTTP probe, shown only when needed in a"
+echo "   sandboxed window (its own user and session, no way to Lamina Link or the PC)"
+id lamina-portal 2>/dev/null || useradd --system --no-create-home --home-dir /run/lamina-portal --shell /usr/sbin/nologin     --comment "StreamOS Wi-Fi login page" lamina-portal
+usermod -aG video,render,input lamina-portal
+passwd -l lamina-portal
+install -m 0755 "$G/lamina-portal" "$G/lamina-portal-browser" /usr/lib/lamina/
+install -m 0644 "$G/lamina-portal.service" "$G/lamina-portal-kiosk.service" /etc/systemd/system/
+systemctl enable lamina-portal.service
+install -d /usr/share/fonts/truetype/lamina
+install -m 0644 "$G"/fonts/*.ttf /usr/share/fonts/truetype/lamina/
+fc-cache -f /usr/share/fonts/truetype/lamina >/dev/null 2>&1 || true
+python3 -m py_compile /usr/lib/lamina/lamina-portal /usr/lib/lamina/lamina-portal-browser && rm -rf /usr/lib/lamina/__pycache__
+python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("WebKit", "6.0")' && echo "WebKit for the login page: ok"
+
 echo "== remove what a kiosk must not have"
 apt-get purge -y cloud-init openssh-server unattended-upgrades 2>/dev/null || apt-get purge -y cloud-init || true
 rm -rf /etc/cloud /var/lib/cloud

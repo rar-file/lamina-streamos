@@ -41,3 +41,6 @@ firmware-atheros
 firmware-mediatek
 firmware-brcm80211
 polkitd
+# the hotel/cafe Wi-Fi login page (lamina-portal-browser: GTK 4 + WebKit, under cage)
+python3-gi
+gir1.2-webkit-6.0

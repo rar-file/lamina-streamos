@@ -41,6 +41,12 @@ fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
 if [ "${LAMINA_DISPLAY:-direct}" = direct ] && [ "$fails" -lt 3 ]; then
     /usr/local/bin/lamina-stream
     rc=$?
+    if [ "$rc" = 4 ]; then
+        # a hotel/cafe Wi-Fi login page has the screen (lamina-portal); back once it is closed
+        mark "lamina-stream: the Wi-Fi login page has the screen"
+        while [ -e /run/lamina/portal ]; do sleep 0.3; done
+        exit 0
+    fi
     if [ "$rc" != 3 ]; then
         echo $((fails + 1)) > "$RUN/direct-fails"
         mark "lamina-stream exited rc=$rc (restart $((fails + 1)))"

@@ -14,13 +14,15 @@ class VM:
                 os.remove(self.p(s))
         xres, yres = res.split("x")
         fmt = "raw" if disk.endswith((".img", ".raw")) else "qcow2"
-        nics = nics or [("n0", "user", "e1000", "52:54:00:57:00:01")]
+        nics = [("n0", "user", "e1000", "52:54:00:57:00:01")] if nics is None else nics
         cmd = ["qemu-system-x86_64", "-machine", "pc,accel=kvm", "-cpu", "host", "-smp", str(smp), "-m", str(mem),
                "-global", "PIIX4_PM.disable_s3=0",
                "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
                "-drive", f"file={disk},if=virtio,format={fmt}", "-snapshot"]
         for nid, backend, model, mac in nics:
             cmd += ["-netdev", f"{backend},id={nid}", "-device", f"{model},netdev={nid},mac={mac}"]
+        if not nics:
+            cmd += ["-nic", "none"]                      # a laptop with only Wi-Fi
         cmd += ["-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
                 "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
                 "-display", "none", "-qmp", f"unix:{self.p('qmp.sock')},server=on,wait=off",

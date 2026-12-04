@@ -84,7 +84,7 @@ for f in (qmp,):
     if os.path.exists(f):
         os.remove(f)
 cmd = ["qemu-system-x86_64", "-machine", "pc,accel=kvm", "-cpu", "host", "-smp", "1", "-m", "1536",
-       "-drive", f"file={a.disk},if=virtio,format=raw", "-snapshot",
+       "-drive", f"file={a.disk},if=virtio,format={'qcow2' if a.disk.endswith('.qcow2') else 'raw'}", "-snapshot",
        "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
        "-netdev", "socket,id=lan,connect=127.0.0.1:7701", "-device", "virtio-net-pci,netdev=lan,mac=52:54:00:77:00:20",
        "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",

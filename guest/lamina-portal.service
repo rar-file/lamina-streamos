@@ -1,0 +1,13 @@
+# Hotel/cafe Wi-Fi login pages (captive portals): found with a plain HTTP probe, opened in a
+# sandboxed browser window only when needed, closed once online (lamina-portal).
+[Unit]
+Description=StreamOS: Wi-Fi login pages
+After=lamina-override.service NetworkManager.service
+
+[Service]
+ExecStart=/usr/lib/lamina/lamina-portal
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

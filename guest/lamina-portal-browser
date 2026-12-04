@@ -1,0 +1,102 @@
+#!/usr/bin/python3 -I
+"""lamina-portal-browser: the hotel/cafe Wi-Fi login page in the approved Lamina frame (4 Dec 2026,
+design/features_options.png panel 3): a graphite bar with the pixel "lamina", "Log in to <network>"
+and "Esc to close"; the page; "Closes by itself once you are online. It can only reach this login
+page." Started by lamina-portal only when a login page is in the way, as the user lamina-portal
+under cage (lamina-portal-kiosk.service); lamina-portal closes it once the laptop is online.
+
+Kept small and shut: a private (ephemeral) browsing session, no downloads, no new windows, http(s)
+pages only; the web content itself runs in WebKit's own sandbox (bubblewrap)."""
+import os, sys
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("WebKit", "6.0")
+from gi.repository import Gdk, Gio, Gtk, WebKit  # noqa: E402
+
+URL = os.environ.get("PORTAL_URL") or (sys.argv[1] if len(sys.argv) > 1 else "about:blank")
+NAME = os.environ.get("PORTAL_NAME") or "this network"
+
+
+def css(k):
+    px = lambda v: max(10, round(v * k))
+    return f"""
+window, .lamina {{ background: #2c2d30; }}
+.word  {{ font-family: "Lamina Pixel"; font-size: {px(24)}px; color: #ffffff; }}
+.title {{ font-family: "Lamina Pixel Solid"; font-size: {px(18)}px; color: #86868b; }}
+.hint  {{ font-family: "Lamina Pixel Solid"; font-size: {px(15)}px; color: #64646a; }}
+""".encode()
+
+
+def on_activate(app):
+    win = Gtk.ApplicationWindow(application=app, title="lamina")
+    disp = Gdk.Display.get_default()
+    mons = disp.get_monitors()
+    h = mons.get_item(0).get_geometry().height if mons.get_n_items() else 1080
+    k = h / 600.0                                          # the mock is a 960x600 screen
+    prov = Gtk.CssProvider()
+    try:
+        prov.load_from_string(css(k).decode())
+    except AttributeError:                                 # GTK before 4.12
+        prov.load_from_data(css(k), -1)
+    Gtk.StyleContext.add_provider_for_display(disp, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.add_css_class("lamina")
+    bar = Gtk.CenterBox()
+    bar.set_size_request(-1, round(52 * k))
+    bar.set_margin_start(round(24 * k)); bar.set_margin_end(round(24 * k))
+    for widget, cls, text in ((bar.set_start_widget, "word", "lamina"), (bar.set_center_widget, "title", f"Log in to {NAME}"),
+                              (bar.set_end_widget, "hint", "Esc to close")):
+        lab = Gtk.Label(label=text)
+        lab.add_css_class(cls)
+        widget(lab)
+    box.append(bar)
+
+    session = WebKit.NetworkSession.new_ephemeral()          # nothing kept after it closes
+    view = WebKit.WebView(network_session=session)
+    st = view.get_settings()
+    st.set_enable_developer_extras(False)
+    st.set_javascript_can_open_windows_automatically(False)
+    st.set_enable_webaudio(False)
+    st.set_enable_webgl(False)
+    st.set_media_playback_requires_user_gesture(True)
+
+    def decide(v, decision, kind):
+        if kind == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION:     # new windows: here instead
+            req = decision.get_navigation_action().get_request()
+            decision.ignore()
+            v.load_uri(req.get_uri())
+            return True
+        if kind == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
+            uri = decision.get_navigation_action().get_request().get_uri() or ""
+            if not uri.startswith(("http://", "https://", "about:")):
+                decision.ignore()
+                return True
+        if kind == WebKit.PolicyDecisionType.RESPONSE and not decision.is_mime_type_supported():
+            decision.ignore()                                         # no downloads
+            return True
+        return False
+    view.connect("decide-policy", decide)
+    view.set_vexpand(True)
+    view.set_margin_start(round(24 * k)); view.set_margin_end(round(24 * k))
+    box.append(view)
+
+    foot = Gtk.Label(label="Closes by itself once you are online. It can only reach this login page.")
+    foot.add_css_class("hint")
+    foot.set_size_request(-1, round(46 * k))
+    box.append(foot)
+
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", lambda c, kv, code, st_: (app.quit(), True)[1] if kv == Gdk.KEY_Escape else False)
+    win.add_controller(keys)
+    win.set_child(box)
+    win.fullscreen()
+    win.present()
+    view.load_uri(URL)
+    view.grab_focus()
+
+
+app = Gtk.Application(application_id="com.lamina.portal", flags=Gio.ApplicationFlags.NON_UNIQUE)
+app.connect("activate", on_activate)
+sys.exit(app.run([sys.argv[0]]))

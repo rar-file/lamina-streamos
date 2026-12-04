@@ -1,0 +1,12 @@
+# cloudpc_test.py's settings for the StreamOS VM (the Lamina Link key is added by the workflow)
+LAMINA_LINK=on
+LAMINA_LINK_SERVER=http://10.0.2.2:8080
+LAMINA_LINK_PC=lamina-host-mint1
+LAMINA_HOST=192.0.2.1
+LAMINA_PC_LABEL=
+LAMINA_PIN=4242
+LAMINA_RES=1280x720
+LAMINA_SCREEN=1280x720
+LAMINA_FPS=30
+LAMINA_BITRATE=8000
+LAMINA_STATS_REPORT=off

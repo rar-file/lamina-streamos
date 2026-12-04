@@ -9,8 +9,8 @@
 #     broadband's route metric (700), so the first card ("Wi-Fi", 52:54:00:57:00:01) is preferred
 #   - a slow, bloated line on the first card when LAMINA_TEST_SHAPE_DOWN is set (like the owner's
 #     line: a deep queue in front of a few Mbit/s)
+. /run/lamina/override.conf 2>/dev/null       # (never traced: it holds the test's Lamina Link key)
 set -x
-. /run/lamina/override.conf 2>/dev/null
 mkdir -p /run/lamina-test/backlight /run/NetworkManager/system-connections
 echo "${LAMINA_TEST_BATTERY:-80 Charging}" > /run/lamina-test/battery
 echo 100 > /run/lamina-test/backlight/max_brightness
