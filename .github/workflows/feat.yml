@@ -195,7 +195,7 @@ jobs:
           chmod +x work/ci_lock.sh
           nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
             -authkey-file work/hl/key -stats "" -target 127.0.0.1 -lock-cmd "$PWD/work/ci_lock.sh" \
-            -log "$PWD/out/feat/hostlink.log" > out/feat/hostlink.stderr 2>&1 &
+            -log-conns -log "$PWD/out/feat/hostlink.log" > out/feat/hostlink.stderr 2>&1 &
           for i in $(seq 60); do grep -q "on Lamina Link as" out/feat/hostlink.log 2>/dev/null && break; sleep 1; done
           cat out/feat/hostlink.log
           (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)

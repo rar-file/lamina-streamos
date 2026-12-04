@@ -168,13 +168,25 @@ def keep_wifi_up():
 
 def nudge_link():
     """right after the wake, ping the PC over Lamina Link so its path (direct or relay) is checked
-    again at once instead of when the first packets of the stream find it stale"""
+    again at once instead of when the first packets of the stream find it stale; the answer (how
+    long, which path) goes to the markers: a slow resume shows whether Lamina Link was the wait"""
     try:
         ip = open(RUN + "/link-host").read().split()[0]
-        subprocess.Popen(["tailscale", "ping", "-c", "1", "--timeout", "3s", ip],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, IndexError):
-        pass
+        return
+
+    def ping():
+        t = time.monotonic()
+        try:
+            r = subprocess.run(["tailscale", "ping", "-c", "5", "--until-direct=false", "--timeout", "2s", ip],
+                               capture_output=True, text=True, timeout=12)
+            first = next((l for l in r.stdout.splitlines() if l.startswith("pong")), "")
+            mark(f"link: after the wake, the PC answered a Lamina Link ping in {(time.monotonic() - t) * 1000:.0f} ms"
+                 + (f" ({first.split(' in ')[-1].strip()}, {first.split(' via ')[-1].split(' in ')[0].strip()})" if first
+                    else f" (no answer: {(r.stdout + r.stderr).strip().splitlines()[-1][:80] if (r.stdout + r.stderr).strip() else 'nothing'})"))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            mark(f"link: after the wake, no Lamina Link ping answer ({type(e).__name__})")
+    threading.Thread(target=ping, daemon=True).start()
 
 
 def sleep_now():
