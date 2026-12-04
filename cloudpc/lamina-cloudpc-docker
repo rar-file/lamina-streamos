@@ -234,8 +234,8 @@ EOF
 sample)
     n=${2:?N}; c=$(cname "$n")
     while true; do
-        s=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' "$c" 2>/dev/null | tr -s ' ')
-        g=$(nvidia-smi --query-gpu=utilization.gpu,utilization.encoder,encoder.stats.sessionCount,encoder.stats.averageFps,encoder.stats.averageLatency,memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' ')
+        s=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' "$c" 2>/dev/null | tr -s ' ') || s="(restarting)"
+        g=$(nvidia-smi --query-gpu=utilization.gpu,utilization.encoder,encoder.stats.sessionCount,encoder.stats.averageFps,encoder.stats.averageLatency,memory.used --format=csv,noheader,nounits 2>/dev/null | tr -d ' ') || g="?"
         echo "$(date '+%F %T') cpu_mem=$s gpu,enc%,enc_sessions,enc_fps,enc_latency_us,gpu_mem_mb=$g" >> "$BASE/sample-$n.log"
         sleep 5
     done

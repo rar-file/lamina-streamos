@@ -34,14 +34,17 @@ so only the PC's own time, the frame rate and stability are meaningful here, not
 |---|---|---|---|---|
 | Software screen (Xorg dummy), X11 capture (owner's stream, VirtualBox Lamina, UK) | 15.9 / – / 52.7 ms | 59.9 / 34.7 | 1.0–1.3 cores | 10% / 12% |
 | **Legal:** NVIDIA Xorg (desktop on the GPU), X11 capture, stock Sunshine | 15.6 / 21.1 / 28.7 ms | 59.8 / 5.8 | ~1.2 cores | 17% / 12% |
+| **Legal, the cloud PC's default now:** the same with Lamina Host (CUDA; patches 0001–0004) | 12.9 / 20.7 / 24.1 ms | 60.0 / 31.8 | (as above) | (as above) |
 | **Internal experiment:** NVIDIA Xorg, NvFBC (patched copy), stock Sunshine | not reported¹ | 60.0 / 38 | ~0.5 core | 1–2% / 12% |
+| **Internal experiment:** NVIDIA Xorg, NvFBC (patched copy), Lamina Host (CUDA, patch 0003) | **3.5 / 9.2 / 13.1 ms** | 60.0 / – | (as above) | (as above) |
 
 - NVENC itself takes 2.1–2.2 ms in every case (nvidia-smi).
 - At idle the GPU desktop uses about 2% of a core, 510 MB of RAM and 207 MB of GPU memory.
 
 ¹ Stock Sunshine does not timestamp NvFBC frames, so the client shows 0. Lamina Host patch 0003
-adds the timestamp. Measuring it needs Lamina Host built with CUDA (workflow
-`lamina-host-linux.yml`).
+adds the timestamp. The row below it is Lamina Host built with CUDA (workflow
+`lamina-host-linux.yml`). A Lamina Host build without CUDA cannot use NvFBC at all, and its X11 path
+converts colours on the CPU: 41 ms.
 
 **What this shows:**
 - Drawing the desktop on the GPU did not lower the PC's time on its own: X11 capture reads the
