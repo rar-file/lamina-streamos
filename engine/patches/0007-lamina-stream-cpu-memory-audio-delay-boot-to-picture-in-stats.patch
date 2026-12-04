@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lamina build <build@lamina.invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] lamina-stream: CPU, memory, audio delay and boot-to-picture
+ in the 5 s stats
+
+Measure, do not guess: every 5 s stats line and report now also carries
+cpu_pct (lamina-stream, all threads, % of one core), rss_mb, audio_ms (sound
+waiting in the card after each write: what you hear is that late, on top of
+the network), audio_underruns / audio_overflows, and first_frame_uptime (the
+uptime when this stream's first frame went to the screen: boot to picture for
+the first stream after boot). No behaviour change. lm_mark lines may be up to
+1 KB (the stats line is ~550 characters now).
+---
+diff --git a/src/audio/alsa.c b/src/audio/alsa.c
+index c63538c..fbfbe74 100644
+--- a/src/audio/alsa.c
++++ b/src/audio/alsa.c
+@@ -25,6 +25,11 @@
+ #include <opus_multistream.h>
+ #include <alsa/asoundlib.h>
+ 
++#ifdef HAVE_LAMINA
++#include "../lamina/lamina.h"
++static unsigned int lm_rate = 48000;
++#endif
++
+ #define CHECK_RETURN(f) if ((rc = f) < 0) { printf("Alsa error code %d\n", rc); return -1; }
+ 
+ static snd_pcm_t *handle;
+@@ -88,6 +93,9 @@ static int alsa_renderer_init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGUR
+   CHECK_RETURN(snd_pcm_sw_params(handle, sw_params));
+   snd_pcm_sw_params_free(sw_params);
+ 
++#ifdef HAVE_LAMINA
++  lm_rate = sampleRate ? sampleRate : 48000;
++#endif
+   CHECK_RETURN(snd_pcm_prepare(handle));
+ 
+   return 0;
+@@ -115,11 +123,19 @@ static void alsa_renderer_decode_and_play_sample(char* data, int length) {
+   int decodeLen = opus_multistream_decode(decoder, data, length, pcmBuffer, samplesPerFrame, 0);
+   if (decodeLen > 0) {
+     int rc = snd_pcm_writei(handle, pcmBuffer, decodeLen);
++#ifdef HAVE_LAMINA
++    int lm_underrun = rc == -EPIPE, lm_overflow = rc == -EAGAIN;
++#endif
+     if (rc < 0) {
+       rc = snd_pcm_recover(handle, rc, 0);
+       if (rc == 0)
+         rc = snd_pcm_writei(handle, pcmBuffer, decodeLen);
+     }
++#ifdef HAVE_LAMINA
++    snd_pcm_sframes_t lm_delay = 0;
++    stats_audio(snd_pcm_delay(handle, &lm_delay) == 0 && lm_delay >= 0 ? lm_delay * 1000.0 / lm_rate : -1,
++                lm_underrun, lm_overflow);
++#endif
+ 
+     if (rc<0)
+       printf("Alsa error from writei: %d\n", rc);
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 99849ab..f45e97e 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -121,6 +121,8 @@ void stats_dropped(void);
+ void stats_decode_error(void);
+ void stats_idr_request(void);
+ void stats_withheld(void);                      /* a broken frame we did not show */
++void stats_audio(double queued_ms, int underrun, int overflow);   /* after each audio write (ALSA) */
++void stats_first_frame(void);                   /* this stream's first frame is on its way to the screen */
+ void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
+ uint64_t stats_overlay_version(void);
+ void lm_toggle_overlay(void);
+diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
+index 5b5e830..b655c11 100644
+--- a/src/lamina/lm_stats.c
++++ b/src/lamina/lm_stats.c
+@@ -32,6 +32,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/random.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ volatile int lm_overlay_on;
+@@ -44,6 +45,8 @@ struct acc {
+   LI_VIDEO_NET_STATS net0;           /* moonlight-common-c's counters at the window start */
+   uint64_t udp_drops0;               /* /proc/net/snmp Udp RcvbufErrors at the window start */
+   uint64_t start;
++  double audio;                      /* sum of the audio queued in the sound card after each write, ms */
++  unsigned n_audio, audio_underruns, audio_overflows;
+ };
+ 
+ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -232,6 +235,48 @@ void stats_dropped(void) {
+   pthread_mutex_unlock(&mu);
+ }
+ 
++/* audio delay: how much sound is waiting in the card after each write (what you hear is that
++ * late, on top of the network); underruns = the card ran dry, overflows = sound had to be dropped */
++void stats_audio(double queued_ms, int underrun, int overflow) {
++  pthread_mutex_lock(&mu);
++  struct acc *as[2] = { &win, &logw };
++  for (int i = 0; i < 2; i++) {
++    if (queued_ms >= 0) { as[i]->audio += queued_ms; as[i]->n_audio++; }
++    as[i]->audio_underruns += underrun ? 1u : 0u;
++    as[i]->audio_overflows += overflow ? 1u : 0u;
++  }
++  pthread_mutex_unlock(&mu);
++}
++
++/* boot to picture: the uptime when a stream's first frame went to the screen */
++static double first_frame_uptime;
++
++void stats_first_frame(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_BOOTTIME, &ts);
++  first_frame_uptime = ts.tv_sec + ts.tv_nsec / 1e9;
++}
++
++/* lamina-stream's own CPU (all threads, % of one core) since the last call, and its RSS */
++static void proc_usage(double *cpu_pct, double *rss_mb) {
++  static uint64_t last_cpu, last_wall;
++  struct timespec c, w;
++  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
++  clock_gettime(CLOCK_MONOTONIC, &w);
++  uint64_t cpu = (uint64_t)c.tv_sec * 1000000000ull + (uint64_t)c.tv_nsec;
++  uint64_t wall = (uint64_t)w.tv_sec * 1000000000ull + (uint64_t)w.tv_nsec;
++  *cpu_pct = last_wall && wall > last_wall ? 100.0 * (double)(cpu - last_cpu) / (double)(wall - last_wall) : -1;
++  last_cpu = cpu;
++  last_wall = wall;
++  *rss_mb = -1;
++  FILE *f = fopen("/proc/self/statm", "r");
++  if (f) {
++    unsigned long size, res;
++    if (fscanf(f, "%lu %lu", &size, &res) == 2) *rss_mb = (double)res * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
++    fclose(f);
++  }
++}
++
+ /* The ENet RTT may only be read while a connection exists: kiosk.c brackets it. */
+ void stats_rtt_allow(int on) {
+   pthread_mutex_lock(&rtt_mu);
+@@ -298,6 +343,8 @@ struct avg {
+   unsigned decode_errors, idr_requests, withheld;
+   double loss_pct, rx_kbps;
+   unsigned fec_recovered, frames_lost, udp_drops;
++  double audio_ms;                   /* -1 = no sound in this window */
++  unsigned audio_underruns, audio_overflows;
+   bool any;
+ };
+ 
+@@ -326,6 +373,9 @@ static struct avg average(const struct acc *a, uint64_t now) {
+   }
+   uint64_t ud = udp_rcvbuf_errors();
+   r.udp_drops = ud >= a->udp_drops0 ? (unsigned)(ud - a->udp_drops0) : 0;
++  r.audio_ms = a->n_audio ? a->audio / a->n_audio : -1;
++  r.audio_underruns = a->audio_underruns;
++  r.audio_overflows = a->audio_overflows;
+   if (a->n_host) r.host = a->host / a->n_host / 1000.0;
+   if (a->n_frame) {
+     r.xfer = a->xfer / a->n_frame / 1000.0;
+@@ -393,14 +443,18 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+                        const lm_pace_snap *ps, unsigned late) {
+   const char *kind = act == 2 ? "selftest" : "stream";
+   double total = estimate(s, have_rtt ? rtt : 0);
++  double cpu_pct, rss_mb;
++  proc_usage(&cpu_pct, &rss_mb);
+   lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
+           "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
+           "present=%.1f client=%.1f total_est=%.1f overlay=%d gaps=%u loss_pct=%.2f fec_recovered=%u frames_lost=%u "
+-          "decode_errors=%u idr_requests=%u withheld=%u rx_kbps=%.0f udp_drops=%u",
++          "decode_errors=%u idr_requests=%u withheld=%u rx_kbps=%.0f udp_drops=%u "
++          "cpu_pct=%.1f rss_mb=%.1f audio_ms=%.1f audio_underruns=%u audio_overflows=%u first_frame_uptime=%.2f",
+           kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
+           ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
+           s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on, ps->gaps, s->loss_pct,
+-          s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, s->rx_kbps, s->udp_drops);
++          s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, s->rx_kbps, s->udp_drops,
++          cpu_pct, rss_mb, s->audio_ms, s->audio_underruns, s->audio_overflows, first_frame_uptime);
+   if (!report_on) return;
+   char sess[12];
+   pthread_mutex_lock(&mu);
+@@ -409,6 +463,10 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+   char rtt_s[16];
+   if (have_rtt) snprintf(rtt_s, sizeof(rtt_s), "%u", rtt);
+   else snprintf(rtt_s, sizeof(rtt_s), "null");
++  char cpu_s[16], rss_s[16], audio_s[16];
++  if (cpu_pct >= 0) snprintf(cpu_s, sizeof(cpu_s), "%.1f", cpu_pct); else snprintf(cpu_s, sizeof(cpu_s), "null");
++  if (rss_mb >= 0) snprintf(rss_s, sizeof(rss_s), "%.1f", rss_mb); else snprintf(rss_s, sizeof(rss_s), "null");
++  if (s->audio_ms >= 0) snprintf(audio_s, sizeof(audio_s), "%.1f", s->audio_ms); else snprintf(audio_s, sizeof(audio_s), "null");
+   char body[sizeof(rep_body)];
+   snprintf(body, sizeof(body),
+            "{\"v\":1,\"kind\":\"%s\",\"session\":\"%s\",\"virt\":\"%s\",\"path\":\"%s\",\"mode\":\"%s\",\"res\":\"%dx%d\","
+@@ -419,13 +477,16 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+            "\"bitrate_kbps\":%d,\"rtt_base_ms\":%.1f,\"adaptive\":%d,\"gaps_total\":%u,\"loss_pct\":%.2f,"
+            "\"fec_recovered\":%u,\"frames_lost\":%u,\"decode_errors\":%u,\"idr_requests\":%u,\"withheld_corrupt\":%u,"
+            "\"abr_steps\":%u,\"abr_reason\":\"%s\",\"abr_from_kbps\":%d,\"abr_to_kbps\":%d,"
+-           "\"rx_kbps\":%.0f,\"udp_drops\":%u}",
++           "\"rx_kbps\":%.0f,\"udp_drops\":%u,"
++           "\"cpu_pct\":%s,\"rss_mb\":%s,\"audio_ms\":%s,\"audio_underruns\":%u,\"audio_overflows\":%u,"
++           "\"first_frame_uptime_s\":%.2f}",
+            kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
+            info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
+            rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on,
+            abr_kbps ? abr_kbps : info_kbps, abr_base_ms, abr_adaptive, ps->gaps, s->loss_pct, s->fec_recovered,
+            s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, abr_steps, abr_step_reason,
+-           abr_step_from, abr_step_to, s->rx_kbps, s->udp_drops);
++           abr_step_from, abr_step_to, s->rx_kbps, s->udp_drops,
++           cpu_s, rss_s, audio_s, s->audio_underruns, s->audio_overflows, first_frame_uptime);
+   pthread_mutex_lock(&rep_mu);
+   snprintf(rep_body, sizeof(rep_body), "%s", body);
+   rep_pending = 1;
+diff --git a/src/lamina/lm_util.c b/src/lamina/lm_util.c
+index a49f183..0ffe4ed 100644
+--- a/src/lamina/lm_util.c
++++ b/src/lamina/lm_util.c
+@@ -26,7 +26,7 @@ static pthread_mutex_t mark_mu = PTHREAD_MUTEX_INITIALIZER;
+ /* Flow/timing marks: the journal always (stdout of the kiosk service), plus the QEMU test
+  * port when it exists (CI reads it; absent on VirtualBox and real laptops). */
+ void lm_mark(const char *fmt, ...) {
+-  char msg[512];
++  char msg[1024];                /* the 5 s stats line is ~550 characters */
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(msg, sizeof(msg), fmt, ap);
+@@ -46,7 +46,7 @@ void lm_mark(const char *fmt, ...) {
+   fflush(stdout);
+   int fd = open("/dev/virtio-ports/lamina.markers", O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+   if (fd >= 0) {
+-    char line[600];
++    char line[1100];
+     int n = snprintf(line, sizeof(line), "LAMINA %s %s\n", up, msg);
+     if (n > 0 && write(fd, line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1)) < 0) { /* best effort */ }
+     close(fd);
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index 796e8e7..274679d 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -411,6 +411,7 @@ static int lv_submit(PDECODE_UNIT du) {
+   disp_submit(c, &tag);
+   if (!lm_video_live) {
+     lm_video_live = 1;
++    stats_first_frame();
+     lm_mark("streaming");
+   }
+   return DR_OK;
