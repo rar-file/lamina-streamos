@@ -26,21 +26,53 @@ while read -r uuid; do
 done < "$LOCKS"
 : > "$LOCKS"
 
-session() { cat /run/user/*/lamina/session 2>/dev/null | head -1; }
+# What changed since the last full look? Read straight from sysfs and our session file, with no
+# program started: each Wi-Fi interface's state and whether a stream is running. While nothing
+# changed and nothing is left to do (locked, streaming, or no Wi-Fi), NetworkManager is not asked
+# at all (before: nmcli twice + iw + grep every 2 s for ever, streaming or not). A full look still
+# happens at least once a minute.
+fp=""
+look() {
+    local i st s=""
+    fp=""
+    for i in /sys/class/net/*/wireless; do
+        [ -e "$i" ] || continue
+        i=${i%/wireless}
+        st="?"
+        read -r st < "$i/operstate" 2>/dev/null
+        fp="$fp ${i##*/}=$st"
+    done
+    for i in /run/user/*/lamina/session; do
+        [ -r "$i" ] && read -r s < "$i"
+        break
+    done
+    fp="$fp|$s"
+}
 
 down_since=0
+last_fp=""
+settled=0          # 1 = nothing left to do until something changes
+checked=$SECONDS
 while true; do
     sleep 2
+    look
+    if [ "$settled" = 1 ] && [ "$fp" = "$last_fp" ] && [ $((SECONDS - checked)) -lt 60 ]; then continue; fi
+    last_fp=$fp
+    settled=0
+    checked=$SECONDS
     dev=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | awk -F: '$2=="wifi" && $3=="connected" {print $1; exit}')
     if [ -z "$dev" ]; then
         # locked to an access point that is gone? after 20 s let NetworkManager roam again
         if [ -s "$LOCKS" ]; then
-            [ "$down_since" = 0 ] && down_since=$(date +%s)
-            if [ $(( $(date +%s) - down_since )) -gt 20 ]; then
+            [ "$down_since" = 0 ] && down_since=$SECONDS
+            if [ $((SECONDS - down_since)) -gt 20 ]; then
                 while read -r uuid; do nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "" 2>/dev/null; done < "$LOCKS"
                 : > "$LOCKS"
                 log "access point gone: lock lifted"
+                settled=1
             fi
+        else
+            settled=1
         fi
         continue
     fi
@@ -48,13 +80,14 @@ while true; do
     iw dev "$dev" set power_save off 2>/dev/null || true
     uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null)
     [ -n "$uuid" ] || continue
-    grep -qx "$uuid" "$LOCKS" && continue
-    [ "$(session)" = streaming ] && continue          # never interrupt a running stream
+    if grep -qx "$uuid" "$LOCKS"; then settled=1; continue; fi
+    if [ "${fp##*|}" = streaming ]; then settled=1; continue; fi      # never interrupt a running stream
     bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
     [ -n "$bssid" ] || continue
     if nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "$bssid"; then
         echo "$uuid" >> "$LOCKS"
         log "locking to access point $bssid (no background scans), reconnecting once"
         nmcli connection up uuid "$uuid" >/dev/null 2>&1 || log "reconnect failed; NetworkManager will retry"
+        settled=1
     fi
 done
