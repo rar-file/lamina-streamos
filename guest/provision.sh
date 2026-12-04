@@ -222,7 +222,7 @@ echo "   sandboxed window (its own user and session, no way to Lamina Link or th
 id lamina-portal 2>/dev/null || useradd --system --no-create-home --home-dir /run/lamina-portal --shell /usr/sbin/nologin     --comment "StreamOS Wi-Fi login page" lamina-portal
 usermod -aG video,render,input lamina-portal
 passwd -l lamina-portal
-install -m 0755 "$G/lamina-portal" "$G/lamina-portal-browser" /usr/lib/lamina/
+install -m 0755 "$G/lamina-portal" "$G/lamina-portal-browser" "$G/lamina-portal-window" /usr/lib/lamina/
 install -m 0644 "$G/lamina-portal.service" "$G/lamina-portal-kiosk.service" /etc/systemd/system/
 systemctl enable lamina-portal.service
 install -d /usr/share/fonts/truetype/lamina

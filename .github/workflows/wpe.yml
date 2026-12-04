@@ -1,0 +1,67 @@
+name: wpe
+
+# The hotel/cafe login page's browser: our own minimal WPE WebKit + lamina-portal-wpe
+# (portal/build_wpe.sh), for amd64 (VMs) and arm64 (the Lamina). A few hours per architecture the
+# first time; ccache makes a rebuild much quicker. For a WebKit security release see
+# docs/portal-browser.md: one workflow_dispatch with the new version and its SHA-256.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "WPE WebKit version (a stable release from https://wpewebkit.org/releases/)"
+        required: true
+        default: "2.54.4"
+      sha256:
+        description: "Its SHA-256 (the .sums file next to the tarball)"
+        required: true
+        default: "1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7"
+  push:
+    branches: [feat/wpe]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wpe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    env:
+      WPE_VER: ${{ inputs.version || '2.54.4' }}
+      WPE_SHA256: ${{ inputs.sha256 || '1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner
+        run: nproc; free -m; df -h / | tail -1
+      - name: Room for the build (the runner's preinstalled toolchains we do not use)
+        run: sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL || true; df -h / | tail -1
+      - uses: actions/cache@v4
+        with:
+          path: dl/ccache
+          key: wpe-ccache-${{ matrix.arch }}-${{ env.WPE_VER }}-${{ github.sha }}
+          restore-keys: |
+            wpe-ccache-${{ matrix.arch }}-${{ env.WPE_VER }}-
+            wpe-ccache-${{ matrix.arch }}-
+      - name: Build WPE WebKit (minimal) + lamina-portal-wpe
+        run: bash portal/build_wpe.sh
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        run: python3 build/no_secrets.py work/wpe
+      - uses: actions/upload-artifact@v4
+        if: steps.nosecrets.outcome == 'success'
+        with:
+          name: lamina-portal-wpe-${{ matrix.arch }}
+          path: work/wpe/
+          compression-level: 0
+          retention-days: 30

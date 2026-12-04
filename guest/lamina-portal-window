@@ -1,0 +1,8 @@
+#!/bin/sh
+# lamina-portal-window: what lamina-portal-kiosk.service runs on tty2 (as the user lamina-portal):
+# our minimal WPE WebKit browser straight on the screen (/opt/lamina-portal, portal/build_wpe.sh),
+# or, in test images that carry WebKitGTK instead, cage + lamina-portal-browser.
+if [ -x /opt/lamina-portal/bin/lamina-portal-wpe ]; then
+    exec /opt/lamina-portal/bin/lamina-portal-wpe
+fi
+exec /usr/bin/cage -d -- /usr/lib/lamina/lamina-portal-browser

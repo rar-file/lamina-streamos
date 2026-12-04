@@ -1,5 +1,5 @@
-# The hotel/cafe Wi-Fi login page (started and stopped by lamina-portal, only when needed): cage
-# + lamina-portal-browser as the user lamina-portal, in its own session on tty2. While it runs,
+# The hotel/cafe Wi-Fi login page (started and stopped by lamina-portal, only when needed):
+# lamina-portal-window (our WPE WebKit browser, or cage + WebKitGTK in test images) as the user lamina-portal, in its own session on tty2. While it runs,
 # nftables keeps that user away from Lamina Link, the PC and this laptop (lamina-portal), and
 # this unit hides our state from it.
 [Unit]
@@ -21,7 +21,7 @@ EnvironmentFile=-/run/lamina/portal.env
 Environment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland GSK_RENDERER=cairo
 Environment=WEBKIT_DISABLE_COMPOSITING_MODE=1 GTK_A11Y=none NO_AT_BRIDGE=1 HOME=/run/lamina-portal
 RuntimeDirectory=lamina-portal
-ExecStart=/usr/bin/cage -d -- /usr/lib/lamina/lamina-portal-browser
+ExecStart=/usr/lib/lamina/lamina-portal-window
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
