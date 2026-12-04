@@ -66,6 +66,10 @@ New-Item -ItemType Directory -Force -Path $Dest, $Data, (Join-Path $Data 'link')
 & icacls.exe $Data /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null   # keys and passwords
 Copy-Item -Recurse -Force (Join-Path $Package 'sunshine\*') $Sun
 Copy-Item -Recurse -Force (Join-Path $Package 'link\*') (Join-Path $Dest 'link')
+if (Test-Path (Join-Path $Package 'cam')) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dest 'cam') | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $Package 'cam\*') (Join-Path $Dest 'cam')
+}
 foreach ($f in 'install.ps1', 'uninstall.ps1', 'vdd.ps1', 'NOTICE.txt', 'README.txt') {
     Copy-Item -Force (Join-Path $Package $f) $Dest
 }
@@ -142,6 +146,19 @@ $linkBin = "`"$Dest\link\lamina-hostlink.exe`" -dir `"$Data\link\state`" -hostna
 Set-LaminaService 'LaminaLink' 'Lamina Link' $linkBin `
     'Lamina Link: this PC''s node on Lamina Link (reachable only by your Laminas). Pairing: copy the pattern.'
 
+# Lamina Cam: the Lamina's camera as a camera on this PC (Windows 11's virtual camera, no driver).
+# The media source DLL is registered where Windows' Frame Server can read it (Program Files).
+$camDll = Join-Path $Dest 'cam\LaminaCamSource.dll'
+$build = [Environment]::OSVersion.Version.Build
+if ((Test-Path $camDll) -and $build -ge 22000) {
+    $r = Start-Process regsvr32.exe -ArgumentList '/s', "`"$camDll`"" -Wait -PassThru
+    if ($r.ExitCode -ne 0) { Write-Warning "Lamina Cam: the camera source did not register ($($r.ExitCode))" }
+    Set-LaminaService 'LaminaCam' 'Lamina Cam' "`"$Dest\cam\lamina-cam.exe`" --service --log `"$Data\lamina-cam.log`"" `
+        'Lamina Cam: your Lamina''s camera as a camera on this PC, on only while an app uses it.'
+} elseif (Test-Path $camDll) {
+    Write-Host "Lamina Cam: needs Windows 11 (this is build $build); skipped"
+}
+
 # ---------------------------------------------------------------- start; point Sunshine at the virtual display
 Step 'start'
 $log = Join-Path $Sun 'config\sunshine.log'
@@ -173,6 +190,7 @@ Restart-Service LaminaHost
 for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $certDir 'cacert.pem')); $i++) { Start-Sleep 1 }
 if (-not (Test-Path (Join-Path $certDir 'cacert.pem'))) { Write-Warning 'Lamina Host has not made its certificate yet: pairing by pattern stays off until LaminaLink restarts' }
 Start-Service LaminaLink
+if (Get-Service LaminaCam -ErrorAction SilentlyContinue) { Start-Service LaminaCam }
 $hl = Join-Path $Data 'hostlink.log'
 $deadline = (Get-Date).AddSeconds(90)
 $up = $false

@@ -15,6 +15,9 @@ What it adds:
    (16:10, no black bars). Your monitor can be off, and it comes back when the stream ends.
  - Pairing a new Lamina: a window on this PC's screen asks you to tap the squares the Lamina
    shows. The 4-digit PIN still works (Ctrl+Alt+Shift+P on the Lamina).
+ - Service "Lamina Cam" (Windows 11): your Lamina's camera shows up as a camera called "Lamina Cam"
+   in Teams, Zoom or the browser. It is on only while an app is using it (the camera's own light
+   shows it). Windows' camera privacy setting must allow desktop apps to use cameras.
 
 Files: C:\Program Files\Lamina Host (programs), C:\ProgramData\Lamina Host (keys, logs; admins only),
 C:\VirtualDisplayDriver (the virtual display's settings).

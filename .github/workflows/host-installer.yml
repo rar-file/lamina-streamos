@@ -22,8 +22,8 @@ permissions:
 
 jobs:
   host:
-    runs-on: windows-2022
-    timeout-minutes: 45
+    runs-on: windows-2025
+    timeout-minutes: 50
     defaults:
       run:
         shell: pwsh
@@ -88,10 +88,25 @@ jobs:
           Expand-Archive vdd.zip -DestinationPath vdd-x
           Get-ChildItem -Recurse vdd-x | Select-Object FullName
 
+      - uses: microsoft/setup-msbuild@v2
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Lamina Cam (media source, VCamSample fork, MIT; lamina-cam.exe; camread.exe for the check)
+        run: |
+          cd inst/host/lamina-cam
+          nuget restore source/packages.config -PackagesDirectory packages
+          msbuild source/VCamSampleSource.vcxproj /p:Configuration=Release /p:Platform=x64 /p:TargetName=LaminaCamSource "/p:OutDir=$PWD\out\" /m /v:minimal
+          cl /nologo /O2 /EHsc /std:c++17 /W3 feeder/lamina-cam.cpp /Fe:out/lamina-cam.exe /Fo:out/
+          cl /nologo /O2 /EHsc /std:c++17 /W3 test/camread.cpp /Fe:out/camread.exe /Fo:out/
+
       - name: Assemble the installer package
         run: |
           $p = 'LaminaHost'
-          New-Item -ItemType Directory -Force $p, "$p/link", "$p/vdd" | Out-Null
+          New-Item -ItemType Directory -Force $p, "$p/link", "$p/vdd", "$p/cam" | Out-Null
+          Copy-Item inst/host/lamina-cam/out/LaminaCamSource.dll, inst/host/lamina-cam/out/lamina-cam.exe "$p/cam/"
           Copy-Item -Recurse $env:SUN_DIR "$p/sunshine"
           Copy-Item lamina-hostlink.exe "$p/link/"
           Get-ChildItem -Recurse vdd-x -Include MttVDD.inf, MttVDD.cat, MttVDD.dll | Copy-Item -Destination "$p/vdd/"
@@ -100,6 +115,7 @@ jobs:
           Copy-Item -Recurse inst/host/installer/licenses "$p/licenses"
           Copy-Item streamos/link/NOTICE "$p/licenses/tailscale-NOTICE.txt"
           Copy-Item inst/host/sunshine-patches/NOTICE "$p/licenses/Lamina-Host-patches-NOTICE.txt"
+          Copy-Item inst/host/lamina-cam/LICENSE-VCamSample-MIT.txt "$p/licenses/"
           Get-ChildItem -Recurse $p -File | Measure-Object Length -Sum | ForEach-Object { "package: $($_.Count) files, $([int]($_.Sum/1MB)) MB" }
 
       - name: "No secrets in the package (the repo is public)"
@@ -144,6 +160,16 @@ jobs:
           Get-ChildItem -Recurse "$env:ProgramData\Lamina Host" | Select-Object FullName, Length
           Start-Sleep 20
           if (Test-Path "$env:ProgramData\Lamina Host\hostlink.log") { Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 15 } else { 'no hostlink.log' }
+
+      - name: "Lamina Cam (info until the Lamina side is in the image): the camera is there for a call app"
+        continue-on-error: true
+        run: |
+          foreach ($k in 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam',
+                         'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged') {
+            New-Item -Force $k | Out-Null; Set-ItemProperty $k -Name Value -Value Allow }
+          Get-Service LaminaCam | Select-Object Name, Status
+          & inst/host/lamina-cam/out/camread.exe 30
+          Get-Content "$env:ProgramData\Lamina Host\lamina-cam.log" -Tail 6
 
       - name: Pair the client (its PIN, through Sunshine's web API) and wait for the stream
         timeout-minutes: 15

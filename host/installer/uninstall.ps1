@@ -23,12 +23,14 @@ $here = if (Test-Path (Join-Path $PSScriptRoot 'vdd.ps1')) { $PSScriptRoot } els
 # (PowerShell has read this whole script already, so deleting its folder below is fine)
 
 Write-Host '== services'
-foreach ($s in 'LaminaLink', 'LaminaHost') {
+foreach ($s in 'LaminaCam', 'LaminaLink', 'LaminaHost') {
     if (Get-Service $s -ErrorAction SilentlyContinue) {
         Stop-Service $s -Force -ErrorAction SilentlyContinue
         & sc.exe delete $s | Out-Null
     }
 }
+$camDll = Join-Path $Dest 'cam\LaminaCamSource.dll'
+if (Test-Path $camDll) { Start-Process regsvr32.exe -ArgumentList '/s', '/u', "`"$camDll`"" -Wait }
 # Sunshine itself (started by the service launcher) and the pairing window, if still running
 $deadline = (Get-Date).AddSeconds(20)
 do {
@@ -46,7 +48,8 @@ Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uni
 
 Write-Host '== check'
 $left = @()
-foreach ($s in 'LaminaLink', 'LaminaHost') { if (Get-Service $s -ErrorAction SilentlyContinue) { $left += "service $s" } }
+foreach ($s in 'LaminaCam', 'LaminaLink', 'LaminaHost') { if (Get-Service $s -ErrorAction SilentlyContinue) { $left += "service $s" } }
+if (Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{273CF838-EA69-41B6-8ECF-73D08467AEB1}') { $left += 'Lamina Cam source registration' }
 if (Get-LaminaVddDevices) { $left += 'virtual display device' }
 if (Get-LaminaVddDriverPackages) { $left += 'virtual display driver package' }
 if (Test-Path $VddSettingsDir) { $left += $VddSettingsDir }

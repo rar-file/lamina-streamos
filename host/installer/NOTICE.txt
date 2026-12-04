@@ -8,3 +8,5 @@ Lamina Host contains:
    26.12.3, MIT licence: licenses/Virtual-Display-Driver-MIT.txt.
  - lamina-hostlink: Lamina's program, built with tailscale.com 1.104.7 (BSD-3-Clause) and a patch:
    licenses/tailscale-NOTICE.txt.
+ - Lamina Cam's camera source is a fork of VCamSample (https://github.com/smourier/VCamSample),
+   MIT licence: licenses/LICENSE-VCamSample-MIT.txt.
