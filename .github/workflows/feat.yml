@@ -113,6 +113,10 @@ jobs:
           grep -E "WARN|^extra " work/provision.log | head -20 || true
           ls -la work/lamina.qcow2 work/link/out/
           python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
+          # what a delivered image weighs: the release build's .img.xz (raw image, xz -6), measured only
+          qemu-img convert -O raw work/lamina.qcow2 work/measure.img
+          echo "image .img.xz: $(xz -T0 -6 -c work/measure.img | wc -c | awk '{printf "%.1f MB", $1 / 1048576}')"
+          rm -f work/measure.img
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:

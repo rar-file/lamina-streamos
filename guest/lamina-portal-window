@@ -8,4 +8,7 @@
 # ("Can't find source path /run/user/999", CI run 9); the login page needs no session bus.
 unset DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR=/run/lamina-portal
+# libepoxy finds EGL with dlopen("libEGL.so.1"), which does not look at the browser's own library
+# folder (its rpath): the extra's EGL lives there
+export LD_LIBRARY_PATH=/usr/lib/lamina-portal/lib
 exec /usr/lib/lamina-portal/bin/lamina-portal-wpe

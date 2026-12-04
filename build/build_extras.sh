@@ -37,6 +37,14 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   find . -mindepth 1 -maxdepth 1 ! -name usr -exec rm -rf {} +
   rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian
   [ ! -d "/add/$NAME" ] || cp -a "/add/$NAME/." /w/root/
+  # what dpkg triggers would have done on a real install (none run here): GSettings schemas are
+  # read only in compiled form (without it glib-networking aborts: "No GSettings schemas are
+  # installed on the system", client CI 4 Dec)
+  if ls usr/share/glib-2.0/schemas/*.xml >/dev/null 2>&1; then
+    apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends libglib2.0-bin >/dev/null
+    glib-compile-schemas usr/share/glib-2.0/schemas
+    echo "$NAME: GSettings schemas compiled"
+  fi
   mkdir -p usr/lib/extension-release.d
   printf "ID=_any\nSYSEXT_LEVEL=1\n" > "usr/lib/extension-release.d/extension-release.$NAME"
   rm -f "/out/$NAME.raw"
