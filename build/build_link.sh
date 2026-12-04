@@ -21,8 +21,26 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   for p in link/patches/*.patch; do patch -d "$SRC" -p1 --forward --batch < "$p"; done
   export GOTOOLCHAIN=auto CGO_ENABLED=0
   cd "$SRC"
-  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscaled ./cmd/tailscaled
-  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscale ./cmd/tailscale
+  # ONE binary: tailscaled with the CLI built in ("tailscale" is a symlink to it), and only the
+  # features Lamina Link uses (Tailscale build tags; everything else is left out):
+  #   cli                        the tailscale command (lamina-link: up, status, version)
+  #   osrouter                   the tailscale0 device + routes (lamina-stream reaches the PC at 100.x)
+  #   nattraversal udptransport  direct peer-to-peer paths (otherwise every packet goes via a DERP relay)
+  #   portmapper listenrawdisco  more direct paths through home routers (UPnP/NAT-PMP/PCP; raw disco)
+  #   gro                        receive offload: less CPU per packet at streaming rates
+  #   sdnotify                   tailscaled.service is Type=notify
+  #   health ipnbus cliconndiag  status/health and "tailscale up" waiting for the login
+  #   cachenetmap dnsresolvecache bakedroots   reconnect at boot even when DNS or the clock is not ready
+  #   unixsocketidentity         only root may drive tailscaled (the kiosk user may not)
+  # Left out, among others: logtail (it uploads logs to log.tailscale.com: never for Lamina Link),
+  # ssh, taildrop, serve, drive, exit nodes, DNS/MagicDNS (lamina-link runs with --accept-dns=false),
+  # iptables (--netfilter-mode=off), tpm, webclient, metrics, clientupdate. x86: 54.0 MB -> 18.4 MB.
+  TS_KEEP=cli,osrouter,nattraversal,udptransport,portmapper,listenrawdisco,gro,sdnotify,health,ipnbus,cliconndiag,cachenetmap,dnsresolvecache,bakedroots,unixsocketidentity
+  TS_TAGS=$(GOOS= GOARCH= go run ./cmd/featuretags --min --add=$TS_KEEP)
+  echo "tailscaled build tags: $TS_TAGS"
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$TS_TAGS" -ldflags "-s -w" -o /repo/work/link/out/tailscaled ./cmd/tailscaled
+  ln -sf tailscaled /repo/work/link/out/tailscale
+  /repo/work/link/out/tailscale version | head -1        # the CLI really is in there (argv[0] = tailscale)
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
   go test -count=1 -run "Commitment|Pattern|Request" .     # Lamina Host pairing rules

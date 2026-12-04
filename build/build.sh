@@ -33,7 +33,7 @@ tar -C work/ts -xzf dl/tailscale.tgz
 # provides the systemd unit and its defaults file
 bash build/build_link.sh
 install -m 0755 work/link/out/tailscaled work/ts-root/usr/sbin/tailscaled
-install -m 0755 work/link/out/tailscale work/ts-root/usr/bin/tailscale
+ln -sf ../sbin/tailscaled work/ts-root/usr/bin/tailscale     # one binary: the CLI is built into tailscaled
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.service" work/ts-root/etc/systemd/system/
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.defaults" work/ts-root/etc/default/tailscaled
 
