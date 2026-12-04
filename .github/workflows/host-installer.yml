@@ -258,6 +258,41 @@ jobs:
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
           "CAPTURED_MAIN=$want@$hz" | Add-Content $env:GITHUB_ENV
 
+      - name: "Pointer test (numbers only): a still pointer on a still screen, with the virtual display's hardware cursor (as shipped), then without"
+        timeout-minutes: 12
+        run: |
+          $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $u = (Get-CimInstance Win32_ComputerSystem).UserName
+          # the pointer parked mid-screen, from the signed-in user's own session (a task there)
+          $cx = [int]($env:CLIENT_RES.Split('x')[0]) / 2; $cy = [int]($env:CLIENT_RES.Split('x')[1]) / 2
+          $sig = '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);'
+          Set-Content -Encoding ascii C:\ProgramData\lamina-ci-park.ps1 -Value ("Add-Type -Name P -Namespace W -MemberDefinition '" + $sig + "'`n[W.P]::SetCursorPos($cx, $cy) | Out-Null")
+          schtasks /create /f /tn LaminaCiPark /tr "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\ProgramData\lamina-ci-park.ps1" /sc once /st 23:59 /ru $u /it | Out-Null
+          function Wait-Count($pattern, $more, $minutes) {
+            $c0 = @(Select-String -Path $log -Pattern $pattern).Count
+            $t = Get-Date
+            while (@(Select-String -Path $log -Pattern $pattern).Count -lt $c0 + $more -and ((Get-Date) - $t).TotalMinutes -lt $minutes) { Start-Sleep 2 }
+          }
+          foreach ($phase in 'hardware cursor', 'software cursor') {
+            if ($phase -eq 'software cursor') {
+              # the virtual display without its hardware cursor: Windows draws the pointer into the picture
+              $x = 'C:\VirtualDisplayDriver\vdd_settings.xml'
+              (Get-Content $x -Raw) -replace '<HardwareCursor>true</HardwareCursor>', '<HardwareCursor>false</HardwareCursor>' | Set-Content -Encoding utf8 $x
+              $dev = Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' } | Select-Object -First 1
+              pnputil /restart-device "$($dev.InstanceId)" | Out-Null
+              "$(Get-Date -Format o) the virtual display now has no hardware cursor"
+            }
+            Wait-Count 'CLIENT CONNECTED' 1 6
+            "$(Get-Date -Format o) pointer test, $phase: the Lamina streams"
+            foreach ($k in 1..4) { Start-Sleep 3; schtasks /run /tn LaminaCiPark | Out-Null }
+            Wait-Count 'CLIENT DISCONNECTED' 1 4
+            Select-String -Path $log -Pattern 'Minimum FPS target' | Select-Object -Last 1 | ForEach-Object Line
+          }
+          schtasks /delete /f /tn LaminaCiPark | Out-Null
+          # back to the shipped setting for the rest of the test
+          $x = 'C:\VirtualDisplayDriver\vdd_settings.xml'
+          (Get-Content $x -Raw) -replace '<HardwareCursor>false</HardwareCursor>', '<HardwareCursor>true</HardwareCursor>' | Set-Content -Encoding utf8 $x
+
       - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
         timeout-minutes: 16
         run: |
@@ -425,6 +460,22 @@ jobs:
           rm -f override.conf
           cat out/ci-host-samples.txt
 
+      - name: "Pointer test (numbers only): the pointer's spot in every frame for 30 s, hardware cursor then software cursor"
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          W=${CLIENT_RES%x*}; H=${CLIENT_RES#*x}
+          for P in hw sw; do
+            (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_TEST_REGION=%s\n' \
+              "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$((W / 2 - 24)),$((H / 2 - 24)),48,48" > override-pointer.conf)
+            python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 300 --res "$CLIENT_RES" --override override-pointer.conf \
+              --tag "pointer-$P" --no-shots --stream-samples 35 --mouse-park 0.5,0.5 --expect "streaming" --expect "test region:" \
+              || echo "pointer test $P: no numbers"
+            rm -f override-pointer.conf
+            echo "--- $P cursor:"; grep -h "test region:" "out/pointer-$P-markers.log" | cut -c1-160 || true
+            [ "$P" = sw ] || sleep 20          # the PC switches its virtual display's cursor mode
+          done
+
       - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
         env:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
@@ -498,7 +549,7 @@ jobs:
           NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
           LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
-          rm -f override.conf override-size.conf override-lock.conf override-back.conf
+          rm -f override.conf override-size.conf override-lock.conf override-back.conf override-pointer.conf
           python3 streamos/build/no_secrets.py out
 
       - name: Upload the client's results (numbers, our own screens, logs)
