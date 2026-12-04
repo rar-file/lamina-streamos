@@ -122,11 +122,11 @@ jobs:
           mkdir -p dl
           curl -fsSL -o dl/mint.iso https://mirrors.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso
           echo "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4  dl/mint.iso" | sha256sum -c -
-          xorriso -indev dl/mint.iso -find /casper -maxdepth 1 2>/dev/null | head -20
+          xorriso -indev dl/mint.iso -ls /casper 2>/dev/null | head -20 || true
           xorriso -osirrox on -indev dl/mint.iso -extract /boot/grub/grub.cfg dl/grub.cfg 2>/dev/null && grep -m3 linux dl/grub.cfg || true
       - name: How the ISO's casper keeps a persistent overlay (for the record)
         run: |
-          mkdir -p work/initrd && xorriso -osirrox on -indev dl/mint.iso -extract /casper/initrd.lz work/initrd.lz 2>/dev/null
+          mkdir -p work/initrd && xorriso -osirrox on -indev dl/mint.iso -extract /casper/initrd.lz work/initrd.lz 2>/dev/null || true
           sudo apt-get install -y -qq initramfs-tools-core >/dev/null 2>&1 || true
           unmkinitramfs work/initrd.lz work/initrd 2>/dev/null || true
           grep -rn -E "casper-rw|upperdir|/cow/upper|persistent" work/initrd/*/scripts/casper work/initrd/scripts/casper 2>/dev/null | head -20 || true

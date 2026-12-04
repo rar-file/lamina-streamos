@@ -5,13 +5,21 @@
 # The same files and settings go into provision.sh for real builds.
 set -euxo pipefail
 DISK=$1
-FMT=raw; case "$DISK" in *.qcow2) FMT=qcow2 ;; esac
 M=""
-sudo modprobe nbd max_part=16
-sudo qemu-nbd --connect=/dev/nbd0 -f "$FMT" "$DISK"
-trap 'sudo umount "$M" 2>/dev/null || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
-for _ in $(seq 20); do lsblk -ln /dev/nbd0 | grep -q part && break; sudo partprobe /dev/nbd0 || true; sleep 0.5; done
-ROOTP=$(lsblk -lnpo NAME,FSTYPE /dev/nbd0 | awk '$2=="ext4" {print $1; exit}')
+if [[ "$DISK" == *.qcow2 ]]; then
+    sudo modprobe nbd max_part=16
+    sudo qemu-nbd --connect=/dev/nbd0 -f qcow2 "$DISK"
+    DEV=/dev/nbd0
+    trap 'sudo umount "$M" 2>/dev/null || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
+else                      # a raw disk (the usb artifact): a loop device with its partitions
+    DEV=$(sudo losetup -fP --show "$DISK")
+    trap 'sudo umount "$M" 2>/dev/null || true; sudo losetup -d "$DEV" || true' EXIT
+fi
+for _ in $(seq 20); do lsblk -ln "$DEV" | grep -q part && break; sudo partprobe "$DEV" || true; sleep 0.5; done
+lsblk -o NAME,SIZE,FSTYPE,LABEL "$DEV"
+ROOTP=""
+for p in "$DEV"p*; do [ "$(sudo blkid -o value -s TYPE "$p" 2>/dev/null)" = ext4 ] && { ROOTP=$p; break; }; done
+[ -n "$ROOTP" ] || { echo "no ext4 root partition on $DEV"; exit 1; }
 M=$(mktemp -d)
 sudo mount "$ROOTP" "$M"
 cat "$M/etc/debian_version"
