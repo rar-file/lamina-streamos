@@ -31,7 +31,7 @@ sw_preset = ultrafast
 sw_tune = zerolatency
 origin_web_ui_allowed = pc
 address_family = ipv4
-min_log_level = info
+min_log_level = debug
 EOF
     set +x
     sunshine --creds lamina "${SUN_PASS:?}" > "$W/creds.log" 2>&1 || true

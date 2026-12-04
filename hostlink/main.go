@@ -133,6 +133,7 @@ func main() {
 		return ""
 	}
 	go pres.run()
+	go watchPeers(lc)
 	log.Printf("lock: %s", pres.mode())
 
 	// With a port offset (a second Sunshine), listen on the standard ports (the first request
@@ -243,6 +244,9 @@ func serveTCP(ln net.Listener, to string) {
 				return
 			}
 			defer d.Close()
+			ip := remoteIP(c) // closed at once if this Lamina leaves Lamina Link (conntrack.go)
+			tracked.add(ip, c, d)
+			defer tracked.remove(ip, c, d)
 			done := make(chan error, 2)
 			go func() { err := pipe(d, c); closeWrite(d); done <- err }()
 			go func() { err := pipe(c, d); closeWrite(c); done <- err }()

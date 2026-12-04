@@ -25,6 +25,8 @@ ExecStart=/usr/lib/lamina/lamina-portal-window
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+# its session's runtime folder (the Wayland socket lives there)
+ReadWritePaths=/run/user
 ProtectHome=yes
 InaccessiblePaths=-/var/lib/lamina -/etc/lamina -/var/lib/tailscale -/run/tailscale -/var/run/tailscale -/etc/NetworkManager/system-connections
 Restart=no

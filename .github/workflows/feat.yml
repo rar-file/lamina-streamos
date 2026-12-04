@@ -130,6 +130,7 @@ jobs:
           for i in $(seq 60); do grep -q "on Lamina Link as" out/feat/hostlink.log 2>/dev/null && break; sleep 1; done
           cat out/feat/hostlink.log
           (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)
+          (python3 build/sunshine_health.py out/feat/sunshine-health.log > /dev/null 2>&1 &)
       - name: "Feature test: lid (lock + sleep + instant resume), switched off and back on, vanished"
         run: |
           (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
