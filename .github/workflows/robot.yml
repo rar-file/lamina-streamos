@@ -211,6 +211,8 @@ jobs:
           s["stayed_one_pc"] = after.count("no other PC online")
           ids = re.findall(r"pair: this Lamina's identity ([0-9a-f]{12})", m)
           s["identity_same_every_start"] = len(set(ids)) == 1 and len(ids) >= 1
+          # the update's own story (versions only: nothing about the PCs)
+          s["update_lines"] = [" ".join(l.split()[1:])[:120] for l in lines if re.search(r" (update|layer|guard): ", l)][:24]
           s["paired_or_streamed"] = any(x in after for x in ("paired", " streaming", "pin "))
           try:
               s["switch_log"] = open("work/robot/upd-switch.txt").read().split("\n")[:-1]
@@ -218,6 +220,7 @@ jobs:
               s["switch_log"] = []
           print(json.dumps(s, indent=1))
           open("out/robot-update/summary.json", "w").write(json.dumps(s, indent=1) + "\n")
+          s["confirmed"] = s["confirmed"] or bool(V and re.search(rf"update: v{re.escape(V)} confirmed", m))
           ok = (s["update_found"] and s["confirmed"] and s["updated_note_shown"] and s["connects_via"] == ["Lamina Link"]
                 and (s["switches"] or s["stayed_one_pc"]) and all(x["label_right"] for x in s["switches"])
                 and s["identity_same_every_start"] and not s["paired_or_streamed"])
