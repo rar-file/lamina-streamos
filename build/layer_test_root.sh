@@ -28,7 +28,7 @@ again() {
         [ -e /run/lamina/ui/healthy ] && [ ! -e /run/lamina/layer-marks ] && break
         sleep 0.5
     done
-    sleep 1
+    sleep 4             # vmtest takes its "connecting" picture 2 s after the first screen
     echo "$1" > $S; sync; mark "$2; restarting"; systemctl reboot
 }
 case $(cat $S 2>/dev/null || echo 1) in
