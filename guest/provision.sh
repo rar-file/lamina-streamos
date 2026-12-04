@@ -221,6 +221,11 @@ ln -sfn /opt/lamina/link/tailscaled /usr/sbin/tailscaled
 ln -sfn /opt/lamina/link/tailscale /usr/bin/tailscale
 test -x /usr/sbin/tailscaled
 grep -q '^TS_CONTROL_WEBSOCKET=' /etc/default/tailscaled || echo 'TS_CONTROL_WEBSOCKET=1' >> /etc/default/tailscaled
+# never upload logs to Tailscale Inc. Our tailscaled is built without its log uploader
+# (build_link.sh checks that); this switches it off as well, in case a build ever has one
+sed -i 's/^FLAGS=.*/FLAGS="--no-logs-no-support"/' /etc/default/tailscaled
+grep -q '^TS_NO_LOGS_NO_SUPPORT=' /etc/default/tailscaled || echo 'TS_NO_LOGS_NO_SUPPORT=true' >> /etc/default/tailscaled
+grep -q '^FLAGS="--no-logs-no-support"' /etc/default/tailscaled
 install -m 0644 "$G/lamina-link.service" /etc/systemd/system/
 systemctl enable tailscaled.service lamina-link.service
 /usr/bin/tailscale version | head -1

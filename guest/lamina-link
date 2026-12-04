@@ -59,6 +59,21 @@ $(look)
 EOF
 }
 
+# Never upload logs to Tailscale Inc. Our tailscaled is built without its log uploader
+# (build_link.sh checks that); its settings switch it off as well. A base made before v0.7.4 lacks
+# them: add them once, and restart tailscaled before anything uses it.
+TSDEF=/etc/default/tailscaled
+if [ -f "$TSDEF" ] && ! grep -q -- '--no-logs-no-support' "$TSDEF"; then
+    sed -i 's/^FLAGS="\(.*\)"$/FLAGS="\1 --no-logs-no-support"/' "$TSDEF" 2>/dev/null
+    grep -q '^FLAGS=' "$TSDEF" 2>/dev/null || echo 'FLAGS="--no-logs-no-support"' >> "$TSDEF" 2>/dev/null
+    grep -q '^TS_NO_LOGS_NO_SUPPORT=' "$TSDEF" || echo 'TS_NO_LOGS_NO_SUPPORT=true' >> "$TSDEF" 2>/dev/null
+    if grep -q -- '--no-logs-no-support' "$TSDEF"; then
+        systemctl restart tailscaled 2>/dev/null
+        mark "link: log uploads switched off in tailscaled's settings too (restarted it once)"
+    else
+        mark "link: could not add --no-logs-no-support to $TSDEF (the build has no log uploader anyway)"
+    fi
+fi
 for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
 join() {
     # netfilter off: the VM's fallback path (the host's own Tailscale, 100.x via NAT) must not be
