@@ -9,10 +9,10 @@ Subject: [PATCH] lamina-stream: step aside for a Wi-Fi login page (exit 4
  1 file changed, 7 insertions(+)
 
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index 9c90418..5d86778 100644
+index 70eff24..93693ae 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -1413,6 +1413,13 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1450,6 +1450,13 @@ int lamina_kiosk_main(int argc, char *argv[]) {
    for (;;) {
      char hn[128];
      if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */

@@ -47,7 +47,7 @@ engine in any StreamOS image is: that tarball + these patches + build/build_me.s
         restored when the cap lifts; the line check's ceiling and its one-line result before
         the first stream on a new network; the approved switched-off screen (its switch-on
         code); the approved thin labels ("On 4G", "Battery saver on", ...) through the general
-        lm_show_label; the PC's screen keeps this screen's own rate under a cap.
+        lm_show_label; the PC's screen and the capture check keep this screen's own rate under a cap.
   0018  lamina-stream: steps aside (exit 4) while a hotel/cafe Wi-Fi login page is shown
         (/run/lamina/portal); lamina-start brings it back once the page is closed.
   0019  libgamestream: the private key is read again when the keys changed (a Lamina switched

@@ -38,10 +38,10 @@ index 737139c..e72a463 100644
    }
  
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index 5d86778..2ce6769 100644
+index 93693ae..469d965 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -1067,11 +1067,11 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+@@ -1098,11 +1098,11 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
    bool ok = false;
    int tries = 0;
    while (lm_now_us() - now < 20000000ull) {
@@ -55,7 +55,7 @@ index 5d86778..2ce6769 100644
    }
    if (!ok) {
      lm_mark("power: could not resume the PC's session after %d tries", tries);
-@@ -1443,9 +1443,11 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1480,9 +1480,11 @@ int lamina_kiosk_main(int argc, char *argv[]) {
        continue;
      }
      if (off_marked) {

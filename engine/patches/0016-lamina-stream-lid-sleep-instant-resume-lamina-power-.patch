@@ -7,9 +7,9 @@ Subject: [PATCH] lamina-stream: lid sleep + instant resume (lamina-power),
 ---
  CMakeLists.txt        |   2 +-
  src/lamina/lamina.h   |   8 ++++
- src/lamina/lm_kiosk.c | 101 +++++++++++++++++++++++++++++++++++++++++-
+ src/lamina/lm_kiosk.c | 102 +++++++++++++++++++++++++++++++++++++++++-
  src/lamina/lm_power.c |  61 +++++++++++++++++++++++++
- 4 files changed, 169 insertions(+), 3 deletions(-)
+ 4 files changed, 170 insertions(+), 3 deletions(-)
  create mode 100644 src/lamina/lm_power.c
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
@@ -26,10 +26,10 @@ index 198c8ed..c7a4111 100644
    target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
  endif()
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
-index 470bf3f..58ccde7 100644
+index bf9e676..4fbc624 100644
 --- a/src/lamina/lamina.h
 +++ b/src/lamina/lamina.h
-@@ -170,6 +170,14 @@ extern volatile uint64_t lm_last_motion_us;     /* last frame whose picture chan
+@@ -171,6 +171,14 @@ extern volatile uint64_t lm_last_motion_us;     /* last frame whose picture chan
  int lamina_kiosk_main(int argc, char *argv[]);
  void lamina_ui_kick(void);                      /* redraw the status screen soon */
  
@@ -45,10 +45,10 @@ index 470bf3f..58ccde7 100644
  int lamina_selftest(const char *path, int seconds, int fps);
  
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index d6bbc57..deea774 100644
+index b633833..c5f72fc 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
-@@ -1005,6 +1005,70 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
+@@ -1036,6 +1036,70 @@ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int ma
    return true;
  }
  
@@ -119,10 +119,10 @@ index d6bbc57..deea774 100644
  static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *name, const char *at, const char *keydir) {
    int app = find_app(server, cfg->app);
    if (app < 0) { nap_ms(3000); return; }
-@@ -1043,8 +1107,27 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
-           audio_on ? "on" : "off");
+@@ -1075,8 +1139,28 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
    uint64_t t0 = lm_now_us(), t_conn = t0;
    bool failed = false;
+   int capture_asks = 0;                            /* at 3 s, then every 30 s (it may switch later) */
 -  while (!terminated) {
 -    usleep(100000);
 +  power_state();
@@ -140,6 +140,7 @@ index d6bbc57..deea774 100644
 +      }
 +      power_seen = power_seq();
 +      t0 = t_conn = lm_now_us();
++      capture_asks = 0;                              /* ask again 3 s after the resume */
 +      continue;
 +    }
 +    if (resume_wake_us && lm_video_live) {
@@ -149,7 +150,7 @@ index d6bbc57..deea774 100644
      uint64_t now = lm_now_us();
      if (wifi_visible()) {
        lm_mark("stream: ending for the Wi-Fi screen");
-@@ -1058,6 +1141,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+@@ -1090,6 +1174,10 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
        lm_mark("stream: ending for the screen's new mode");
        break;
      }
@@ -157,10 +158,10 @@ index d6bbc57..deea774 100644
 +      lm_mark("stream: ending, this Lamina was switched off");
 +      break;
 +    }
-     if (!lm_video_live && now - t0 > (uint64_t)connect_timeout * 1000000ull) {
-       lm_mark("stream: timeout (no video)");
-       break;
-@@ -1207,9 +1294,19 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+     if (lm_video_live && now - t0 > 3000000ull + 30000000ull * (uint64_t)capture_asks) {
+       capture_asks++;
+       ask_pc_capture(at, cfg->stream.width, cfg->stream.height, cfg->stream.fps);
+@@ -1243,9 +1331,19 @@ int lamina_kiosk_main(int argc, char *argv[]) {
    bool said_fallback = false;
    lm_identity_ensure(keydir);
    int known_retry = 0, https_hung = 0;
