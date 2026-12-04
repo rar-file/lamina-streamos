@@ -6,22 +6,24 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  17 +
- src/lamina/lamina.h      | 148 +++++++
+ src/lamina/lamina.h      | 162 ++++++++
  src/lamina/lm_display.c  | 470 +++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 854 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 866 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 ++++++++++
+ src/lamina/lm_pair.c     | 213 ++++++++++
  src/lamina/lm_selftest.c | 120 ++++++
  src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++++
- src/lamina/lm_text.c     | 386 ++++++++++++++++++
- src/lamina/lm_util.c     |  68 ++++
+ src/lamina/lm_text.c     | 415 +++++++++++++++++++
+ src/lamina/lm_util.c     |  68 +++
  src/lamina/lm_video.c    | 415 +++++++++++++++++++
  src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++++
  src/main.c               |  11 +
- 12 files changed, 3833 insertions(+)
+ 13 files changed, 4101 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
  create mode 100644 src/lamina/lm_pacer.c
+ create mode 100644 src/lamina/lm_pair.c
  create mode 100644 src/lamina/lm_selftest.c
  create mode 100644 src/lamina/lm_stats.c
  create mode 100644 src/lamina/lm_text.c
@@ -30,7 +32,7 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
  create mode 100644 src/lamina/lm_wifi.c
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2be10fd..2864a27 100644
+index 2be10fd..41f2002 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -195,6 +195,23 @@ if (SOFTWARE_FOUND)
@@ -49,7 +51,7 @@ index 2be10fd..2864a27 100644
 +  list(APPEND MOONLIGHT_OPTIONS LAMINA)
 +  target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
 +                 ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c
-+                 ./src/lamina/lm_wifi.c)
++                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c)
 +  target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
 +  target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
 +endif()
@@ -59,10 +61,10 @@ index 2be10fd..2864a27 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..e193357
+index 0000000..eb06205
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,162 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -150,6 +152,20 @@ index 0000000..e193357
 +void wifi_view(lm_wifi_view *v);
 +bool wifi_key(int code, int value, int modifiers);   /* evdev key hook: true = the key was ours */
 +void text_wifi_screen(lm_canvas *c, const lm_wifi_view *v);
++
++/* ------------------------------------------------------------------ lm_pair.c */
++typedef struct {
++  int bits;                                     /* the 3x3 pattern, bit 8 = top left */
++  char title[96], hint[96];
++} lm_pair_view;
++extern volatile int lm_pair_use_pin;            /* Ctrl+Alt+Shift+P: the classic PIN screen */
++bool pair_view(lm_pair_view *v);                /* true while the pattern screen is up */
++uint64_t pair_view_version(void);
++/* copy-the-pattern pairing through Lamina Host: -1 = no Host there (use the PIN screen),
++ * 0 = done for now (paired, refused, or try again later) */
++struct _SERVER_DATA;
++int pair_with_host(struct _SERVER_DATA *server, const char *host, const char *keydir, const char *pin, const char *pc);
++void text_pattern_screen(lm_canvas *c, const lm_pair_view *v);
 +
 +/* ------------------------------------------------------------------ lm_stats.c */
 +#define LM_OVERLAY_LINES 15
@@ -689,10 +705,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..5494b98
+index 0000000..f4a3aab
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,854 @@
+@@ -0,0 +1,866 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -785,8 +801,8 @@ index 0000000..5494b98
 +static void *ui_main(void *arg) {
 +  (void)arg;
 +  uint64_t drawn_seq = UINT64_MAX, drawn_ver = 0;
-+  int drawn_ov = -1, drawn_label = -1, drawn_wv = -1;
-+  uint64_t drawn_wver = 0;
++  int drawn_ov = -1, drawn_label = -1, drawn_wv = -1, drawn_pv = -1;
++  uint64_t drawn_wver = 0, drawn_pver = 0;
 +  char drawn_wtitle[96] = "";
 +  for (;;) {
 +    char text[256];
@@ -807,10 +823,12 @@ index 0000000..5494b98
 +    int wv = wifi_visible();
 +    if (lm_video_live && !wv) { drawn_seq = UINT64_MAX; drawn_wv = -1; continue; }   /* the stream owns the screen */
 +    int ov = lm_overlay_on;
-+    uint64_t ver = stats_overlay_version(), wver = wifi_version();
++    uint64_t ver = stats_overlay_version(), wver = wifi_version(), pver = pair_view_version();
++    lm_pair_view pview;
++    int pv = !wv && pair_view(&pview);
 +    int label = lm_now_us() < lm_label_until ? lm_pace_mode : -1;      /* "Fast"/"Smooth"/"Auto" */
 +    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label &&
-+        wv == drawn_wv && (!wv || wver == drawn_wver)) continue;
++        wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver)) continue;
 +    uint64_t t_draw = lm_now_us();
 +    lm_canvas *c = disp_acquire();
 +    if (!c) continue;                                         /* try again next round */
@@ -818,6 +836,8 @@ index 0000000..5494b98
 +    if (wv) {
 +      wifi_view(&wview);
 +      text_wifi_screen(c, &wview);
++    } else if (pv) {
++      text_pattern_screen(c, &pview);
 +    } else {
 +      text_status_screen(c, text);
 +    }
@@ -833,9 +853,12 @@ index 0000000..5494b98
 +      snprintf(drawn_wtitle, sizeof(drawn_wtitle), "%s", wview.title);
 +    }
 +    if (!wv) drawn_wtitle[0] = 0;
-+    if (!wv && (seq != drawn_seq || drawn_wv == 1)) lm_mark("splash shown: %s", text);
++    if (!wv && !pv && (seq != drawn_seq || drawn_wv == 1 || drawn_pv == 1)) lm_mark("splash shown: %s", text);
++    if (pv && (!drawn_pv || pver != drawn_pver)) lm_mark("pattern drawn: %s", pview.title);
 +    drawn_wv = wv;
 +    drawn_wver = wver;
++    drawn_pv = pv;
++    drawn_pver = pver;
 +    drawn_seq = seq;
 +    drawn_ov = ov;
 +    drawn_ver = ver;
@@ -865,6 +888,10 @@ index 0000000..5494b98
 +    lamina_ui_kick();
 +  } else if (key == 'S') {
 +    pacer_cycle();          /* Fast -> Smooth -> Auto, label for a second */
++    lamina_ui_kick();
++  } else if (key == 'P') {
++    if (!lm_pair_use_pin) lm_mark("pair: Ctrl+Alt+Shift+P: PIN screen");
++    lm_pair_use_pin = 1;     /* the classic PIN screen instead of copy-the-pattern */
 +    lamina_ui_kick();
 +  } else if (key == 'W') {
 +    wifi_toggle("hotkey");  /* the Wi-Fi screen; a running stream ends while it is up */
@@ -1526,6 +1553,7 @@ index 0000000..5494b98
 +    if (!server.paired) {
 +      char pin[8];
 +      get_pin(pin);
++      if (pair_with_host(&server, cur_host, keydir, pin, name) == 0) continue;   /* copy the pattern */
 +      status("Pairing with %s. PIN %s", name, pin);
 +      if (strcmp(pin_marked, pin)) { lm_mark("pin %s", pin); snprintf(pin_marked, sizeof(pin_marked), "%s", pin); }
 +      http_set_timeout(300);
@@ -1771,6 +1799,225 @@ index 0000000..5a93266
 +  s->late = late_total;
 +  s->gaps = gaps_total;
 +  pthread_mutex_unlock(&mu);
++}
+diff --git a/src/lamina/lm_pair.c b/src/lamina/lm_pair.c
+new file mode 100644
+index 0000000..03b0600
+--- /dev/null
++++ b/src/lamina/lm_pair.c
+@@ -0,0 +1,213 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * Pairing without a PIN: "copy the pattern" (v0.6, the owner's choice of 4 Dec 2026).
++ * This Lamina shows a 3x3 pattern (3 to 6 of 9 squares lit: 420 possibilities, new and random for
++ * every attempt; it never leaves this screen). Over Lamina Link it asks Lamina Host on the PC
++ * (tcp 47903) with only a commitment to the pattern:
++ *   SHA-256("lamina-pair-v1|" + nonce + "|" + pattern + "|" + fingerprint)
++ * (fingerprint = SHA-256 of our client certificate, pattern = 9 characters of 0/1 row by row from
++ * the top left) plus the PIN of the Sunshine pairing it will start. The person taps the same
++ * squares in the Lamina Host window on the PC; only if they match does the Host say "allowed",
++ * and only then does this Lamina start the Sunshine pairing, which the Host accepts with the PIN.
++ * Nobody types a PIN. If no Lamina Host answers (an older PC side, or the PC reached without
++ * Lamina Link), or after Ctrl+Alt+Shift+P, the classic PIN screen is used instead.
++ */
++
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <client.h>
++#include <errors.h>
++
++#include <curl/curl.h>
++#include <openssl/evp.h>
++#include <openssl/pem.h>
++#include <openssl/x509.h>
++
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/random.h>
++#include <unistd.h>
++
++void http_set_timeout(long seconds);   /* libgamestream/http.c (Lamina patch) */
++
++volatile int lm_pair_use_pin;           /* Ctrl+Alt+Shift+P: the classic PIN screen instead */
++
++static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++static int view_active, view_bits;
++static char view_title[96];
++static volatile uint64_t view_version;
++
++static void view_set(int active, int bits, const char *title) {
++  pthread_mutex_lock(&mu);
++  view_active = active;
++  view_bits = bits;
++  snprintf(view_title, sizeof(view_title), "%s", title ? title : "");
++  view_version++;
++  pthread_mutex_unlock(&mu);
++  lamina_ui_kick();
++}
++
++bool pair_view(lm_pair_view *v) {
++  pthread_mutex_lock(&mu);
++  v->bits = view_bits;
++  snprintf(v->title, sizeof(v->title), "%s", view_title);
++  snprintf(v->hint, sizeof(v->hint), "tap the same squares in Lamina Host on your PC, then Connect");
++  bool on = view_active;
++  pthread_mutex_unlock(&mu);
++  return on;
++}
++
++uint64_t pair_view_version(void) { return view_version; }
++
++static void hex(const unsigned char *b, size_t n, char *out) {
++  for (size_t i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", b[i]);
++  out[2 * n] = 0;
++}
++
++static bool sha256_hex(const void *data, size_t n, char out[65]) {
++  unsigned char md[32];
++  unsigned int len = 0;
++  if (!EVP_Digest(data, n, md, &len, EVP_sha256(), NULL) || len != 32) return false;
++  hex(md, 32, out);
++  return true;
++}
++
++/* SHA-256 of our client certificate (DER) */
++static bool cert_fingerprint(const char *keydir, char out[65]) {
++  char path[600];
++  snprintf(path, sizeof(path), "%s/client.pem", keydir);
++  FILE *f = fopen(path, "r");
++  if (!f) return false;
++  X509 *x = PEM_read_X509(f, NULL, NULL, NULL);
++  fclose(f);
++  if (!x) return false;
++  unsigned char *der = NULL;
++  int n = i2d_X509(x, &der);
++  bool ok = n > 0 && sha256_hex(der, (size_t)n, out);
++  OPENSSL_free(der);
++  X509_free(x);
++  return ok;
++}
++
++/* 9 bits, 3 to 6 of them set (bit 8 = top left) */
++static int random_pattern(void) {
++  for (;;) {
++    unsigned v = 0;
++    if (getrandom(&v, sizeof(v), 0) != sizeof(v)) v = (unsigned)lm_now_us() * 2654435761u;
++    v &= 0x1FF;
++    int n = __builtin_popcount(v);
++    if (n >= 3 && n <= 6) return (int)v;
++  }
++}
++
++struct body { char b[1024]; size_t n; };
++static size_t on_body(void *d, size_t s, size_t k, void *u) {
++  struct body *b = u;
++  size_t n = s * k;
++  if (b->n + n >= sizeof(b->b)) n = sizeof(b->b) - 1 - b->n;
++  memcpy(b->b + b->n, d, n);
++  b->n += n;
++  b->b[b->n] = 0;
++  return s * k;
++}
++static int on_progress(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
++  (void)u; (void)a; (void)b; (void)c; (void)d;
++  return lm_pair_use_pin ? 1 : 0;                 /* Ctrl+Alt+Shift+P: stop asking the Host */
++}
++
++static void title_wait(int bits, const char *title, int seconds) {
++  view_set(1, bits, title);
++  for (int i = 0; i < seconds * 10 && !lm_pair_use_pin; i++) usleep(100000);
++}
++
++/* -1 = no Lamina Host here (use the PIN screen); 0 = handled (paired or try again later) */
++int pair_with_host(PSERVER_DATA server, const char *host, const char *keydir, const char *pin, const char *pc) {
++  static char no_host[64];                      /* a PC without Lamina Host: do not ask it again */
++  if (lm_pair_use_pin || !strcmp(no_host, host)) return -1;
++  char fp[65], nonce[33], commit[65], pattern[10], line[256];
++  unsigned char nb[16];
++  if (!cert_fingerprint(keydir, fp) || getrandom(nb, sizeof(nb), 0) != sizeof(nb)) return -1;
++  hex(nb, sizeof(nb), nonce);
++  int bits = random_pattern();
++  for (int i = 0; i < 9; i++) pattern[i] = (bits >> (8 - i)) & 1 ? '1' : '0';
++  pattern[9] = 0;
++  snprintf(line, sizeof(line), "lamina-pair-v1|%s|%s|%s", nonce, pattern, fp);
++  if (!sha256_hex(line, strlen(line), commit)) return -1;
++
++  char url[160], req[512];
++  snprintf(url, sizeof(url), "http://%s:47903/v1/pair", host);
++  snprintf(req, sizeof(req), "{\"name\":\"Lamina\",\"fingerprint\":\"%s\",\"nonce\":\"%s\",\"commitment\":\"%s\",\"pin\":\"%s\"}",
++           fp, nonce, commit, pin);
++  view_set(1, bits, "Copy this pattern on your PC");
++  lm_mark("pair: asking Lamina Host on %s (copy the pattern)", pc);
++  struct body b = { .n = 0 };
++  CURL *c = curl_easy_init();
++  if (!c) return -1;
++  struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
++  curl_easy_setopt(c, CURLOPT_URL, url);
++  curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
++  curl_easy_setopt(c, CURLOPT_POSTFIELDS, req);
++  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
++  curl_easy_setopt(c, CURLOPT_TIMEOUT, 330L);      /* the window waits up to 5 minutes */
++  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_body);
++  curl_easy_setopt(c, CURLOPT_WRITEDATA, &b);
++  curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
++  curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
++  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
++  CURLcode r = curl_easy_perform(c);
++  long code = 0;
++  curl_off_t connected_us = 0;                    /* 0 = never reached the Host's port */
++  curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
++  curl_easy_getinfo(c, CURLINFO_CONNECT_TIME_T, &connected_us);
++  curl_slist_free_all(h);
++  curl_easy_cleanup(c);
++  explicit_bzero(req, sizeof(req));
++
++  if (r == CURLE_ABORTED_BY_CALLBACK) {
++    lm_mark("pair: PIN screen asked for (Ctrl+Alt+Shift+P)");
++    view_set(0, 0, NULL);
++    return -1;
++  }
++  if ((r != CURLE_OK && connected_us == 0) || (r == CURLE_OK && code == 404)) {
++    lm_mark("pair: no Lamina Host on %s (%s): PIN screen", host, curl_easy_strerror(r));
++    snprintf(no_host, sizeof(no_host), "%s", host);
++    view_set(0, 0, NULL);
++    return -1;
++  }
++  const char *res = strstr(b.b, "\"result\":\"");
++  char what[16] = "";
++  if (res) sscanf(res + 10, "%15[a-z]", what);
++  int secs = 0;
++  const char *sp = strstr(b.b, "\"seconds\":");
++  if (sp) secs = atoi(sp + 10);
++  lm_mark("pair: Lamina Host says %s", *what ? what : "nothing");
++  if (!strcmp(what, "allowed")) {
++    view_set(1, bits, "Pairing...");
++    http_set_timeout(60);
++    int pr = gs_pair(server, (char *)pin);
++    http_set_timeout(20);
++    if (pr == GS_OK || (pr == GS_WRONG_STATE && server->paired)) {
++      lm_mark("paired (copy the pattern)");
++      view_set(0, 0, NULL);
++    } else {
++      lm_mark("pair: allowed, but the pairing failed: %s", gs_error ? gs_error : "?");
++      title_wait(bits, "Pairing failed. Trying again...", 5);
++    }
++  } else if (!strcmp(what, "denied")) {
++    title_wait(bits, "Your PC said no.", 30);
++  } else if (!strcmp(what, "locked")) {
++    char t[96];
++    snprintf(t, sizeof(t), "Too many wrong tries. Try again in %d minutes.", secs > 60 ? (secs + 59) / 60 : 1);
++    title_wait(bits, t, secs > 0 && secs < 900 ? secs : 600);
++  } else if (!strcmp(what, "busy")) {
++    title_wait(bits, "Lamina Host is busy with another Lamina.", 10);
++  } else {                                       /* timeout, error: ask again */
++    title_wait(bits, "No answer from your PC. Asking again...", 3);
++  }
++  return 0;
 +}
 diff --git a/src/lamina/lm_selftest.c b/src/lamina/lm_selftest.c
 new file mode 100644
@@ -2431,10 +2678,10 @@ index 0000000..5b5e830
 +}
 diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
 new file mode 100644
-index 0000000..3af7f35
+index 0000000..e27bf6f
 --- /dev/null
 +++ b/src/lamina/lm_text.c
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,415 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -2739,6 +2986,35 @@ index 0000000..3af7f35
 +#undef PX
 +#undef IX
 +#undef IY
++}
++
++/* ------------------------------------------------------------------ the pairing pattern
++ * Option A of design/pairing_options.png (pairing_mock.py), changed to "copy the pattern": the
++ * mock's 760x475 frame scaled to the screen; the 3x3 squares 34 px with 14 px gaps, centred. */
++void text_pattern_screen(lm_canvas *c, const lm_pair_view *v) {
++  fill(c, 0, 0, c->w, c->h, C_BG);
++  if (!ready) return;
++  double s = fmin(c->w / 760.0, c->h / 475.0), ox = (c->w - 760 * s) / 2, oy = (c->h - 475 * s) / 2;
++#define X(a) (ox + (a) * s)
++#define Y(a) (oy + (a) * s)
++#define PX(a) ((int)lround((a) * s))
++  pthread_mutex_lock(&mu);
++  text_at(c, f_word, PX(38), X(380), Y(58), 'm', "lamina", C_FG, C_BG);
++  char t[128];
++  snprintf(t, sizeof(t), "%s", v->title);
++  fit(f_word, PX(19), t, sizeof(t), 700 * s);
++  text_at(c, f_word, PX(19), X(380), Y(108), 'm', t, C_WGREY, C_BG);
++  const int sq = 34, gap = 14, x0 = 380 - (3 * sq + 2 * gap) / 2, y0 = 255 - (3 * sq + 2 * gap) / 2;
++  for (int i = 0; i < 9; i++) {
++    int x = x0 + (i % 3) * (sq + gap), y = y0 + (i / 3) * (sq + gap);
++    int ax = (int)lround(X(x)), ay = (int)lround(Y(y)), bx = (int)lround(X(x + sq)), by = (int)lround(Y(y + sq));
++    fill(c, ax, ay, bx - ax + 1, by - ay + 1, (v->bits >> (8 - i)) & 1 ? C_FG : C_LINE);
++  }
++  text_at(c, f_word, PX(15), X(380), Y(441), 'm', v->hint, C_DIM, C_BG);
++  pthread_mutex_unlock(&mu);
++#undef X
++#undef Y
++#undef PX
 +}
 +
 +int text_overlay_bottom(int screen_h) {

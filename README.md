@@ -1,12 +1,13 @@
-# Lamina StreamOS v0.5.1
+# Lamina StreamOS v0.6
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
 
 On screen, ever: graphite `#2c2d30`, the pixel word "lamina", one grey status line
-(`Connecting to your PC...`, first time only `Pairing with <PC>. PIN 1234`, `Reconnecting...`),
-the Wi-Fi screen (below), or the PC's desktop. Only the Wi-Fi screen has an approved design
-(option A of `design/wifi_options.png`, 3 Dec 2026); everything else stays deliberately plain.
+(`Connecting to your PC...`, `Reconnecting...`), the pairing pattern and the Wi-Fi screen (both
+below), or the PC's desktop. The Wi-Fi screen (option A of `design/wifi_options.png`, 3 Dec 2026)
+and pairing by copying a pattern (option A of `design/pairing_options.png`, 4 Dec 2026) have
+approved designs; everything else stays deliberately plain.
 
 ## What runs
 
@@ -150,6 +151,32 @@ with the meter on, then carries on as normal. Client-side numbers without a PC.
 - Test boot 6 joins Lamina Link from GitHub with an ephemeral key and must reach the PC's
   Sunshine through it (information only: it needs the PC's `lamina-hostlink` running).
 
+## Pairing: copy the pattern (no PIN)
+
+The first time a Lamina reaches a PC it shows `Copy this pattern on your PC` and a 3x3 pattern.
+On the PC a small **Lamina Host** window shows an empty grid: "Tap the squares you see on your
+Lamina, then Connect." Nobody types a PIN.
+
+- The pattern: 3 to 6 of the 9 squares lit (420 possibilities), new and random for every
+  attempt, shown on the Lamina only and sent nowhere. The Lamina sends the PC a commitment,
+  SHA-256(`lamina-pair-v1|` nonce `|` pattern `|` fingerprint of its client certificate), plus
+  the PIN of the Sunshine pairing it will start.
+- Lamina Host (`lamina-hostlink.exe`, tcp 47903 on Lamina Link) checks what was tapped against
+  the commitment. Only on a match does it answer "allowed"; the Lamina then starts the ordinary
+  Sunshine pairing and the Host accepts it in Sunshine (`/api/pin` with the pending `pairing_id`
+  and the PIN). After a Deny, nothing is waiting in Sunshine.
+- Layers: **only devices on the owner's Lamina Link can send a request at all** (the Host listens
+  on Lamina Link only, and the caller must be a `lamina-*` node); one request at a time; 3 wrong
+  patterns lock pairing for 10 minutes; the window only ever appears on the PC's own screen; the
+  Host logs every attempt (never the pattern or the PIN).
+- Fallback: Ctrl+Alt+Shift+P (hidden) shows the classic `Pairing with <PC>. PIN 1234` screen,
+  and it is used by itself when no Lamina Host answers (e.g. the PC reached through
+  `LAMINA_HOST` instead of Lamina Link, or an older PC side).
+- Lamina Host needs Sunshine's web credentials to accept a pairing:
+  `lamina-hostlink.exe -sunshine-creds <file with SUNSHINE_USER=/SUNSHINE_PASS=>
+  -sunshine-ca <Sunshine>/config/credentials/cacert.pem`. `-try-window` shows the window once
+  with a demo pattern.
+
 ## The Wi-Fi screen
 
 Design A as approved: `lamina`, `Choose your Wi-Fi`, the nearby networks (strongest first, the
@@ -210,7 +237,7 @@ contains a key (the build fails if one is there).
 
 Inputs: host, PC label, resolution, fps, bitrate. Steps: engine in a `debian:trixie` container ->
 offline apt repo -> Debian 13 generic cloud image (4 GiB) + virt-customize (no network) ->
-seven test boots under KVM -> `lamina_streamos_v0_5.img.xz` (artifact `usb`) and
+eight test boots under KVM -> `lamina_streamos_v0_6.img.xz` (artifact `usb`) and
 `lamina-hostlink.exe` (artifact `link`).
 
 Test boots (each one fails the run if any screenshot is not our screen, or if the lag meter or
@@ -230,7 +257,12 @@ the pacing label shows when it should not):
    refused; the right one joins (`Connected to Lamina Test`, then the screen closes by itself);
    Ctrl+Alt+Shift+W brings it back with the network shown as connected; Esc closes it.
 
-Tests 1-5 and 7 run with `LAMINA_LINK=off`, so they never join Lamina Link with the image's key.
+8. pairing by copying the pattern: a fake Lamina Host (`fakehost.py --pair`); the harness reads
+   the pattern off the Lamina's screenshot like a person would, the fake Host checks it against
+   the commitment (the same SHA-256 as lamina-hostlink, whose rules also have Go unit tests in
+   the link build) and answers "allowed"; then Ctrl+Alt+Shift+P must bring the PIN screen.
+
+Tests 1-5, 7 and 8 run with `LAMINA_LINK=off`, so they never join Lamina Link with the image's key.
 
 Timing numbers from CI are information only; no test fails on them. In CI the self-test's
 `render` comes out at ~40 ms per frame, while the same code takes 0.5 ms to convert a frame
@@ -244,7 +276,7 @@ image build.
 
 ## The images
 
-- **USB stick** (`lamina_streamos_v0_5.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
+- **USB stick** (`lamina_streamos_v0_6.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
   partition + EFI system partition with the removable-media loader; shim + signed GRUB + signed
   kernel). It never writes boot entries into the laptop's firmware. Flash with Rufus or
   balenaEtcher (they take the `.img.xz` as is), boot from the stick.

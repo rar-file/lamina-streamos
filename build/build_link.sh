@@ -25,6 +25,7 @@ docker run --rm -e TS_VER="$TS_VER" -v "$PWD:/repo" -w /repo golang:1.27 bash -e
   GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/tailscale ./cmd/tailscale
   cd /repo/hostlink
   rm -rf tailscale-src && cp -r "$SRC" tailscale-src
+  go test -count=1 -run 'Commitment|Pattern|Request' .     # Lamina Host's pairing rules
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/lamina-hostlink.exe .
   GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o /repo/work/link/out/linkprobe.exe ./cmd/linkprobe
   rm -rf tailscale-src

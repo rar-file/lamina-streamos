@@ -3,10 +3,17 @@
 the pairing step (PIN on screen) without a real PC. Pairing itself will fail, which is expected.
 
 Also accepts the client's 5-second stats report (POST /lamina-stats on :47901) and appends each
-body to the file given as the first argument (default out/test/stats-posts.jsonl)."""
-import http.server, json, sys, threading
+body to the file given as the first argument (default out/test/stats-posts.jsonl).
 
-POSTS = sys.argv[1] if len(sys.argv) > 1 else "out/test/stats-posts.jsonl"
+With --pair DIR it is also a fake Lamina Host (POST /v1/pair on :47903, copy the pattern): it waits
+for DIR/pattern.txt, which the test harness writes after reading the pattern off the Lamina's
+screenshot, checks it against the request's commitment exactly like lamina-hostlink does
+(SHA-256 of "lamina-pair-v1|nonce|pattern|fingerprint") and answers allowed or denied. The PIN is
+never written anywhere."""
+import hashlib, http.server, json, os, sys, threading, time
+
+POSTS = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else "out/test/stats-posts.jsonl"
+PAIR_DIR = sys.argv[sys.argv.index("--pair") + 1] if "--pair" in sys.argv else None
 
 XML = ("<?xml version=\"1.0\" encoding=\"utf-8\"?><root status_code=\"200\"><hostname>CI test PC</hostname>"
        "<appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion>"
@@ -44,5 +51,42 @@ class Stats(http.server.BaseHTTPRequestHandler):
         print("fakehost stats:", self.path, flush=True)
 
 
+class Pair(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            req = json.loads(self.rfile.read(min(n, 4096)))
+        except ValueError:
+            req = {}
+        need = ("fingerprint", "nonce", "commitment", "pin")
+        if self.path != "/v1/pair" or not all(isinstance(req.get(k), str) for k in need):
+            return self.answer(400, {"result": "error"})
+        print("fake Lamina Host: pairing request; waiting for the pattern read off the screen", flush=True)
+        path, t0 = os.path.join(PAIR_DIR, "pattern.txt"), time.time()
+        while not os.path.exists(path) and time.time() - t0 < 120:
+            time.sleep(0.2)
+        try:
+            pattern = open(path).read().strip()
+            os.remove(path)
+        except OSError:
+            return self.answer(200, {"result": "timeout"})
+        want = hashlib.sha256(f"lamina-pair-v1|{req['nonce']}|{pattern}|{req['fingerprint']}".encode()).hexdigest()
+        ok = want == req["commitment"]
+        print(f"fake Lamina Host: pattern {'matches' if ok else 'does NOT match'} the commitment", flush=True)
+        with open(os.path.join(PAIR_DIR, "pair-results.txt"), "a") as f:
+            f.write(("allowed" if ok else "denied") + "\n")
+        self.answer(200, {"result": "allowed" if ok else "denied"})
+
+    def answer(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 47901), Stats).serve_forever, daemon=True).start()
+if PAIR_DIR:
+    threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 47903), Pair).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 47989), H).serve_forever()

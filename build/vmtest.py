@@ -4,7 +4,7 @@ take screenshots over QMP. Disks are opened with -snapshot, so the image is neve
 
 usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080] [--tag NAME]
                  [--uefi] [--secureboot] [--usb] [--expect TEXT ...] [--meter-test]
-                 [--no-net] [--root-script FILE] [--wifi-test]
+                 [--no-net] [--root-script FILE] [--wifi-test] [--pair-test DIR]
 
   --override FILE   pass FILE as fw_cfg opt/lamina/stream.conf (the guest's test hook)
   --uefi            q35 + OVMF (UEFI) instead of pc + SeaBIOS
@@ -19,6 +19,9 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
   --wifi-test       the Wi-Fi screen with build/wifi_test_root.sh's simulated Wi-Fi: it must show
                     by itself, list "Lamina Test", refuse a wrong password, join with the right
                     one, come back on Ctrl+Alt+Shift+W and close on Esc
+  --pair-test DIR   copy the pattern: read the 3x3 pattern off the Lamina's screen (like a person),
+                    write it to DIR/pattern.txt for fakehost.py --pair (the fake Lamina Host); then
+                    Ctrl+Alt+Shift+P must bring the classic PIN screen
 
 Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
 be empty unless the meter was switched on (it is off by default). Screens taken while the
@@ -40,6 +43,7 @@ ap.add_argument("--min-ink-label", type=int, default=150)
 ap.add_argument("--no-net", action="store_true")
 ap.add_argument("--root-script")
 ap.add_argument("--wifi-test", action="store_true")
+ap.add_argument("--pair-test")
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -181,6 +185,40 @@ def last_list():
     return lines[-1] if lines else ""
 
 
+def read_pattern(png):
+    """the 3x3 squares of the pattern screen, read from a screenshot: '1' = white, '0' = grey"""
+    from PIL import Image
+    img = Image.open(png).convert("RGB")
+    s = min(img.width / 760, img.height / 475)
+    ox, oy = (img.width - 760 * s) / 2, (img.height - 475 * s) / 2
+    x0, y0, out = 380 - (3 * 34 + 2 * 14) // 2, 255 - (3 * 34 + 2 * 14) // 2, ""
+    for i in range(9):
+        cx = ox + (x0 + (i % 3) * 48 + 17) * s
+        cy = oy + (y0 + (i // 3) * 48 + 17) * s
+        out += "1" if sum(img.getpixel((int(cx), int(cy)))) > 600 else "0"
+    return out
+
+
+def pair_tests():
+    # the pattern screen is up: read it like a person would, give it to the fake Lamina Host
+    time.sleep(1.0)
+    shot("pattern"); wifi_shots.add(os.path.basename(P("pattern.png")))
+    pattern = read_pattern(P("pattern.png"))
+    n = pattern.count("1")
+    print(f"[{time.monotonic()-t0:6.1f}s] pattern read off the screen: {n} squares lit", flush=True)
+    if not 3 <= n <= 6:
+        print(f"[{time.monotonic()-t0:6.1f}s] BAD pattern {pattern!r} (3 to 6 squares must be lit)", flush=True)
+    with open(os.path.join(a.pair_test, "pattern.txt"), "w") as f:
+        f.write(pattern)
+    if wait_marker("pair: Lamina Host says", 0, 60):
+        time.sleep(1.0); shot("pattern-after"); wifi_shots.add(os.path.basename(P("pattern-after.png")))
+    # the hidden fallback: Ctrl+Alt+Shift+P -> the classic PIN screen
+    n_pin = markers_text().count("pin ")
+    hotkey("p")
+    if wait_marker("pin ", n_pin, 90):
+        time.sleep(2.0); shot("pin-fallback")
+
+
 def wifi_tests():
     # 1. it came up by itself (no wired network); wait for the list to show our access point
     t = time.monotonic()
@@ -274,6 +312,9 @@ while time.monotonic() < end and vm.poll() is None:
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
                     pending += [[d + 0.2, hotkey_tests]]
+        if a.pair_test and "pattern drawn: Copy this pattern" in line and "pattern" not in taken:
+            taken.add("pattern")
+            pending.append([now + 0.3, pair_tests])
         if a.wifi_test and "wifi screen shown (no network)" in line and "wifi" not in taken:
             taken.add("wifi")
             pending.append([now + 0.5, wifi_tests])
@@ -288,7 +329,7 @@ while time.monotonic() < end and vm.poll() is None:
     if selftest_shot_due is not None and now >= selftest_shot_due:
         selftest_shot_due = None
         shot("selftest-video", video=True)
-    if now - last_periodic >= 20 and not a.wifi_test:      # the Wi-Fi test takes its own pictures
+    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test:   # these tests take their own pictures
         last_periodic = now
         video = in_selftest or now < selftest_grace
         shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
@@ -353,6 +394,8 @@ for e in a.expect:
         bad.append(f"marker never seen: {e!r}")
 if a.meter_test and ("meter-on" not in meter_shots or "label" not in meter_shots):
     bad.append("lag meter / pacing label test never ran (no PIN screen)")
+if a.pair_test and not any(b.endswith("-pattern.png") for b in wifi_shots):
+    bad.append("pairing pattern test never ran (no pattern screen)")
 if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
     bad.append("Wi-Fi screen test never ran (the screen did not come up by itself)")
 if dead:

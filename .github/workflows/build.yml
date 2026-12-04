@@ -37,7 +37,7 @@ jobs:
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
-      IMG: lamina_streamos_v0_5_1
+      IMG: lamina_streamos_v0_6
       # Lamina Link pre-auth key baked into the image (Actions secret; never in the repo or a log)
       LAMINA_LINK_AUTHKEY: ${{ secrets.LAMINA_LINK_AUTHKEY }}
     steps:
@@ -119,6 +119,20 @@ jobs:
             --expect "wifi: failed (wrong password)" --expect "wifi: connected to Lamina Test" \
             --expect "wifi screen closed (connected)" --expect "wifi screen shown (hotkey)" \
             --expect "Lamina Test (connected" --expect "wifi screen closed (Esc)"
+
+      - name: "Test boot 8: pairing by copying the pattern (fake Lamina Host), then the PIN fallback"
+        run: |
+          mkdir -p out/test/pair
+          python3 build/fakehost.py out/test/stats-posts-pair.jsonl --pair out/test/pair > out/test/fakehost-pair.log 2>&1 &
+          FAKE=$!
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_LINK=off\n' > work/override-pair.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 150 --res "$LAMINA_RES" --override work/override-pair.conf \
+            --tag pair --pair-test out/test/pair \
+            --expect "pair: asking Lamina Host" --expect "pattern drawn: Copy this pattern on your PC" \
+            --expect "pair: Lamina Host says allowed" --expect "pair: Ctrl+Alt+Shift+P: PIN screen" --expect "pin "
+          kill $FAKE || true
+          cat out/test/fakehost-pair.log
+          grep -qx allowed out/test/pair/pair-results.txt
 
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
         continue-on-error: true
