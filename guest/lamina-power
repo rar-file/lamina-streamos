@@ -166,6 +166,17 @@ def keep_wifi_up():
     return ""
 
 
+def nudge_link():
+    """right after the wake, ping the PC over Lamina Link so its path (direct or relay) is checked
+    again at once instead of when the first packets of the stream find it stale"""
+    try:
+        ip = open(RUN + "/link-host").read().split()[0]
+        subprocess.Popen(["tailscale", "ping", "-c", "1", "--timeout", "3s", ip],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, IndexError):
+        pass
+
+
 def sleep_now():
     t0 = time.monotonic()
     say("sleep")
@@ -178,7 +189,7 @@ def sleep_now():
     wl = keep_wifi_up()
     mark(f"lid: going to sleep ({(time.monotonic() - t0) * 1000:.0f} ms after the lid closed, stream {session() or 'idle'})"
          + (f"; {wl}" if wl else ""))
-    t1 = time.monotonic()
+    t1 = time.clock_gettime(time.CLOCK_BOOTTIME)          # (counts the time asleep, unlike monotonic)
     try:
         with open("/sys/power/state", "w") as f:       # returns once the machine is awake again
             f.write("mem")
@@ -186,7 +197,8 @@ def sleep_now():
     except OSError as e:
         ok = f"could not sleep ({e})"
     say("awake")
-    mark(f"lid: awake ({ok}; the machine was {time.monotonic() - t1:.1f} s in suspend; "
+    nudge_link()
+    mark(f"lid: awake ({ok} {time.clock_gettime(time.CLOCK_BOOTTIME) - t1:.1f} s; "
          f"mem_sleep {open('/sys/power/mem_sleep').read().strip() if os.path.exists('/sys/power/mem_sleep') else '?'})")
 
 

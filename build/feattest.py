@@ -182,7 +182,7 @@ try:
         t_susp = time.monotonic()
         told = last_marker("lid: told the PC") if markers().count("lid: told the PC") > n_told else ""
         asleep = last_marker("lid: going to sleep")
-        stay = a.long_sleep if i == 0 else 5
+        stay = ([a.long_sleep, 30] + [5] * 10)[i]           # a long sleep first (the usual case), then shorter
         time.sleep(stay)
         lock_lines = locks()[n_locks:]
         t_wake = time.monotonic()

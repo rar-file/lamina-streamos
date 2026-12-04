@@ -13,7 +13,7 @@ means a login page is in the way. Then, and only then:
   4. it closes by itself as soon as the probe gets its answer (or with Esc), and lamina-stream
      takes the screen back.
 """
-import glob, http.client, os, re, subprocess, time, urllib.parse
+import fcntl, glob, http.client, os, re, subprocess, time, urllib.parse
 
 RUN = "/run/lamina"
 FLAG = RUN + "/portal"
@@ -60,6 +60,23 @@ def default_gateway():
     except OSError:
         pass
     return ""
+
+
+def vt_switch(n):
+    """make virtual terminal n the one on screen (what chvt does; the image has no chvt)"""
+    try:
+        fd = os.open("/dev/tty0", os.O_RDWR | os.O_NOCTTY)
+        try:
+            fcntl.ioctl(fd, 0x5606, n)                     # VT_ACTIVATE
+        finally:
+            os.close(fd)
+        for _ in range(40):                                # (never block: no VT_WAITACTIVE)
+            if open("/sys/class/tty/tty0/active").read().strip() == f"tty{n}":
+                return
+            time.sleep(0.05)
+        mark(f"portal: tty{n} did not become the active one")
+    except OSError as e:
+        mark(f"portal: could not switch to tty{n}: {e}")
 
 
 def session():
@@ -150,7 +167,7 @@ def open_browser(url, name, c):
     sandbox(True, c)
     with open(RUN + "/portal.env", "w") as f:
         f.write(f"PORTAL_URL={url}\nPORTAL_NAME={name}\n")
-    sh("chvt", "2")                                       # its session on tty2 must be the active one
+    vt_switch(2)                                          # its session on tty2 must be the active one
     sh("systemctl", "reset-failed", UNIT)
     sh("systemctl", "start", UNIT)
     mark(f"portal: browser open ({name})")
@@ -159,7 +176,7 @@ def open_browser(url, name, c):
 
 def close_browser(why):
     sh("systemctl", "stop", UNIT, timeout=20)
-    sh("chvt", "1")
+    vt_switch(1)
     sandbox(False, None)
     for p in (FLAG, RUN + "/portal.env"):
         try:

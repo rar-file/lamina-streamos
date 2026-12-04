@@ -135,7 +135,7 @@ jobs:
           (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
           sudo python3 build/feattest.py work/lamina.qcow2 out/feat --override work/override-feat.conf \
             --admin "env HS='bash build/ci_headscale.sh hs' bash link/lamina-link-admin" \
-            --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 30
+            --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 120
       - name: "Feature test: line check on a bloated line, battery saver + dimming, 4G backup (two network cards)"
         if: success() || failure()
         run: |

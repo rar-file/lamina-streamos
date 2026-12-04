@@ -41,6 +41,10 @@ fails=$(cat "$RUN/direct-fails" 2>/dev/null || echo 0)
 if [ "${LAMINA_DISPLAY:-direct}" = direct ] && [ "$fails" -lt 3 ]; then
     /usr/local/bin/lamina-stream
     rc=$?
+    if [ "$rc" = 5 ]; then
+        mark "lamina-stream: switched back on, starting afresh"
+        exit 0
+    fi
     if [ "$rc" = 4 ]; then
         # a hotel/cafe Wi-Fi login page has the screen (lamina-portal); back once it is closed
         mark "lamina-stream: the Wi-Fi login page has the screen"
