@@ -252,6 +252,8 @@ else
 fi
 grep -E 'linux\s|superusers|unrestricted' /boot/grub/grub.cfg | head -5 || true
 
+bash "$G/perf-base.sh"      # lighter base, quicker boot (leftovers, docs, dead firmware, boot order)
+
 echo "== tidy"
 rm -f /etc/machine-id /var/lib/dbus/machine-id; systemd-machine-id-setup
 apt-get clean; rm -rf /var/lib/apt/lists/* /root/guest /var/log/*.log /var/log/apt/* /tmp/* /var/tmp/*
