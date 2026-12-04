@@ -1,0 +1,17 @@
+# Part of the fixed base: picks which version of the Lamina layer (our updatable programs) this
+# boot runs, before anything of ours starts. See /usr/lib/lamina-base/lamina-layer.
+[Unit]
+Description=StreamOS: pick the Lamina layer for this boot
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service systemd-journald.socket
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/var/lib/lamina /opt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lamina-base/lamina-layer
+
+[Install]
+WantedBy=sysinit.target

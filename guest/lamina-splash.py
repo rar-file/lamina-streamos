@@ -36,6 +36,15 @@ def mark(msg):
         pass
 
 
+def healthy():
+    """our first screen is up: lamina-guard may keep a just-updated Lamina layer"""
+    try:
+        with open("/run/lamina/ui/healthy", "w") as f:
+            f.write("splash shown (compositor path)\n")
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------- wire format
 def u32(v): return struct.pack("<I", v)
 def i32(v): return struct.pack("<i", v)
@@ -234,6 +243,7 @@ def main():
     if mode != "hide":
         map_window(text)
         mark(f"splash shown: {text}")
+        healthy()
     due = []                                              # pending re-raises (monotonic times)
     while True:
         fds = [wl.sock] + ([xd.fileno()] if xd else [])

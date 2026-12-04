@@ -1,0 +1,78 @@
+#!/bin/bash
+# lamina-guard (root, every boot; part of the fixed base, never updated): on the first start of a
+# new Lamina layer, keep it only if it works:
+#   - lamina-stream put our first screen on the display (it writes /run/lamina/ui/healthy),
+#   - the updater in the new layer is alive (/run/lamina/update/alive), so an update can never
+#     break updating,
+#   - and the kiosk then runs 15 s without crashing.
+# Then the new version becomes GOOD. If that doesn't happen within LAMINA_UPDATE_HEALTH_SECONDS,
+# it is marked failed and the laptop restarts; lamina-layer then starts the previous version.
+set -u
+U=/var/lib/lamina/update
+L=/var/lib/lamina/layers
+set -a
+for f in /opt/lamina/etc/defaults.conf /etc/lamina/stream.conf /run/lamina/override.conf; do
+    # shellcheck source=/dev/null
+    [ -r "$f" ] && . "$f"
+done
+set +a
+LIMIT=${LAMINA_UPDATE_HEALTH_SECONDS:-120}
+[[ "$LIMIT" =~ ^[0-9]+$ ]] || LIMIT=120
+
+mark() {
+    logger -t lamina-guard -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+get() { sed -n "s/^$1=\([0-9A-Za-z._-]*\)\$/\1/p" "$U/state" 2>/dev/null | tail -1; }
+put() {   # put GOOD TRY TRIES (under the lock)
+    printf 'GOOD=%s\nTRY=%s\nTRIES=%s\n' "$1" "$2" "$3" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
+    mv -f "$U/state.tmp" "$U/state"; sync
+}
+
+# lamina-layer's lines from early boot, for the QEMU test port (absent elsewhere: nothing to do)
+if [ -s /run/lamina/layer-marks ] && [ -d /sys/firmware/qemu_fw_cfg ]; then
+    for _ in $(seq 40); do [ -w /dev/virtio-ports/lamina.markers ] && break; sleep 0.25; done
+    [ -w /dev/virtio-ports/lamina.markers ] && cat /run/lamina/layer-marks > /dev/virtio-ports/lamina.markers 2>/dev/null
+fi
+rm -f /run/lamina/layer-marks
+
+cur=$(cat /opt/lamina/VERSION 2>/dev/null)
+TRY=$(get TRY)
+if [ -z "$TRY" ] || [ "$cur" != "$TRY" ]; then
+    exit 0                                      # a normal start: nothing to check
+fi
+GOOD=$(get GOOD)
+mark "guard: checking v$TRY (up to $LIMIT s for its first screen)"
+t0=$(date +%s)
+while [ $(( $(date +%s) - t0 )) -lt "$LIMIT" ]; do
+    if [ -e /run/lamina/ui/healthy ] && [ -e /run/lamina/update/alive ] && systemctl -q is-active lamina-kiosk.service; then
+        n0=$(systemctl show -p NRestarts --value lamina-kiosk.service)
+        sleep 15
+        n1=$(systemctl show -p NRestarts --value lamina-kiosk.service)
+        if [ "$n0" = "$n1" ] && systemctl -q is-active lamina-kiosk.service; then
+            exec 9>"$U/lock"; flock -w 30 9
+            put "$TRY" "" 0
+            echo "$(date -u +%FT%TZ) updated v$GOOD -> v$TRY" >> "$U/history"
+            # keep the new version and the one before it; remove older and failed ones
+            for d in "$L"/*; do
+                v=$(basename "$d")
+                [ "$v" = "$TRY" ] || [ "$v" = "$GOOD" ] || rm -rf --one-file-system "$d"
+            done
+            mark "update: v$TRY confirmed (was v$GOOD)"
+            exit 0
+        fi
+        mark "guard: the kiosk restarted while checking v$TRY; watching again"
+    fi
+    sleep 2
+done
+why="no first screen"
+if [ -e /run/lamina/ui/healthy ]; then
+    why="its updater never started"
+    [ -e /run/lamina/update/alive ] && why="the kiosk kept restarting"
+fi
+mark "layer: v$TRY failed its first start ($why in $LIMIT s); restarting on v$GOOD"
+exec 9>"$U/lock"; flock -w 30 9
+put "$GOOD" "$TRY" 9
+sleep 1
+systemctl reboot

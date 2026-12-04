@@ -2,7 +2,8 @@
 # provision.sh: turns the stock Debian 13 "generic" cloud image into StreamOS.
 # Runs INSIDE the image under virt-customize (a chroot: no running systemd, no cloud-init).
 # Inputs (env): LAMINA_HOST LAMINA_LABEL LAMINA_RES LAMINA_FPS LAMINA_BITRATE
-# Expects: /root/guest (this folder), /root/debs (offline apt repo), /root/me-root (the engine).
+# Expects: /root/guest (this folder), /root/debs (offline apt repo), /root/layer (the Lamina layer
+#          package: layer-<v>.tar.xz + its signed manifest), /root/ts-root (Tailscale's unit).
 set -euxo pipefail
 mkdir -p /var/lib/lamina
 exec > >(tee /var/lib/lamina/provision.log) 2>&1
@@ -45,12 +46,52 @@ fi
 command -v cage
 command -v amixer
 
-echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI)"
-cp -a /root/me-root/. /
-chown -R root:root /usr/local /usr/share/lamina /usr/share/doc/lamina-stream
-rm -rf /root/me-root
-echo /usr/local/lib > /etc/ld.so.conf.d/lamina-local.conf
+echo "== the Lamina layer: everything we update (lamina-stream + libs, our scripts, defaults, Lamina Link)"
+# One folder per version in /var/lib/lamina/layers; /opt/lamina = the one in use (lamina-layer
+# picks it at every boot; lamina-update brings new versions; lamina-guard keeps them only if they work).
+LV=$(cat /root/layer/VERSION)
+[[ "$LV" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "FATAL: bad layer version"; exit 1; }
+install -d -m 0755 /var/lib/lamina/layers /var/lib/lamina/update
+mkdir -p "/var/lib/lamina/layers/$LV"
+tar -xJf "/root/layer/layer-$LV.tar.xz" -C "/var/lib/lamina/layers/$LV" --no-same-owner
+cp /root/layer/manifest.json "/var/lib/lamina/layers/$LV/"
+[ -s /root/layer/manifest.json.sig ] && cp /root/layer/manifest.json.sig "/var/lib/lamina/layers/$LV/"
+test "$(cat "/var/lib/lamina/layers/$LV/VERSION")" = "$LV"
+chown -R root:root /var/lib/lamina/layers
+chmod -R go-w /var/lib/lamina/layers
+printf 'GOOD=%s\nTRY=\nTRIES=0\n' "$LV" > /var/lib/lamina/update/state
+echo "$(date -u +%FT%TZ) image built with v$LV" > /var/lib/lamina/update/history
+ln -sfn "/var/lib/lamina/layers/$LV" /opt/lamina
+rm -rf /root/layer
+
+echo "== the fixed base: boot guard, our update key, and the paths that point into the layer"
+install -d /usr/lib/lamina-base /usr/share/lamina-base
+install -m 0755 "$G/base/lamina-layer" "$G/base/lamina-guard" /usr/lib/lamina-base/
+install -m 0644 "$G/base/lamina-update.pub.pem" /usr/share/lamina-base/update.pub.pem
+install -m 0644 "$G/base/BASE_VERSION" /usr/share/lamina-base/BASE_VERSION
+openssl pkey -pubin -in /usr/share/lamina-base/update.pub.pem -noout
+if [ -s "/var/lib/lamina/layers/$LV/manifest.json.sig" ]; then
+    openssl pkeyutl -verify -pubin -inkey /usr/share/lamina-base/update.pub.pem -rawin \
+        -in "/var/lib/lamina/layers/$LV/manifest.json" -sigfile "/var/lib/lamina/layers/$LV/manifest.json.sig"
+else
+    echo "WARN: this image's layer is unsigned (no update key in the build)"
+fi
+[ ! -e /usr/lib/lamina ] || [ -L /usr/lib/lamina ] || { echo "FATAL: /usr/lib/lamina exists"; exit 1; }
+ln -sfn /opt/lamina/libexec /usr/lib/lamina
+ln -sfn /opt/lamina/share /usr/share/lamina
+install -d /usr/local/bin /usr/local/etc /usr/local/share /usr/share/doc
+ln -sfn /opt/lamina/local/bin/moonlight /usr/local/bin/moonlight
+ln -sfn /opt/lamina/local/bin/lamina-stream /usr/local/bin/lamina-stream
+ln -sfn /opt/lamina/local/etc/moonlight.conf /usr/local/etc/moonlight.conf
+ln -sfn /opt/lamina/local/share/moonlight /usr/local/share/moonlight
+ln -sfn /opt/lamina/doc/lamina-stream /usr/share/doc/lamina-stream
+echo /opt/lamina/local/lib > /etc/ld.so.conf.d/lamina-local.conf
 ldconfig
+install -m 0644 "$G/base/lamina.tmpfiles" /usr/lib/tmpfiles.d/lamina.conf
+install -m 0644 "$G/base/lamina-layer.service" "$G/base/lamina-guard.service" "$G/base/lamina-update.service" /etc/systemd/system/
+systemctl enable lamina-layer.service lamina-guard.service lamina-update.service
+
+echo "== stream engine: lamina-stream (patched moonlight-embedded, CLI only, no GUI), from the layer"
 test -x /usr/local/bin/moonlight
 test -L /usr/local/bin/lamina-stream
 test -s /usr/share/lamina/selftest-1080p60.h264
@@ -66,9 +107,7 @@ echo "== kiosk user + files"
 id lamina 2>/dev/null || useradd --create-home --shell /usr/sbin/nologin --comment "StreamOS kiosk" lamina
 usermod -aG video,render,input,audio lamina
 passwd -l lamina
-install -d /usr/lib/lamina /usr/share/lamina /etc/lamina
-install -m 0755 "$G/lamina-start" "$G/lamina-session" "$G/lamina-splash.py" /usr/lib/lamina/
-install -m 0644 "$G"/fonts/*.ttf /usr/share/lamina/
+install -d /etc/lamina
 sed -e "s|@HOST@|${LAMINA_HOST}|g" -e "s|@LABEL@|${LAMINA_LABEL}|g" -e "s|@RES@|${LAMINA_RES}|g" \
     -e "s|@FPS@|${LAMINA_FPS}|g" -e "s|@BITRATE@|${LAMINA_BITRATE}|g" "$G/stream.conf.in" > /etc/lamina/stream.conf
 chmod 0644 /etc/lamina/stream.conf
@@ -80,8 +119,12 @@ echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
 echo "== our scripts must at least parse"
-for f in "$G"/lamina-start "$G"/lamina-session "$G"/lamina-link "$G"/lamina-netd; do bash -n "$f"; done
-python3 -m py_compile "$G/lamina-splash.py"
+for f in /usr/lib/lamina/lamina-start /usr/lib/lamina/lamina-session /usr/lib/lamina/lamina-link \
+         /usr/lib/lamina/lamina-netd /usr/lib/lamina/lamina-update /usr/lib/lamina/lamina-conf.sh \
+         /usr/lib/lamina-base/lamina-layer /usr/lib/lamina-base/lamina-guard; do bash -n "$f"; done
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /usr/lib/lamina/lamina-splash.py
+test -s /usr/share/lamina/LaminaPixel.ttf
+test -s /opt/lamina/etc/defaults.conf
 
 echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
 install -d -o lamina -g lamina -m 0700 /var/lib/lamina/client
@@ -159,8 +202,6 @@ PKRULE
 command -v pkcheck >/dev/null && echo "polkit rule for the Wi-Fi screen installed" || echo "WARN: polkitd missing: the Wi-Fi screen cannot join networks"
 
 echo "== Wi-Fi without spikes + DSCP on the tunnel (real laptops only; lamina-netd)"
-install -m 0755 "$G/lamina-netd" /usr/lib/lamina/
-install -m 0644 "$G/qos.nft" /etc/lamina/qos.nft
 install -m 0644 "$G/lamina-netd.service" /etc/systemd/system/
 systemctl enable lamina-netd.service
 install -d -o lamina -g lamina -m 0755 /var/lib/lamina/state   # remembered pacing mode
@@ -172,13 +213,14 @@ ls /usr/share/alsa/cards 2>/dev/null | head -3 || true
 echo "== Lamina Link: our own private network (Headscale), in VMs and on real laptops"
 # tailscaled/tailscale are our build of tailscale.com 1.104.7 + link/patches (see link/NOTICE):
 # the control protocol goes over a WebSocket (Lamina Link's control server sits behind
-# Cloudflare, which only passes WebSocket upgrades).
+# Cloudflare, which only passes WebSocket upgrades). They are part of the Lamina layer (updatable);
+# the base keeps Tailscale's systemd unit and its defaults file.
 cp -a /root/ts-root/. /
 rm -rf /root/ts-root
-chown root:root /usr/sbin/tailscaled /usr/bin/tailscale
-chmod 0755 /usr/sbin/tailscaled /usr/bin/tailscale
+ln -sfn /opt/lamina/link/tailscaled /usr/sbin/tailscaled
+ln -sfn /opt/lamina/link/tailscale /usr/bin/tailscale
+test -x /usr/sbin/tailscaled
 grep -q '^TS_CONTROL_WEBSOCKET=' /etc/default/tailscaled || echo 'TS_CONTROL_WEBSOCKET=1' >> /etc/default/tailscaled
-install -m 0755 "$G/lamina-link" /usr/lib/lamina/
 install -m 0644 "$G/lamina-link.service" /etc/systemd/system/
 systemctl enable tailscaled.service lamina-link.service
 /usr/bin/tailscale version | head -1

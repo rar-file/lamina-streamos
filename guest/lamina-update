@@ -1,0 +1,172 @@
+#!/bin/bash
+# lamina-update (root; part of the Lamina layer): looks for a newer Lamina layer on our update
+# feed shortly after each start and then every few hours. A newer version is downloaded into
+# /var/lib/lamina/layers/<version> and tried at the NEXT start (lamina-layer + lamina-guard in
+# the base keep it only if it works, else they go back by themselves). Nothing changes while
+# the laptop is in use.
+#
+# Trust: the feed's manifest.json must carry a valid ed25519 signature by Lamina's update key
+# (the public half is in the base: /usr/share/lamina-base/update.pub.pem); the layer file must
+# match the size and SHA-256 the signed manifest gives. Only newer versions are taken, never one
+# that failed before, never one for another channel.
+#
+# The feed: LAMINA_UPDATE_FEED=link (default) = the "update-feed" node on Lamina Link (our own
+# private network; only enrolled laptops reach it). A test run can give an http:// address.
+set -u
+# shellcheck source=/dev/null
+. /usr/lib/lamina/lamina-conf.sh
+U=/var/lib/lamina/update
+L=/var/lib/lamina/layers
+KEY=/usr/share/lamina-base/update.pub.pem
+BASE=$(cat /usr/share/lamina-base/BASE_VERSION 2>/dev/null || echo 0)
+CHANNEL=${LAMINA_UPDATE_CHANNEL:-stable}
+EVERY=${LAMINA_UPDATE_EVERY:-14400}
+RETRY=${LAMINA_UPDATE_RETRY:-600}
+NODE=${LAMINA_UPDATE_NODE:-update-feed}
+mkdir -p "$U" "$L" /run/lamina/update
+
+mark() {
+    logger -t lamina-update -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+said=""
+once() { [ "$said" = "$*" ] || { mark "$*"; said="$*"; }; }    # don't repeat the same line every check
+get() { sed -n "s/^$1=\([0-9A-Za-z._-]*\)\$/\1/p" "$U/state" 2>/dev/null | tail -1; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }   # $1 > $2
+verify() { openssl pkeyutl -verify -pubin -inkey "$KEY" -rawin -in "$1" -sigfile "$2" >/dev/null 2>&1; }
+
+cur=$(cat /opt/lamina/VERSION 2>/dev/null || echo 0)
+# Self-check before saying "alive" (lamina-guard keeps a new layer only if this updater runs):
+# openssl and our public key work, and this layer's own signed manifest still checks out.
+if ! openssl pkey -pubin -in "$KEY" -noout 2>/dev/null; then
+    mark "update: FATAL the update key or openssl is missing"; exec sleep infinity
+fi
+if [ -s /opt/lamina/manifest.json ] && [ -s /opt/lamina/manifest.json.sig ]; then
+    verify /opt/lamina/manifest.json /opt/lamina/manifest.json.sig && own="signed" || own="SIGNATURE BAD"
+else
+    own="unsigned (built without the update key)"
+fi
+date -u +%FT%TZ > /run/lamina/update/alive
+mark "update: running v$cur ($own), channel $CHANNEL, base $BASE"
+if [ "${LAMINA_UPDATE:-on}" = off ]; then mark "update: off"; exec sleep infinity; fi
+
+feed_url() {
+    case "${LAMINA_UPDATE_FEED:-link}" in
+        http://*|https://*) echo "${LAMINA_UPDATE_FEED%/}" ;;
+        link)
+            tailscale status --json 2>/dev/null | NODE="$NODE" python3 -c '
+import json, os, sys
+s = json.load(sys.stdin)
+for p in (s.get("Peer") or {}).values():
+    if p.get("HostName") == os.environ["NODE"] and p.get("Online"):
+        v4 = [a for a in (p.get("TailscaleIPs") or []) if ":" not in a]
+        if v4:
+            print("http://" + v4[0]); break' 2>/dev/null ;;
+    esac
+}
+
+fetch() {   # fetch URL FILE MAXBYTES [MAXSECONDS]
+    curl -fsS --max-time "${4:-30}" --max-filesize "$3" -H "X-Lamina-Version: $cur" -H "X-Lamina-Base: $BASE" \
+         -o "$2" "$1" 2>/dev/null
+}
+
+check() {
+    local rc
+    tmp=$(mktemp -d "$U/.check.XXXXXX") || return 1
+    check_feed; rc=$?
+    rm -rf --one-file-system "$tmp"
+    return $rc
+}
+
+check_feed() {
+    local feed
+    feed=$(feed_url)
+    if [ -z "$feed" ]; then once "update: feed not reachable yet (Lamina Link node $NODE)"; return 1; fi
+    if ! fetch "$feed/$CHANNEL/manifest.json" "$tmp/m.json" 65536 || ! fetch "$feed/$CHANNEL/manifest.json.sig" "$tmp/m.sig" 1024; then
+        once "update: no answer from the feed"; return 1
+    fi
+    if ! verify "$tmp/m.json" "$tmp/m.sig"; then
+        mark "update: manifest signature bad, ignored"; return 1
+    fi
+    local fields
+    fields=$(python3 - "$tmp/m.json" <<'PY'
+import json, re, sys
+m = json.load(open(sys.argv[1]))
+def s(k, pat):
+    v = str(m.get(k, ""))
+    if not re.fullmatch(pat, v): raise SystemExit(f"bad {k}")
+    return v
+print(s("channel", r"[a-z0-9-]{1,32}"), s("version", r"[0-9]+(\.[0-9]+){1,3}"),
+      s("file", r"[A-Za-z0-9._-]{1,80}"), s("size", r"[0-9]{1,10}"), s("sha256", r"[0-9a-f]{64}"),
+      s("min_base", r"[0-9]+(\.[0-9]+){0,3}") if m.get("min_base") else "0",
+      s("link_key_sha256", r"[0-9a-f]{64}") if m.get("link_key_sha256") else "-")
+PY
+) || { mark "update: manifest unreadable, ignored"; return 1; }
+    local mch ver file size sha minb lks
+    read -r mch ver file size sha minb lks <<< "$fields"
+    if [ "$mch" != "$CHANNEL" ]; then mark "update: manifest is for channel $mch, not $CHANNEL; ignored"; return 1; fi
+
+    # a fresh Lamina Link join key (only needed if this laptop ever has to join again)
+    if [ "$lks" != "-" ] && [ "$(sha256sum /etc/lamina/link.key 2>/dev/null | cut -d' ' -f1)" != "$lks" ]; then
+        if fetch "$feed/$CHANNEL/link.key" "$tmp/link.key" 512 && [ "$(sha256sum "$tmp/link.key" | cut -d' ' -f1)" = "$lks" ]; then
+            install -m 0600 -o root -g root "$tmp/link.key" /etc/lamina/link.key.new && mv -f /etc/lamina/link.key.new /etc/lamina/link.key
+            mark "update: Lamina Link key refreshed"
+        else
+            mark "update: Lamina Link key on the feed did not match; kept the old one"
+        fi
+    fi
+
+    if ! newer "$ver" "$cur"; then once "update: up to date (v$cur; feed has v$ver)"; return 0; fi
+    if grep -qxF -- "$ver" "$U/bad" 2>/dev/null; then once "update: v$ver skipped (it failed to start before)"; return 0; fi
+    if newer "$minb" "$BASE"; then once "update: v$ver needs a newer base (v$minb; this is v$BASE)"; return 0; fi
+    if [ "$(get TRY)" = "$ver" ] && [ -d "$L/$ver" ]; then once "update: v$ver ready (starts at the next start)"; return 0; fi
+    # room for it: a layer unpacks to about 3x its download
+    local free_kb
+    free_kb=$(df -Pk "$L" | awk 'NR==2{print $4}')
+    if [ "${free_kb:-0}" -lt $(( size * 4 / 1024 + 51200 )) ]; then once "update: v$ver: not enough free disk"; return 1; fi
+
+    mark "update: found v$ver ($(( size / 1024 )) KB), downloading"
+    if ! fetch "$feed/$CHANNEL/$file" "$tmp/layer" "$size" 1800; then mark "update: download of v$ver failed"; return 1; fi
+    if [ "$(stat -c %s "$tmp/layer")" != "$size" ] || [ "$(sha256sum "$tmp/layer" | cut -d' ' -f1)" != "$sha" ]; then
+        mark "update: v$ver download does not match its signed checksum; dropped"; return 1
+    fi
+    local new="$L/.new-$ver"
+    rm -rf --one-file-system "$new"; mkdir -p "$new"
+    if ! tar -xJf "$tmp/layer" -C "$new" --no-same-owner --no-same-permissions 2>/dev/null ||
+       [ "$(cat "$new/VERSION" 2>/dev/null)" != "$ver" ] || [ ! -x "$new/libexec/lamina-start" ]; then
+        rm -rf --one-file-system "$new"; mark "update: v$ver layer is incomplete; dropped"; return 1
+    fi
+    chmod -R go-w "$new"
+    cp "$tmp/m.json" "$new/manifest.json"; cp "$tmp/m.sig" "$new/manifest.json.sig"
+    sync
+    exec 9>"$U/lock"; flock -w 30 9
+    local good
+    good=$(get GOOD)
+    if [ "$ver" = "$good" ]; then flock -u 9; rm -rf --one-file-system "$new"; return 0; fi
+    rm -rf --one-file-system "${L:?}/$ver"
+    mv -T "$new" "$L/$ver"
+    printf 'GOOD=%s\nTRY=%s\nTRIES=0\n' "$good" "$ver" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
+    mv -f "$U/state.tmp" "$U/state"; sync
+    flock -u 9
+    echo "$(date -u +%FT%TZ) downloaded v$ver (running v$cur)" >> "$U/history"
+    mark "update: v$ver ready (starts at the next start)"
+    if [ "${LAMINA_UPDATE_TEST_REBOOT:-0}" = 1 ]; then
+        mark "update: test hook: restarting now to try v$ver"; sleep 1; systemctl reboot
+    fi
+    return 0
+}
+
+# While a new version is on trial, lamina-guard decides first.
+while [ -n "$(get TRY)" ] && [ "$(get TRY)" = "$cur" ]; do sleep 5; done
+sleep "${LAMINA_UPDATE_FIRST_DELAY:-30}"
+while true; do
+    # stale leftovers of an interrupted download or unpack
+    find "$U" -maxdepth 1 -name '.check.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
+    find "$L" -maxdepth 1 -name '.new-*' -mmin +60 -exec rm -rf {} + 2>/dev/null
+    if check; then
+        sleep $(( EVERY + RANDOM % 600 ))
+    else
+        sleep "$RETRY"
+    fi
+done

@@ -4,7 +4,7 @@ take screenshots over QMP. Disks are opened with -snapshot, so the image is neve
 
 usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080] [--tag NAME]
                  [--uefi] [--secureboot] [--usb] [--expect TEXT ...] [--meter-test]
-                 [--no-net] [--root-script FILE] [--wifi-test] [--pair-test DIR]
+                 [--no-net] [--root-script FILE] [--wifi-test] [--pair-test DIR] [--update-test]
 
   --override FILE   pass FILE as fw_cfg opt/lamina/stream.conf (the guest's test hook)
   --uefi            q35 + OVMF (UEFI) instead of pc + SeaBIOS
@@ -22,6 +22,9 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
   --pair-test DIR   copy the pattern: read the 3x3 pattern off the Lamina's screen (like a person),
                     write it to DIR/pattern.txt for fakehost.py --pair (the fake Lamina Host); then
                     Ctrl+Alt+Shift+P must bring the classic PIN screen
+  --update-test     the guest updates itself and restarts (several boots in one run): no periodic
+                    screenshots (a deliberately broken version shows no screen of ours); one is
+                    taken when "Updated to v..." is drawn
 
 Every screenshot must be OUR screen (graphite with text on it), and the lag meter's corner must
 be empty unless the meter was switched on (it is off by default). Screens taken while the
@@ -44,6 +47,7 @@ ap.add_argument("--no-net", action="store_true")
 ap.add_argument("--root-script")
 ap.add_argument("--wifi-test", action="store_true")
 ap.add_argument("--pair-test")
+ap.add_argument("--update-test", action="store_true")
 a = ap.parse_args()
 if a.secureboot:
     a.uefi = True
@@ -255,7 +259,8 @@ def wifi_tests():
 
 
 timeline, seen, last_periodic = [], 0, 0.0
-want = [("splash shown", "connecting"), ("pin ", "pin"), ("paired", "paired"), ("streaming", "streaming")]
+want = [("splash shown", "connecting"), ("pin ", "pin"), ("paired", "paired"), ("streaming", "streaming"),
+        ("update note shown", "updated")]
 taken = set()
 in_selftest, selftest_grace, selftest_shot_due = False, 0.0, None
 meter_shots = []
@@ -308,7 +313,7 @@ while time.monotonic() < end and vm.poll() is None:
         for key, name in want:
             if key in line and name not in taken:
                 taken.add(name)
-                d = now + (6.0 if name == "streaming" else 2.0)    # let the frame settle
+                d = now + (6.0 if name == "streaming" else 0.8 if name == "updated" else 2.0)    # let the frame settle
                 pending.append([d, lambda n=name: shot(n)])
                 if name == "pin" and a.meter_test:
                     pending += [[d + 0.2, hotkey_tests]]
@@ -329,7 +334,7 @@ while time.monotonic() < end and vm.poll() is None:
     if selftest_shot_due is not None and now >= selftest_shot_due:
         selftest_shot_due = None
         shot("selftest-video", video=True)
-    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test:   # these tests take their own pictures
+    if now - last_periodic >= 20 and not a.wifi_test and not a.pair_test and not a.update_test:   # these take their own
         last_periodic = now
         video = in_selftest or now < selftest_grace
         shot(("selftest-" if video else "") + f"t{int(now):03d}", video=video)
@@ -401,7 +406,7 @@ if a.wifi_test and not any(b.endswith("-list.png") for b in wifi_shots):
 if dead:
     bad.append("QEMU exited early")
 
-summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing", "wifi"))]
+summary = [l for l in text.splitlines() if any(k in l for k in ("display:", "audio:", "stats ", "selftest", "video", "lag meter", "config:", "pacing", "wifi", "update", "layer:", "guard:", "version:"))]
 open(P("summary.txt"), "w").write("\n".join(summary) + "\n")
 print("---- summary\n" + "\n".join(summary), flush=True)
 if bad:

@@ -6,11 +6,9 @@
 # dialogs; it only prints. The ONLY things ever on screen are our splash and the video.
 # If this script ever died, cage would exit and systemd would start the whole kiosk again.
 set -u
+# settings: the layer's defaults, this laptop's stream.conf, a test run's overrides
 # shellcheck source=/dev/null
-. /etc/lamina/stream.conf
-# test hook: a QEMU test run can override settings (written by lamina-override.service)
-# shellcheck source=/dev/null
-[ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
+. /usr/lib/lamina/lamina-conf.sh
 : "${LAMINA_HOST:=10.0.2.2}" "${LAMINA_PC_LABEL:=}" "${LAMINA_APP:=Desktop}"
 : "${LAMINA_RES:=1920x1080}" "${LAMINA_FPS:=60}" "${LAMINA_BITRATE:=10000}" "${LAMINA_CODEC:=H.264}"
 : "${LAMINA_SCREEN:=}" "${LAMINA_PIN:=}" "${LAMINA_CONNECT_TIMEOUT:=120}"

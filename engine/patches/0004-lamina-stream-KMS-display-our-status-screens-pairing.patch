@@ -7,18 +7,18 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 ---
  CMakeLists.txt           |  17 +
  src/lamina/lamina.h      | 163 +++++++
- src/lamina/lm_display.c  | 470 ++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 926 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_display.c  | 470 +++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 978 +++++++++++++++++++++++++++++++++++++++
  src/lamina/lm_pacer.c    | 219 +++++++++
  src/lamina/lm_pair.c     | 241 ++++++++++
  src/lamina/lm_selftest.c | 120 +++++
- src/lamina/lm_stats.c    | 525 ++++++++++++++++++++++
- src/lamina/lm_text.c     | 415 ++++++++++++++++++
+ src/lamina/lm_stats.c    | 525 +++++++++++++++++++++
+ src/lamina/lm_text.c     | 421 +++++++++++++++++
  src/lamina/lm_util.c     |  68 +++
- src/lamina/lm_video.c    | 425 ++++++++++++++++++
- src/lamina/lm_wifi.c     | 600 +++++++++++++++++++++++++
+ src/lamina/lm_video.c    | 425 +++++++++++++++++
+ src/lamina/lm_wifi.c     | 600 ++++++++++++++++++++++++
  src/main.c               |  11 +
- 13 files changed, 4200 insertions(+)
+ 13 files changed, 4258 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -61,7 +61,7 @@ index 2be10fd..41f2002 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..99849ab
+index 0000000..0a3ed40
 --- /dev/null
 +++ b/src/lamina/lamina.h
 @@ -0,0 +1,163 @@
@@ -127,7 +127,7 @@ index 0000000..99849ab
 +
 +/* ------------------------------------------------------------------ lm_text.c */
 +int  text_init(void);
-+void text_status_screen(lm_canvas *c, const char *status);
++void text_status_screen(lm_canvas *c, const char *status, const char *note); /* note: small grey line near the bottom, or NULL */
 +void text_overlay(lm_canvas *c);                /* lag meter panel, top-left, from stats_overlay_text() */
 +void text_overlay_rgba(uint32_t *px, int w, int h, int screen_h, int *used_w, int *used_h); /* same panel, ARGB (SDL path) */
 +int  text_overlay_px(int screen_h);
@@ -706,10 +706,10 @@ index 0000000..c65f9ac
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..13c0b80
+index 0000000..8791f6e
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,926 @@
+@@ -0,0 +1,978 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -797,12 +797,58 @@ index 0000000..13c0b80
 +  if (changed) lm_mark("status: %s (show)", t);
 +}
 +
++/* After an update: "Updated to v0.7.1", small under the status line, for the first 12 s. The
++ * layer's version is /opt/lamina/VERSION; the last version this install showed is remembered in
++ * /var/lib/lamina/state/seen-version (a first boot or a roll-back to an older version shows nothing). */
++static char update_note[64];
++static uint64_t update_note_until;
++
++static void update_note_init(void) {
++  char cur[32] = "", seen[32] = "";
++  FILE *f = fopen(lm_env("LAMINA_VERSION_FILE", "/opt/lamina/VERSION"), "r");
++  if (!f) return;
++  if (!fgets(cur, sizeof(cur), f)) cur[0] = 0;
++  fclose(f);
++  cur[strcspn(cur, "\r\n ")] = 0;
++  if (!cur[0]) return;
++  const char *sp = "/var/lib/lamina/state/seen-version";
++  if ((f = fopen(sp, "r"))) {
++    if (!fgets(seen, sizeof(seen), f)) seen[0] = 0;
++    fclose(f);
++    seen[strcspn(seen, "\r\n ")] = 0;
++  }
++  lm_mark("version: v%s (last shown v%s)", cur, seen[0] ? seen : "none");
++  if (seen[0] && strverscmp(cur, seen) > 0) {
++    snprintf(update_note, sizeof(update_note), "Updated to v%s", cur);
++    update_note_until = lm_now_us() + 12000000ull;
++  }
++  if (strcmp(cur, seen)) {
++    char tmp[64];
++    snprintf(tmp, sizeof(tmp), "%s.tmp", sp);
++    if ((f = fopen(tmp, "w"))) {
++      fprintf(f, "%s\n", cur);
++      if (fclose(f) == 0) rename(tmp, sp);
++    }
++  }
++}
++
++/* The boot guard (lamina-guard) keeps a new update only once our first screen is on the display;
++ * without this file it goes back to the previous version by itself. */
++static void health_ok(void) {
++  FILE *f = fopen(lm_env("LAMINA_HEALTH_FILE", "/run/lamina/ui/healthy"), "w");
++  if (f) {
++    fprintf(f, "first screen drawn\n");
++    fclose(f);
++  }
++  lm_mark("health: first screen drawn%s", f ? "" : " (no health file)");
++}
++
 +/* Draws our status screen (and the lag meter when it is on) whenever something changes.
 + * Runs on its own thread so blocking work (pairing waits minutes) never freezes the screen. */
 +static void *ui_main(void *arg) {
 +  (void)arg;
 +  uint64_t drawn_seq = UINT64_MAX, drawn_ver = 0;
-+  int drawn_ov = -1, drawn_label = -1, drawn_wv = -1, drawn_pv = -1;
++  int drawn_ov = -1, drawn_label = -1, drawn_wv = -1, drawn_pv = -1, drawn_note = -1, healthy = 0;
 +  uint64_t drawn_wver = 0, drawn_pver = 0;
 +  char drawn_wtitle[96] = "";
 +  for (;;) {
@@ -828,8 +874,10 @@ index 0000000..13c0b80
 +    lm_pair_view pview;
 +    int pv = !wv && pair_view(&pview);
 +    int label = lm_now_us() < lm_label_until ? lm_pace_mode : -1;      /* "Fast"/"Smooth"/"Auto" */
++    int note = lm_now_us() < update_note_until;                          /* "Updated to v..." */
 +    if (!kicked && seq == drawn_seq && ov == drawn_ov && (!ov || ver == drawn_ver) && label == drawn_label &&
-+        wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver)) continue;
++        wv == drawn_wv && (!wv || wver == drawn_wver) && pv == drawn_pv && (!pv || pver == drawn_pver) &&
++        note == drawn_note) continue;
 +    uint64_t t_draw = lm_now_us();
 +    lm_canvas *c = disp_acquire();
 +    if (!c) continue;                                         /* try again next round */
@@ -840,12 +888,15 @@ index 0000000..13c0b80
 +    } else if (pv) {
 +      text_pattern_screen(c, &pview);
 +    } else {
-+      text_status_screen(c, text);
++      text_status_screen(c, text, note ? update_note : NULL);
 +    }
 +    if (ov) text_overlay(c);
 +    if (label >= 0) text_label(c, pacer_mode_name(label));
 +    lm_tag tag = { .video = false, .t_start = 0 };
 +    disp_submit(c, &tag);
++    if (!healthy) { healthy = 1; health_ok(); }
++    if (note && !wv && !pv && drawn_note != 1) lm_mark("update note shown: %s", update_note);
++    drawn_note = note;
 +    if (label >= 0 && label != drawn_label)
 +      lm_mark("label shown: %s (status screen redrawn in %.0f ms)", pacer_mode_name(label), (lm_now_us() - t_draw) / 1000.0);
 +    drawn_label = label;
@@ -1505,6 +1556,7 @@ index 0000000..13c0b80
 +  }
 +  lm_mark("display: %s", disp_describe());
 +  text_init();
++  update_note_init();
 +  stats_start();
 +  pthread_t ui;
 +  pthread_create(&ui, NULL, ui_main, NULL);
@@ -2767,10 +2819,10 @@ index 0000000..5b5e830
 +}
 diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
 new file mode 100644
-index 0000000..e27bf6f
+index 0000000..d6a205c
 --- /dev/null
 +++ b/src/lamina/lm_text.c
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,421 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -2879,7 +2931,7 @@ index 0000000..e27bf6f
 +  }
 +}
 +
-+void text_status_screen(lm_canvas *c, const char *status) {
++void text_status_screen(lm_canvas *c, const char *status, const char *note) {
 +  int w = c->w, h = c->h;
 +  fill(c, 0, 0, w, h, C_BG);
 +  if (!ready) return;
@@ -2901,6 +2953,12 @@ index 0000000..e27bf6f
 +  }
 +  double sw = width_of(f_text, text_px, s);
 +  draw(c, f_text, text_px, (int)((w - sw) / 2), wy + (int)(word_px * 1.6), s, C_GREY, C_BG);
++  if (note && note[0]) {                     /* e.g. "Updated to v0.7.1": small, grey, near the bottom */
++    int note_px = text_px * 2 / 3 / 10 * 10;
++    if (note_px < 10) note_px = 10;
++    double nw = width_of(f_text, note_px, note);
++    draw(c, f_text, note_px, (int)((w - nw) / 2), (int)(h * 0.90), note, C_GREY, C_BG);
++  }
 +  pthread_mutex_unlock(&mu);
 +}
 +

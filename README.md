@@ -1,4 +1,4 @@
-# Lamina StreamOS v0.6
+# Lamina StreamOS v0.7
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
@@ -227,7 +227,58 @@ scaled to the screen); NetworkManager does the work (`nmcli`, never through a sh
   only, and over Tailscale the marks would not survive the tunnel anyway. Marking the PC's
   downstream would need a Windows QoS policy on Tailscale's UDP port (admin).
 
-## Settings (`/etc/lamina/stream.conf`, written from the workflow inputs)
+## Updates (v0.7: the last image anyone has to import)
+
+The disk is split in two:
+
+- **The fixed base**: Debian 13, the kernel, drivers and firmware, the systemd units, the boot
+  guard (`/usr/lib/lamina-base/lamina-layer`, `lamina-guard`) and Lamina's update public key
+  (`/usr/share/lamina-base/update.pub.pem`). It only changes with a new image.
+- **The Lamina layer**: everything we update. lamina-stream and its libraries, our scripts, the
+  updater, the settings defaults (`/opt/lamina/etc/defaults.conf`), fonts and Lamina Link
+  (tailscaled). Each version is one folder, `/var/lib/lamina/layers/<version>`, and `/opt/lamina`
+  points at the one in use. The base's paths (`/usr/lib/lamina`, `/usr/share/lamina`,
+  `/usr/local/bin/lamina-stream`, `/usr/sbin/tailscaled`) point into `/opt/lamina`. A layer is
+  about 25 MB to download (xz).
+
+How an update happens:
+
+1. `lamina-update` asks the feed 30 s after each start and then every 4 hours (plus up to
+   10 minutes of jitter). The feed is the `update-feed` node on Lamina Link (a small tsnet
+   server on our Lamina Link server), so only enrolled laptops can reach it.
+2. It downloads `manifest.json` and `manifest.json.sig`. The signature must be valid for
+   Lamina's ed25519 update key; the image trusts only that one public key. The manifest must
+   be for this laptop's channel (`stable`) and its version must be newer than the running one,
+   and it must not have failed before. The layer file must match the signed size and SHA-256.
+   The layer is then unpacked next to the current one, and the state file says "try it at the
+   next start". Nothing changes while the laptop is in use.
+3. At the next start, `lamina-layer` (before anything of ours runs) points `/opt/lamina` at the
+   new version. `lamina-guard` keeps it only if three things happen within 120 s:
+   - lamina-stream draws our first screen;
+   - the new layer's updater is alive, so an update can never break updating;
+   - the kiosk then runs 15 s without a crash.
+
+   Otherwise it marks the version failed and restarts. The previous version runs again, and the
+   failed one is never tried again. If a start dies completely (power cut, hang), the new
+   version gets at most 2 starts before the same happens. After an update, the status screen
+   shows a small "Updated to v0.7.1" line for 12 s.
+4. Only the new version and the one before it are kept on disk.
+
+The manifest can also carry a fresh Lamina Link join key (`link_key_sha256`, file `link.key`
+on the feed). A laptop that is already enrolled never needs one: Lamina Link nodes don't expire
+(`node.expiry: 0`). The key only matters if a laptop has to join again.
+
+Signing: `build/build_layer.sh` signs with the private key from the Actions secret
+`LAMINA_UPDATE_SIGNING_KEY` (base64 of the PEM). It is never in the repo or a log. Publishing a
+layer means copying `layer-<v>.tar.xz`, `manifest.json` and `manifest.json.sig` (the `layer`
+artifact) into the feed's `stable/` folder.
+
+## Settings (`/opt/lamina/etc/defaults.conf` + this laptop's `/etc/lamina/stream.conf`)
+
+`defaults.conf` comes with the layer, so updates can bring new settings. `stream.conf` holds
+only what the image was built for: `LAMINA_HOST`, `LAMINA_PC_LABEL`, `LAMINA_RES`,
+`LAMINA_SCREEN`, `LAMINA_FPS`, `LAMINA_BITRATE`. A line there wins over the defaults.
+
 
 `LAMINA_LINK` (on/off), `LAMINA_LINK_SERVER`, `LAMINA_HOST` (fallback; default
 `100.73.177.8`), `LAMINA_PC_LABEL` (`your PC`), `LAMINA_RES` (VM stream
@@ -235,7 +286,8 @@ size; real laptops use the panel's own via `LAMINA_RES_ON_HARDWARE=auto`), `LAMI
 `LAMINA_BITRATE`, `LAMINA_PACING` (auto/fast/smooth), `LAMINA_PRESENT` (immediate/mailbox),
 `LAMINA_LAGMETER`, `LAMINA_STATS_REPORT`/`LAMINA_STATS_PORT`, `LAMINA_SELFTEST`, `LAMINA_AUDIO`,
 `LAMINA_DISPLAY` (direct/cage), `LAMINA_WIFI` (on/off: the Wi-Fi screen by itself),
-`LAMINA_WIFI_AUTO_SECONDS`, `LAMINA_KEYBOARD` (gb/us). See `guest/stream.conf.in`.
+`LAMINA_WIFI_AUTO_SECONDS`, `LAMINA_KEYBOARD` (gb/us), `LAMINA_UPDATE*` (see above).
+See `guest/defaults.conf`.
 
 **Pairing identity**: the client key + certificate are made on the first boot of each install in
 `/var/lib/lamina/client` and kept across boots, so Sunshine remembers this laptop/VM. A fresh
