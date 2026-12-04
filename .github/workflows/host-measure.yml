@@ -1,13 +1,13 @@
 name: host-measure
 
 # Lamina Host (Windows), measured on GitHub's machine only (never the owner's PC): what the
-# installer package holds and which files it never uses, and what the installed Lamina Host costs
-# while nobody streams (CPU, memory, disk writes per process). Then the same with
-# lamina-hostlink built with only the Tailscale features it uses, and with Sunshine's unused
-# diagnostic tools and scripts left out. Numbers only.
+# installer package holds (this package and the one before the trim, side by side), and what the
+# installed Lamina Host costs while nobody streams: CPU, memory, threads, disk writes per process
+# (Sunshine, its service launcher, lamina-hostlink, lamina-cam). Then the same with
+# lamina-hostlink built with every Tailscale feature, as before the trim, to compare. Numbers only.
 # Lamina Link is not joined here (no key on this runner; the server address points nowhere): its
-# joined idle cost is measured on Linux in e2e-link. The package comes from the installer
-# workflow's run in host-measure/measure.env. Started by a push to perf2/host-measure.
+# joined idle cost is measured on Linux in e2e-link. The packages come from the installer
+# workflow's runs in host-measure/measure.env. Started by a push to perf2/host-measure.
 on:
   push:
     branches: [perf2/host-measure]
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   measure:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
@@ -29,22 +29,25 @@ jobs:
       - name: Settings
         run: Get-Content host-measure/measure.env | Where-Object { $_ -match '^[A-Z0-9_]+=' } | Add-Content $env:GITHUB_ENV
 
-      - name: The Lamina Host package (from the installer workflow's run)
+      - name: The Lamina Host packages (this one, and the one before the trim)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download $env:SETUP_RUN -R ${{ github.repository }} -n lamina-host-setup -D LaminaHost
+          gh run download $env:BEFORE_RUN -R ${{ github.repository }} -n lamina-host-setup -D LaminaHostBefore
           Get-ChildItem LaminaHost | Select-Object Name
 
-      - name: What the package holds
-        run: ./host-measure/measure.ps1 package LaminaHost
+      - name: What the packages hold
+        run: |
+          ./host-measure/measure.ps1 package LaminaHostBefore
+          ./host-measure/measure.ps1 package LaminaHost
 
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
           cache: false
 
-      - name: lamina-hostlink with only the Tailscale features it uses
+      - name: lamina-hostlink with every Tailscale feature (as before the trim), to compare
         shell: bash
         run: |
           set -euo pipefail
@@ -55,66 +58,44 @@ jobs:
           chmod -R u+w "$SRC"
           for p in link/patches/*.patch; do patch -d "$SRC" -p1 --forward --batch < "$p"; done
           rm -rf hostlink/tailscale-src && cp -r "$SRC" hostlink/tailscale-src
-          export CGO_ENABLED=0
-          TAGS=$(cd "$SRC" && GOOS= GOARCH= go run ./cmd/featuretags --min --add="$HOSTLINK_KEEP")
-          echo "build tags: $TAGS"
           cd hostlink
-          GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../hl-full.exe .
-          GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags "$TAGS" -ldflags "-s -w" -o ../hl-min.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../hl-full.exe .
           cd ..
           mkdir -p out
           {
-            echo "HOSTLINK BUILDS (windows/amd64)"
-            echo "  as shipped (all Tailscale features):  $(stat -c %s hl-full.exe) bytes"
-            echo "  only what it uses ($HOSTLINK_KEEP):  $(stat -c %s hl-min.exe) bytes"
-            echo "  package's copy:                        $(stat -c %s LaminaHost/link/lamina-hostlink.exe) bytes"
+            echo "HOSTLINK (windows/amd64)"
+            echo "  every Tailscale feature:  $(stat -c %s hl-full.exe) bytes"
+            echo "  in this package:          $(stat -c %s LaminaHost/link/lamina-hostlink.exe) bytes"
+            echo "  logtail inside: every feature $(grep -ac 'logtail.(\*Logger).upload' hl-full.exe || true), this package $(grep -ac 'logtail.(\*Logger).upload' LaminaHost/link/lamina-hostlink.exe || true)"
           } | tee -a out/host-measure.txt
 
       - name: Install (no Lamina Link key; its server address points nowhere)
         run: |
           ./LaminaHost/install.ps1 -Package (Resolve-Path LaminaHost) -LinkServer 'http://127.0.0.1:9' -LinkName lamina-measure-ci -Force
-          Get-Service LaminaHost, LaminaLink | Select-Object Name, Status
+          Get-Service LaminaHost, LaminaLink, LaminaCam -ErrorAction SilentlyContinue | Select-Object Name, Status
 
-      - name: Installed size
-        run: ./host-measure/measure.ps1 installed
-
-      - name: Idle, as shipped
+      - name: Idle, as installed
         run: |
+          ./host-measure/measure.ps1 installed
           Start-Sleep 45
-          ./host-measure/measure.ps1 idle 180 as-shipped
+          if ((Get-Service LaminaHost).Status -ne 'Running' -or -not (Get-Process sunshine -ErrorAction SilentlyContinue)) { throw 'Lamina Host is not running' }
+          ./host-measure/measure.ps1 idle 180 as-installed
           ./host-measure/measure.ps1 installed
 
-      - name: Idle, lamina-hostlink with only the features it uses
+      - name: Idle, lamina-hostlink with every feature (as before the trim)
         run: |
           Stop-Service LaminaLink -Force
           Remove-Item -Recurse -Force "$env:ProgramData\Lamina Host\link\state" -ErrorAction SilentlyContinue
-          Copy-Item -Force hl-min.exe "$env:ProgramFiles\Lamina Host\link\lamina-hostlink.exe"
+          Copy-Item -Force hl-full.exe "$env:ProgramFiles\Lamina Host\link\lamina-hostlink.exe"
           Start-Service LaminaLink
           Start-Sleep 45
-          if ((Get-Service LaminaLink).Status -ne 'Running') { throw 'the trimmed lamina-hostlink did not stay up' }
-          ./host-measure/measure.ps1 idle 180 hostlink-trimmed
+          ./host-measure/measure.ps1 idle 180 hostlink-every-feature
           ./host-measure/measure.ps1 installed
-          Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 8
-
-      - name: Lamina Host without Sunshine's diagnostic tools and scripts (still starts and runs?)
-        run: |
-          Stop-Service LaminaHost -Force
-          $s = "$env:ProgramFiles\Lamina Host\sunshine"
-          Remove-Item -Force "$s\tools\dxgi-info.exe", "$s\tools\audio-info.exe"
-          Remove-Item -Recurse -Force "$s\scripts"
-          $log = "$s\config\sunshine.log"
-          Remove-Item -Force $log -ErrorAction SilentlyContinue
-          Start-Service LaminaHost
-          Start-Sleep 40
-          if ((Get-Service LaminaHost).Status -ne 'Running' -or -not (Get-Process sunshine -ErrorAction SilentlyContinue)) { throw 'Lamina Host did not run without the tools' }
-          $t = Get-Content $log -Raw
-          "sunshine.log: $((($t -split "`n") | Measure-Object).Count) lines; errors: $((($t -split "`n") | Where-Object { $_ -match 'Error:|Fatal:' } | Measure-Object).Count)" | Tee-Object -Append out/host-measure.txt
-          ($t -split "`n") | Where-Object { $_ -match 'dxgi-info|audio-info|scripts' } | Select-Object -First 5
-          ./host-measure/measure.ps1 idle 120 without-tools
-          ./host-measure/measure.ps1 installed
+          Get-Content "$env:ProgramData\Lamina Host\hostlink.log" -Tail 6
 
       - name: Uninstall
         if: always()
+        timeout-minutes: 5
         run: |
           if (Test-Path "$env:ProgramFiles\Lamina Host\uninstall.ps1") { & "$env:ProgramFiles\Lamina Host\uninstall.ps1" }
 

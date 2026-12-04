@@ -34,7 +34,7 @@ switch ($What) {
 }
 'idle' {
     $secs = [int]$Arg1
-    $names = 'sunshine', 'sunshinesvc', 'lamina-hostlink'
+    $names = 'sunshine', 'sunshinesvc', 'lamina-hostlink', 'lamina-cam'
     function Snap {
         $h = @{}
         foreach ($p in Get-Process -Name $names -ErrorAction SilentlyContinue) {
