@@ -37,7 +37,7 @@ jobs:
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
-      IMG: lamina_streamos_v0_5
+      IMG: lamina_streamos_v0_5_1
       # Lamina Link pre-auth key baked into the image (Actions secret; never in the repo or a log)
       LAMINA_LINK_AUTHKEY: ${{ secrets.LAMINA_LINK_AUTHKEY }}
     steps:

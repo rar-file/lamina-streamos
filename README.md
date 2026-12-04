@@ -1,4 +1,4 @@
-# Lamina StreamOS v0.5
+# Lamina StreamOS v0.5.1
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
@@ -65,8 +65,11 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   and adaptive below it (`LAMINA_ABR=on`). A 20 Mbps stream on a ~23/5 Mbps line with bad
   bufferbloat pushed the round trip from 9 ms to 300 ms within seconds. Neither Sunshine nor the
   GameStream protocol can change a running stream's bitrate, so a change is a quick
-  re-negotiation (stop, `/resume` with the new bitrate, new RTSP handshake; no serverinfo or app
-  list) during which only the last frame is held on screen; the log line gives its duration.
+  re-negotiation (stop, `/resume` with the new bitrate, new RTSP handshake without OPTIONS and
+  DESCRIBE, whose answer is reused; no serverinfo or app list) during which only the last frame
+  is held on screen; the log line gives its duration. Measured over the internet (e2e, ~95-170 ms
+  round trip): stop 0.3-0.5 s, `/resume` 0.4-0.6 s, RTSP 1.4-2.9 s (one TCP connection per
+  request, ~15 round trips before the quick reconnect); on a ~12 ms line that is ~0.3-0.4 s.
   Baseline = the lowest round trip over the last 5 minutes. Down (x0.7, floor 3 Mbps,
   `LAMINA_ABR_FLOOR`): round trip above baseline + 100 ms for 0.3 s (a clogged line), or above
   baseline + 20 ms (or rttvar above 15 ms) for 2 s. Up (+15%, at least +1 Mbps): only while the

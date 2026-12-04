@@ -2,15 +2,16 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lamina build <build@lamina.invalid>
 Date: Thu, 3 Dec 2026 00:00:00 +0000
 Subject: [PATCH] moonlight-common-c: DSCP marks on video/audio sockets; video
- loss, FEC and received-bytes counters
+ loss, FEC and received-bytes counters; quick RTSP reconnect
 
 ---
- .../moonlight-common-c/src/Limelight.h        | 11 ++++++++++
- .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++++++++
- .../moonlight-common-c/src/RtpVideoQueue.c    | 20 +++++++++++++++++++
- .../src/VideoDepacketizer.c                   |  4 ++++
- .../moonlight-common-c/src/VideoStream.c      |  6 ++++++
- 5 files changed, 52 insertions(+)
+ .../moonlight-common-c/src/Limelight.h        | 11 ++++
+ .../moonlight-common-c/src/PlatformSockets.c  | 11 ++++
+ .../moonlight-common-c/src/RtpVideoQueue.c    | 20 ++++++
+ .../moonlight-common-c/src/RtspConnection.c   | 61 ++++++++++++++-----
+ .../src/VideoDepacketizer.c                   |  4 ++
+ .../moonlight-common-c/src/VideoStream.c      |  6 ++
+ 6 files changed, 98 insertions(+), 15 deletions(-)
 
 diff --git a/third_party/moonlight-common-c/src/Limelight.h b/third_party/moonlight-common-c/src/Limelight.h
 index ac87a4b..d856126 100644
@@ -113,6 +114,95 @@ index c34d2a1..1c8235e 100644
  
              if (queue->multiFecLastBlockNumber != 0) {
                  Limelog("Unrecoverable frame %d (block %d of %d): %d+%d=%d received < %d needed\n",
+diff --git a/third_party/moonlight-common-c/src/RtspConnection.c b/third_party/moonlight-common-c/src/RtspConnection.c
+index d8f1b35..bbaabcf 100644
+--- a/third_party/moonlight-common-c/src/RtspConnection.c
++++ b/third_party/moonlight-common-c/src/RtspConnection.c
+@@ -10,6 +10,12 @@ static char rtspTargetUrl[256];
+ static char* sessionIdString;
+ static bool hasSessionId;
+ static int rtspClientVersion;
++
++// Lamina: a quick reconnect to the same host (an adaptive-bitrate switch) skips OPTIONS and
++// DESCRIBE, which only report the host's capabilities, and reuses the last DESCRIBE reply.
++// Each RTSP request is a new TCP connection (2 round trips), so this saves 4 round trips.
++static char* LaminaDescribeCache;
++static char LaminaDescribeKey[600];
+ static char urlAddr[URLSAFESTRING_LEN];
+ static bool useEnet;
+ static char* controlStreamId;
+@@ -1030,7 +1036,13 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
+         enet_host_flush(client);
+     }
+ 
+-    {
++    char laminaKey[sizeof(LaminaDescribeKey)];
++    snprintf(laminaKey, sizeof(laminaKey), "%s|%d|%d|%d.%d.%d.%d|%d", rtspTargetUrl, StreamConfig.supportedVideoFormats,
++             StreamConfig.audioConfiguration, AppVersionQuad[0], AppVersionQuad[1], AppVersionQuad[2], AppVersionQuad[3],
++             encryptedRtspEnabled ? 1 : 0);
++    bool laminaQuick = LaminaDescribeCache != NULL && strcmp(laminaKey, LaminaDescribeKey) == 0;
++
++    if (!laminaQuick) {
+         RTSP_MESSAGE response;
+         int error = -1;
+ 
+@@ -1054,23 +1066,42 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
+         RTSP_MESSAGE response;
+         int error = -1;
+ 
+-        if (!requestDescribe(&response, &error)) {
+-            Limelog("RTSP DESCRIBE request failed: %d\n", error);
+-            ret = error;
+-            goto Exit;
++        if (laminaQuick) {
++            memset(&response, 0, sizeof(response));
++            response.type = TYPE_RESPONSE;
++            response.message.response.statusCode = 200;
++            response.payload = strdup(LaminaDescribeCache);
++            if (response.payload == NULL) {
++                ret = -1;
++                goto Exit;
++            }
++            response.payloadLength = (int)strlen(response.payload);
++            response.flags = FLAG_ALLOCATED_PAYLOAD;
++            Limelog("RTSP: quick reconnect, reusing the host's DESCRIBE reply\n");
+         }
++        else {
++            if (!requestDescribe(&response, &error)) {
++                Limelog("RTSP DESCRIBE request failed: %d\n", error);
++                ret = error;
++                goto Exit;
++            }
+ 
+-        if (response.message.response.statusCode != 200) {
+-            Limelog("RTSP DESCRIBE request failed: %d\n",
+-                response.message.response.statusCode);
+-            ret = response.message.response.statusCode;
+-            goto Exit;
+-        }
++            if (response.message.response.statusCode != 200) {
++                Limelog("RTSP DESCRIBE request failed: %d\n",
++                    response.message.response.statusCode);
++                ret = response.message.response.statusCode;
++                goto Exit;
++            }
+ 
+-        if (!response.payload) {
+-            Limelog("RTSP DESCRIBE no content in response\n");
+-            ret = -1;
+-            goto Exit;
++            if (!response.payload) {
++                Limelog("RTSP DESCRIBE no content in response\n");
++                ret = -1;
++                goto Exit;
++            }
++
++            free(LaminaDescribeCache);
++            LaminaDescribeCache = strdup(response.payload);
++            snprintf(LaminaDescribeKey, sizeof(LaminaDescribeKey), "%s", laminaKey);
+         }
+ 
+         if ((StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) && strstr(response.payload, "AV1/90000")) {
 diff --git a/third_party/moonlight-common-c/src/VideoDepacketizer.c b/third_party/moonlight-common-c/src/VideoDepacketizer.c
 index 364dcec..37b6fb5 100644
 --- a/third_party/moonlight-common-c/src/VideoDepacketizer.c
