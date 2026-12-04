@@ -322,6 +322,16 @@ jobs:
           if (-not (Select-String -Path $hl -Pattern 'lock: locked session \d+ \(its own lock screen' -Quiet)) {
             throw "lock on leave did not lock the user's own session (see the lines above)"
           }
+          # the same Lamina comes back to the locked PC: Sunshine kept running and kept its mode
+          $c0 = @(Select-String -Path $log -Pattern 'CLIENT CONNECTED').Count
+          $t2 = Get-Date
+          while (@(Select-String -Path $log -Pattern 'CLIENT CONNECTED').Count -le $c0 -and ((Get-Date) - $t2).TotalMinutes -lt 5) { Start-Sleep 3 }
+          Start-Sleep 10
+          $stillLocked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+          $tail = Get-Content $log -Tail 400
+          $lastRes = ($tail | Select-String 'Desktop resolution \[(\d+x\d+)\]' | Select-Object -Last 1).Matches.Groups[1].Value
+          "the returning Lamina on the locked PC (locked: $stillLocked): captured at $lastRes (its size: $env:CLIENT_RES)"
+          if ($lastRes -ne $env:CLIENT_RES) { throw "the returning Lamina was not captured at its own size on the locked PC" }
 
       - name: "Pairing by pattern (info): Lamina Link answered and opened its window in the user's session"
         if: always()
@@ -426,6 +436,7 @@ jobs:
             python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 400 --res "$R" --override override-size.conf \
               --tag "size-$R" --no-shots --stream-samples 20 \
               --expect "streaming" --expect "screen: the PC's screen is now $R@" --expect "video: the PC sends $R, exactly this screen's size" \
+              --expect "screen: the PC captures $R@" --expect "exactly this screen (no scaling)" \
               || { rc=1; grep -h "screen: \|video: the PC sends\|stream: " "out/size-$R-markers.log" | tail -8; }
             rm -f override-size.conf
             grep -h "display: \|screen: \|video: the PC sends" "out/size-$R-markers.log" | cut -c1-160
@@ -450,6 +461,17 @@ jobs:
             || { rm -f override-lock.conf; exit 1; }
           rm -f override-lock.conf
           cp out/lock-samples.txt out/ci-host-samples.txt
+          # the same Lamina comes back once lock on leave has locked the PC (CI: 60 s): its mode
+          # stayed on the virtual display, so even the lock screen comes without scaling
+          sleep 95
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\n' \
+            "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" > override-back.conf)
+          python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 300 --res "$CLIENT_RES" --override override-back.conf \
+            --tag back --no-shots --stream-samples 25 --expect "streaming" \
+            --expect "screen: the PC captures $CLIENT_RES@" --expect "exactly this screen (no scaling)" \
+            || { rm -f override-back.conf; grep -h "screen: \|stream: " out/back-markers.log | tail -6; exit 1; }
+          rm -f override-back.conf
+          grep -h "screen: \|video: the PC sends" out/back-markers.log | cut -c1-170
           cat out/ci-host-samples.txt
           python3 - <<'PY'
           rows = [l for l in open("out/ci-host-samples.txt") if "mean=" in l]
@@ -476,7 +498,7 @@ jobs:
           NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
           LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
-          rm -f override.conf override-size.conf override-lock.conf
+          rm -f override.conf override-size.conf override-lock.conf override-back.conf
           python3 streamos/build/no_secrets.py out
 
       - name: Upload the client's results (numbers, our own screens, logs)

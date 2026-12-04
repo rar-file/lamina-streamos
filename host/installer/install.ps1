@@ -150,7 +150,8 @@ if ($LinkKeyFile) {
 $vddDev = Get-LaminaVddDevices | Select-Object -First 1
 $vddArg = if ($vddDev) { " -vdd-settings `"$VddSettingsDir\vdd_settings.xml`" -vdd-instance `"$($vddDev.InstanceId)`"" } else { '' }
 $linkBin = "`"$Dest\link\lamina-hostlink.exe`" -dir `"$Data\link\state`" -hostname $LinkName -login-server $LinkServer" +
-    "$keyArg -sunshine-creds `"$credFile`" -sunshine-ca `"$certDir\cacert.pem`" -stats=$Stats -log `"$Data\hostlink.log`"$vddArg"
+    "$keyArg -sunshine-creds `"$credFile`" -sunshine-ca `"$certDir\cacert.pem`" -stats=$Stats -log `"$Data\hostlink.log`"$vddArg" +
+    " -sunshine-log `"$Sun\config\sunshine.log`""
 Set-LaminaService 'LaminaLink' 'Lamina Link' $linkBin `
     'Lamina Link: this PC''s node on Lamina Link (reachable only by your Laminas). Pairing: copy the pattern.'
 
