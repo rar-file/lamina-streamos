@@ -509,6 +509,16 @@ int main(void) {
         static int told;
         if (told++ < 4)
           mark("mic: readi: %s (state %s)", snd_strerror((int)r), snd_pcm_state_name(snd_pcm_state(pcm)));
+        if (told == 1) {
+          snd_output_t *o = NULL;
+          char *txt = NULL;
+          if (snd_output_buffer_open(&o) == 0) {
+            snd_pcm_dump(pcm, o);
+            snd_output_buffer_string(o, &txt);
+            if (txt) { for (char *q = txt; *q; q++) if (*q == 10) *q = 32; mark("mic: pcm %.600s", txt); }
+            snd_output_close(o);
+          }
+        }
         r = snd_pcm_recover(pcm, (int)r, 1);
         if (r < 0) { mark("mic: read: %s", snd_strerror((int)r)); break; }
         continue;
