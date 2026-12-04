@@ -38,3 +38,18 @@ func TestVddModeAdd(t *testing.T) {
 		t.Fatal("mode limits")
 	}
 }
+
+func TestVddSettingsHave(t *testing.T) {
+	x := "<global><g_refresh_rate>60</g_refresh_rate><g_refresh_rate>120</g_refresh_rate></global><resolutions>" +
+		"<resolution><width>1920</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>" +
+		"<resolution><width>1366</width><height>768</height><refresh_rate>75</refresh_rate></resolution></resolutions>"
+	for _, c := range []struct {
+		m    modeRequest
+		want bool
+	}{{modeRequest{1920, 1200, 60}, true}, {modeRequest{1920, 1200, 120}, true}, {modeRequest{1920, 1200, 75}, false},
+		{modeRequest{1366, 768, 75}, true}, {modeRequest{1366, 768, 120}, true}, {modeRequest{2560, 1600, 60}, false}} {
+		if got := vddSettingsHave(x, c.m); got != c.want {
+			t.Errorf("%v: %v, want %v", c.m, got, c.want)
+		}
+	}
+}

@@ -100,3 +100,30 @@ func addVddMode(path string, m modeRequest) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+var (
+	vddResBlock = regexp.MustCompile(`(?s)<resolution>(.*?)</resolution>`)
+	vddWidth    = regexp.MustCompile(`<width>\s*(\d+)\s*</width>`)
+	vddHeight   = regexp.MustCompile(`<height>\s*(\d+)\s*</height>`)
+	vddRate     = regexp.MustCompile(`<refresh_rate>\s*(\d+)\s*</refresh_rate>`)
+	vddGlobal   = regexp.MustCompile(`<g_refresh_rate>\s*(\d+)\s*</g_refresh_rate>`)
+)
+
+// does the VDD's settings file already give W x H at FPS (its own refresh rate, or a global one)?
+func vddSettingsHave(xml string, m modeRequest) bool {
+	globals := map[string]bool{}
+	for _, g := range vddGlobal.FindAllStringSubmatch(xml, -1) {
+		globals[g[1]] = true
+	}
+	w, h, f := fmt.Sprint(m.W), fmt.Sprint(m.H), fmt.Sprint(m.FPS)
+	for _, b := range vddResBlock.FindAllStringSubmatch(xml, -1) {
+		bw, bh, br := vddWidth.FindStringSubmatch(b[1]), vddHeight.FindStringSubmatch(b[1]), vddRate.FindStringSubmatch(b[1])
+		if bw == nil || bh == nil || bw[1] != w || bh[1] != h {
+			continue
+		}
+		if (br != nil && br[1] == f) || globals[f] {
+			return true
+		}
+	}
+	return false
+}

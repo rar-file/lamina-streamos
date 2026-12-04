@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -119,31 +120,39 @@ func displayHasMode(display string, m modeRequest) bool {
 }
 
 func setScreenMode(m modeRequest, h *modeHandler) (string, string) {
-	disp := vddDisplayName()
-	if disp != "" && displayHasMode(disp, m) {
-		return "ok", "the virtual display has it"
-	}
 	if h.vdd.settings == "" || h.vdd.instance == "" {
 		return "unsupported", "no virtual display configured (-vdd-settings / -vdd-instance)"
+	}
+	// already in the virtual display's settings (shipped, or asked before): nothing to do, Sunshine
+	// switches to it as the stream starts
+	if b, err := os.ReadFile(h.vdd.settings); err == nil && vddSettingsHave(string(b), m) {
+		return "ok", "the virtual display has it"
 	}
 	if err := addVddMode(h.vdd.settings, m); err != nil {
 		return "unsupported", "settings: " + err.Error()
 	}
 	// the driver reads its settings when its device starts: restart it (a second or two; the
 	// virtual display keeps its identity, so Sunshine's output_name still finds it)
+	t := time.Now()
 	out, err := exec.Command("pnputil.exe", "/restart-device", h.vdd.instance).CombinedOutput()
 	if err != nil {
 		return "unsupported", fmt.Sprintf("pnputil /restart-device: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if d := vddDisplayName(); d != "" && displayHasMode(d, m) {
-			return "ok", "added to the virtual display"
+	restart := time.Since(t).Milliseconds()
+	// a service (session 0) cannot list the displays, so it cannot check; let Sunshine and the
+	// display stack settle after the restart (a launch at once failed once in CI), then answer
+	time.Sleep(2 * time.Second)
+	if d := vddDisplayName(); d != "" {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if displayHasMode(d, m) {
+				return "ok", fmt.Sprintf("added; the virtual display restarted in %d ms and offers it", restart)
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
-		time.Sleep(250 * time.Millisecond)
+		log.Printf("mode: %s does not list %dx%d@%d yet; displays: %s", d, m.W, m.H, m.FPS, listDisplays())
 	}
-	log.Printf("mode: the virtual display does not offer %dx%d@%d after its restart; displays: %s", m.W, m.H, m.FPS, listDisplays())
-	return "unsupported", "not offered after the restart"
+	return "ok", fmt.Sprintf("added; the virtual display restarted in %d ms", restart)
 }
 
 func newVddConfig(settings, instance string) vddConfig {

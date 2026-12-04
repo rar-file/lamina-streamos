@@ -1,4 +1,4 @@
-From 05c808f6e5097f4f0702f6e820c21a9dc4afef78 Mon Sep 17 00:00:00 2001
+From d452f15f95ab3a84870991602c367ef3ee9dc456 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Fri, 4 Dec 2026 15:48:35 +0000
 Subject: [PATCH] lamina-stream: the PC's screen always matches this Lamina's:
@@ -156,7 +156,7 @@ index c65f9ac..b4aa97e 100644
  int disp_height(void) { return mode.vdisplay; }
  int disp_refresh_hz(void) { return mode_hz(&mode); }
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index c81178c..0277fd8 100644
+index c81178c..d6bbc57 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
 @@ -80,6 +80,58 @@ static void pc_paired_add(const char *key) {
@@ -198,7 +198,7 @@ index c81178c..0277fd8 100644
 +  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, mode_reply);
 +  curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
 +  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 2L);
-+  curl_easy_setopt(c, CURLOPT_TIMEOUT, 8L);
++  curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);      /* a new mode restarts the PC's virtual display */
 +  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 +  uint64_t t0 = lm_now_us();
 +  CURLcode e = curl_easy_perform(c);
