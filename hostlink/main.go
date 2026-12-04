@@ -115,19 +115,28 @@ func main() {
 	}
 	log.Printf("on Lamina Link as %s (%s)", *name, ip4)
 
-	for _, p := range tcpPorts {
-		ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p))
-		if err != nil {
-			log.Fatalf("tcp %d: %v", p, err)
-		}
-		go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+*portOffset)))
+	// With a port offset (a second Sunshine), listen on the standard ports (the first request
+	// always goes to 47989) AND on that Sunshine's own ports, which it hands out itself (HTTPS
+	// in serverinfo, RTSP in the launch reply, the stream ports in the RTSP replies).
+	offsets := []int{0}
+	if *portOffset != 0 {
+		offsets = append(offsets, *portOffset)
 	}
-	for _, p := range udpPorts {
-		pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p)))
-		if err != nil {
-			log.Fatalf("udp %d: %v", p, err)
+	for _, off := range offsets {
+		for _, p := range tcpPorts {
+			ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p+off))
+			if err != nil {
+				log.Fatalf("tcp %d: %v", p+off, err)
+			}
+			go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p+*portOffset)))
 		}
-		go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset})
+		for _, p := range udpPorts {
+			pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p+off)))
+			if err != nil {
+				log.Fatalf("udp %d: %v", p+off, err)
+			}
+			go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p + *portOffset})
+		}
 	}
 	if *stats != "" {
 		ln, err := s.Listen("tcp", ":47901")
