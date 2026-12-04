@@ -102,6 +102,10 @@ def counters():
                 d[rows[i][0][:-1].lower() + "_" + k] = int(v)
     keep = {k: d.get(k, 0) for k in ("ip_ReasmReqds", "ip_ReasmOKs", "ip_ReasmFails", "ip_FragOKs", "ip_FragFails",
                                      "ip_FragCreates", "udp_InDatagrams", "udp_InErrors", "udp_RcvbufErrors")}
+    with open("/proc/stat") as f:          # CPU time the host took from this VM (steal), in ticks
+        cpu = f.readline().split()
+    keep.update(cpu_busy=sum(int(x) for x in cpu[1:4]) + int(cpu[6]) + int(cpu[7]), cpu_idle=int(cpu[4]),
+                cpu_steal=int(cpu[8]) if len(cpu) > 8 else 0)
     with open("/proc/net/dev") as f:
         for l in f:
             if l.strip().startswith("tailscale0:"):

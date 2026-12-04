@@ -363,9 +363,18 @@ try:
     # ---- drawing the picture: changed bands only (as shipped) vs whole frames (LAMINA_PARTIAL=0),
     # with every frame changing (the noisy test picture): the conversion's cost per frame
     draw = result["draw"] = {}
+    b = snap("draw-a")
     tb = now()
     hold(20)
+    e = snap("draw-b")
     draw["changed_bands"] = summarize(stats_between(tb, now()))
+    # is the VM's CPU really its own? the host taking it (steal) or a loaded runner would make the
+    # conversion look slow; the runner's load average and the VM's stolen share, same 20 s
+    d = delta(b, e)
+    ticks = d.get("cpu_busy", 0) + d.get("cpu_idle", 0) + d.get("cpu_steal", 0)
+    draw["vm_cpu"] = {"busy_pct": round(100 * d.get("cpu_busy", 0) / ticks, 1) if ticks else None,
+                      "steal_pct": round(100 * d.get("cpu_steal", 0) / ticks, 1) if ticks else None,
+                      "runner_load_1min": os.getloadavg()[0], "runner_cpus": os.cpu_count()}
     since = now()
     order("set LAMINA_PARTIAL 0")
     r = wait_for(r"whole frames\)", 90, since)
@@ -464,6 +473,9 @@ with open(P("e2e-link-summary.txt"), "w") as f:
             f.write(f"    {fl['packets']:6}  {fl['flow']}\n")
     f.write("\nDRAWING (every frame changes)     convert ms  render ms  decode ms  fps  lamina-stream CPU %\n")
     for k, s_ in (result.get("draw") or {}).items():
+        if k == "vm_cpu":
+            f.write(f"  the VM's CPU meanwhile: {s_}\n")
+            continue
         f.write(f"  {k:30} {s_.get('convert_ms_avg')}  {s_.get('render_ms_avg')}  {s_.get('decode_ms_avg')}  "
                 f"{s_.get('fps_avg')}  {s_.get('cpu_pct_avg')}\n")
     f.write("\nLOSS (1200-byte packets; Sunshine's default FEC 20 %)  loss%avg  fec_recovered  frames_lost  idr  fps\n")
