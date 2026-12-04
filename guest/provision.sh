@@ -118,7 +118,6 @@ sed -e "s|@HOST@|${LAMINA_HOST}|g" -e "s|@LABEL@|${LAMINA_LABEL}|g" -e "s|@RES@|
 chmod 0644 /etc/lamina/stream.conf
 cat /etc/lamina/stream.conf
 install -m 0644 "$G/lamina-kiosk.service" "$G/lamina-override.service" "$G/lamina-journal.service" /etc/systemd/system/
-install -m 0644 "$G/pam.lamina-kiosk" /etc/pam.d/lamina-kiosk
 install -m 0644 "$G/90-lamina.rules" /etc/udev/rules.d/90-lamina.rules
 echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts

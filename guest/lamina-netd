@@ -12,7 +12,8 @@
 #   (nft table lamina_qos), so the Wi-Fi uplink sends input and acks in the voice queue. Marks
 #   on the inner packets do not survive the tunnel, so the outer packets have to carry them.
 #
-# lamina-stream says what it is doing in /run/user/<uid>/lamina/session ("idle"/"streaming").
+# lamina-stream says what it is doing in /run/lamina-kiosk/lamina/session ("idle"/"streaming");
+# /run/user/<uid>/lamina/session on images whose kiosk still runs in a login session.
 set -u
 LOCKS=/var/lib/lamina/netd-locks
 log() { logger -t lamina-netd -- "$*"; }
@@ -42,9 +43,8 @@ look() {
         read -r st < "$i/operstate" 2>/dev/null
         fp="$fp ${i##*/}=$st"
     done
-    for i in /run/user/*/lamina/session; do
-        [ -r "$i" ] && read -r s < "$i"
-        break
+    for i in /run/lamina-kiosk/lamina/session /run/user/*/lamina/session; do
+        if [ -r "$i" ]; then read -r s < "$i"; break; fi
     done
     fp="$fp|$s"
 }
