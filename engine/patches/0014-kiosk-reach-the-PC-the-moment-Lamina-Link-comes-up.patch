@@ -3,14 +3,15 @@ From: Lamina build <build@lamina.invalid>
 Date: Fri, 4 Dec 2026 00:00:00 +0000
 Subject: [PATCH] kiosk: reach the PC the moment Lamina Link comes up
 
-At boot the kiosk starts before Lamina Link has joined, so it waits on
-LAMINA_HOST (a 4 s connect timeout when that address is unreachable) and then
-naps 3 s: up to 7 s passed after Lamina Link came up before the kiosk looked
-(CI e2e-link: 6.6 s). Now both the LAMINA_HOST probe and the nap end as soon as
-lamina-link rewrites /run/lamina/link-hosts (its list of PCs online).
+The kiosk naps 3 s between looks for a PC; the nap now ends as soon as
+lamina-link rewrites /run/lamina/link-hosts (Lamina Link came up, a PC came or
+went). At boot, before Lamina Link has joined, there is no list yet, so
+LAMINA_HOST is still probed (4 s connect timeout when unreachable): that probe
+also gives way as soon as the list appears. CI e2e-link: Lamina Link was up
+6.6 s before the kiosk looked.
 ---
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index 3b75366..5699122 100644
+index 67da8c2..ed233d7 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
 @@ -57,6 +57,24 @@ static void nap_ms(int ms) {
@@ -38,7 +39,7 @@ index 3b75366..5699122 100644
  /* ------------------------------------------------------------------ which PC
   * lamina-link lists every PC that is online on Lamina Link in /run/lamina/link-hosts, one
   * "address node-name" per line (sorted). The PC chosen with Ctrl+Alt+Shift+N is remembered in
-@@ -415,8 +433,15 @@ static size_t mem_write(void *d, size_t s, size_t n, void *u) {
+@@ -417,8 +435,15 @@ static size_t mem_write(void *d, size_t s, size_t n, void *u) {
    return k;
  }
  
@@ -56,7 +57,7 @@ index 3b75366..5699122 100644
    static char body[65536];
    struct mem m = { body, 0, sizeof(body) };
    body[0] = 0;
-@@ -431,6 +456,11 @@ static bool probe_host(const char *host, char *name, size_t name_len) {
+@@ -433,6 +458,11 @@ static bool probe_host(const char *host, char *name, size_t name_len) {
    curl_easy_setopt(c, CURLOPT_TIMEOUT, 4L);
    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
@@ -68,7 +69,7 @@ index 3b75366..5699122 100644
    CURLcode r = curl_easy_perform(c);
    curl_easy_cleanup(c);
    if (r != CURLE_OK && r != CURLE_WRITE_ERROR) return false;
-@@ -444,6 +474,10 @@ static bool probe_host(const char *host, char *name, size_t name_len) {
+@@ -446,6 +476,10 @@ static bool probe_host(const char *host, char *name, size_t name_len) {
    return true;
  }
  
@@ -79,7 +80,7 @@ index 3b75366..5699122 100644
  /* ONE PIN per boot (kept in the per-boot runtime dir, even if we restart), kept until pairing
   * succeeds, so a person can read it out and type it on the PC while we keep retrying. */
  static char pin_path[512];
-@@ -1090,6 +1124,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1098,6 +1132,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
    for (;;) {
      char hn[128];
      if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
@@ -87,19 +88,19 @@ index 3b75366..5699122 100644
      /* sound cards can finish probing a little after we start: look again twice */
      if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
        audio_tries++;
-@@ -1130,13 +1165,13 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+@@ -1147,13 +1182,13 @@ int lamina_kiosk_main(int argc, char *argv[]) {
        snprintf(cur_node, sizeof(cur_node), "%s", node);
        if (*node && *hn) pc_name_put(node, hn);      /* the name to show next time we switch to it */
        via = "Lamina Link";
--    } else if (probe_host(host, hn, sizeof(hn))) {
-+    } else if (probe_host_sig(host, hn, sizeof(hn), &sig)) {   /* gives way when Lamina Link comes up */
+-    } else if (host_ok && *host && probe_host(host, hn, sizeof(hn))) {
++    } else if (host_ok && *host && probe_host_sig(host, hn, sizeof(hn), &sig)) {   /* gives way when Lamina Link comes up */
        snprintf(cur_host, sizeof(cur_host), "%s", host);
        via = "LAMINA_HOST";
      }
      if (!via) {
-       status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
+       status("Connecting to %s...", !strncmp(node, "lamina-host-cloud", 17) ? "Cloud PC" : *label_cfg ? label_cfg : "your PC");
 -      nap_ms(3000);
-+      nap_link(3000, sig);                            /* at once when Lamina Link comes up */
++      nap_link(3000, sig);                            /* at once when Lamina Link's list of PCs changes */
        continue;
      }
      /* a cloud PC is "Cloud PC" everywhere; any other PC as before (this laptop's label, else its name) */

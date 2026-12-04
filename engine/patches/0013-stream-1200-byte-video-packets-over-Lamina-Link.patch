@@ -11,7 +11,7 @@ fits (1200 + 16 + 8 + 20/40 <= 1280). LAMINA_LINK_PACKET_SIZE overrides it
 1392, other addresses keep moonlight-common-c's cap.
 ---
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index d5e5dcd..3b75366 100644
+index e8853df..67da8c2 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
 @@ -31,6 +31,7 @@
@@ -22,7 +22,7 @@ index d5e5dcd..3b75366 100644
  #include <errno.h>
  #include <fcntl.h>
  #include <linux/kd.h>
-@@ -828,8 +829,46 @@ static void on_stage_failed(int stage, int err) {
+@@ -830,8 +831,46 @@ static void on_stage_failed(int stage, int err) {
  
  static void on_started(void) { lm_mark("stream: connection started"); }
  
