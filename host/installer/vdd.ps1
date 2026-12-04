@@ -70,9 +70,13 @@ function Get-LaminaVddDevices {
 }
 
 function Get-LaminaVddDriverPackages {
-    # the oemNN.inf names Windows gave the driver package(s)
-    Get-WindowsDriver -Online -ErrorAction SilentlyContinue | Where-Object { $_.OriginalFileName -like '*\mttvdd.inf' } |
-        ForEach-Object { $_.Driver }
+    # the oemNN.inf names Windows gave the driver package(s), from pnputil's list (works in both
+    # Windows PowerShell and PowerShell 7, unlike Get-WindowsDriver)
+    $published = $null
+    foreach ($line in (& pnputil.exe /enum-drivers)) {
+        if ($line -match '^\s*Published Name\s*:\s*(\S+)') { $published = $Matches[1] }
+        elseif ($line -match '^\s*Original Name\s*:\s*(\S+)' -and $Matches[1] -ieq 'mttvdd.inf' -and $published) { $published }
+    }
 }
 
 function Add-LaminaVdd([string]$DriverDir, [string]$StateDir) {

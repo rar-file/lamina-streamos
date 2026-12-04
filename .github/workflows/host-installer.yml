@@ -101,6 +101,12 @@ jobs:
           Copy-Item inst/host/sunshine-patches/NOTICE "$p/licenses/Lamina-Host-patches-NOTICE.txt"
           Get-ChildItem -Recurse $p -File | Measure-Object Length -Sum | ForEach-Object { "package: $($_.Count) files, $([int]($_.Sum/1MB)) MB" }
 
+      - name: "No secrets in the package (the repo is public)"
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: python streamos/build/no_secrets.py LaminaHost
+
       - name: Upload the installer package
         uses: actions/upload-artifact@v4
         with:
@@ -195,8 +201,18 @@ jobs:
           } else { 'nothing installed' }
           Get-PnpDevice -Class Display | Select-Object FriendlyName, Status
 
-      - name: Upload Lamina Host's log (text only)
+      - name: "No secrets in the host's log"
+        id: nosecrets
         if: always()
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          Remove-Item -Force ci.key -ErrorAction SilentlyContinue
+          if (Test-Path sunshine-ci.log) { python streamos/build/no_secrets.py sunshine-ci.log } else { 'no log' }
+
+      - name: Upload Lamina Host's log (text only)
+        if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: host-logs
@@ -262,8 +278,18 @@ jobs:
           print("no sample was black (desktop, then the lock screen)")
           PY
 
-      - name: Upload the client's results (numbers, our own screens, logs)
+      - name: "No secrets in the client's results"
+        id: nosecrets
         if: always()
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          rm -f override.conf
+          python3 streamos/build/no_secrets.py out
+
+      - name: Upload the client's results (numbers, our own screens, logs)
+        if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: client-results
