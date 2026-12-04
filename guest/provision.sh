@@ -236,6 +236,7 @@ if [ -d "$G/portal-wpe/opt/lamina-portal" ]; then
     missing=$(for f in /opt/lamina-portal/bin/* /opt/lamina-portal/libexec/wpe-webkit-2.0/* /opt/lamina-portal/lib/*.so*; do
                   ldd "$f" 2>/dev/null; done | grep "not found" | sort -u || true)
     [ -z "$missing" ] || { echo "WPE for the login page: libraries missing: $missing"; exit 1; }
+    test -x /usr/bin/bwrap || { echo "WPE for the login page: no /usr/bin/bwrap (WebKit's sandbox)"; exit 1; }
     echo "WPE for the login page: ok, $(du -sm /opt/lamina-portal | cut -f1) MB, every library found"
 else
     python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("WebKit", "6.0")' && echo "WebKit for the login page: ok"

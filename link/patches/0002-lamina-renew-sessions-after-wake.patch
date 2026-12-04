@@ -1,6 +1,6 @@
 --- a/ipn/localapi/lamina_wake.go
 +++ b/ipn/localapi/lamina_wake.go
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,50 @@
 +// Copyright (c) Tailscale Inc & AUTHORS
 +// SPDX-License-Identifier: BSD-3-Clause
 +
@@ -11,6 +11,10 @@
 +import (
 +	"fmt"
 +	"net/http"
++	"strconv"
++	"time"
++
++	"tailscale.com/ipn/ipnlocal"
 +)
 +
 +// Its own LocalAPI path, not a "debug" action: Lamina Link's tailscaled is built without
@@ -19,7 +23,7 @@
 +	Register("lamina-wake", (*Handler).serveLaminaWake)
 +}
 +
-+// serveLaminaWake is POST /localapi/v0/lamina-wake, called by StreamOS's lamina-power
++// serveLaminaWake is POST /localapi/v0/lamina-wake[?older=SECONDS], called by StreamOS's lamina-power
 +// right after a wake from a suspend (see LocalBackend.LaminaWake for why).
 +func (h *Handler) serveLaminaWake(w http.ResponseWriter, r *http.Request) {
 +	if !h.PermitWrite {
@@ -30,7 +34,16 @@
 +		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 +		return
 +	}
-+	renewed, active, err := h.b.LaminaWake()
++	older := ipnlocal.LaminaWakeRenewAfter
++	if v := r.FormValue("older"); v != "" {
++		s, err := strconv.ParseUint(v, 10, 32)
++		if err != nil {
++			http.Error(w, "older: whole seconds", http.StatusBadRequest)
++			return
++		}
++		older = time.Duration(s) * time.Second
++	}
++	renewed, active, err := h.b.LaminaWake(older)
 +	if err != nil {
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
@@ -40,7 +53,7 @@
 +}
 --- a/ipn/ipnlocal/lamina_wake.go
 +++ b/ipn/ipnlocal/lamina_wake.go
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +// Copyright (c) Tailscale Inc & AUTHORS
 +// SPDX-License-Identifier: BSD-3-Clause
 +
@@ -53,22 +66,23 @@
 +	"time"
 +)
 +
-+// laminaWakeRenewAfter: sessions at least this old (wall clock) are renewed at a wake.
-+// WireGuard's initiator renews at 120 s and a peer drops a session at 180 s.
-+const laminaWakeRenewAfter = 120 * time.Second
++// LaminaWakeRenewAfter: by default, sessions at least this old (wall clock) are renewed at
++// a wake. WireGuard's initiator renews at 120 s and a peer drops a session at 180 s.
++const LaminaWakeRenewAfter = 120 * time.Second
 +
-+// LaminaWake renews this node's older WireGuard sessions right after a wake from a
-+// suspend (see wgengine's RenewSessionsAfterSleep for why). StreamOS's lamina-power
-+// calls it through the LocalAPI: POST /localapi/v0/debug?action=lamina-wake.
-+func (b *LocalBackend) LaminaWake() (renewed, active int, err error) {
++// LaminaWake renews this node's WireGuard sessions that are at least olderThan old, right
++// after a wake from a suspend (see wgengine's RenewSessionsAfterSleep for why); 0 renews
++// them all. StreamOS's lamina-power calls it through the LocalAPI:
++// POST /localapi/v0/lamina-wake[?older=SECONDS].
++func (b *LocalBackend) LaminaWake(olderThan time.Duration) (renewed, active int, err error) {
 +	r, ok := b.e.(interface {
 +		RenewSessionsAfterSleep(time.Duration) (int, int)
 +	})
 +	if !ok {
 +		return 0, 0, errors.New("lamina-wake: this engine cannot renew WireGuard sessions")
 +	}
-+	renewed, active = r.RenewSessionsAfterSleep(laminaWakeRenewAfter)
-+	b.logf("lamina-wake: renewed %d of %d WireGuard sessions (older than %v)", renewed, active, laminaWakeRenewAfter)
++	renewed, active = r.RenewSessionsAfterSleep(olderThan)
++	b.logf("lamina-wake: renewed %d of %d WireGuard sessions (older than %v)", renewed, active, olderThan)
 +	return renewed, active, nil
 +}
 --- a/wgengine/lamina_wake.go
