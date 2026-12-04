@@ -1,4 +1,4 @@
-From 1aa15aac3ea31ac780644e40ad771fc735669e35 Mon Sep 17 00:00:00 2001
+From 05c808f6e5097f4f0702f6e820c21a9dc4afef78 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Fri, 4 Dec 2026 15:48:35 +0000
 Subject: [PATCH] lamina-stream: the PC's screen always matches this Lamina's:
@@ -10,20 +10,28 @@ Subject: [PATCH] lamina-stream: the PC's screen always matches this Lamina's:
  follow)
 
 ---
- src/lamina/lamina.h        |   7 +-
+ src/lamina/lamina.h        |   8 +-
  src/lamina/lm_display.c    |  77 +++
  src/lamina/lm_kiosk.c      |  73 ++-
  src/lamina/lm_kiosk.c.orig | 981 -------------------------------------
  src/lamina/lm_stats.c      |  26 +-
  src/lamina/lm_video.c      |   1 +
- 6 files changed, 177 insertions(+), 988 deletions(-)
+ 6 files changed, 178 insertions(+), 988 deletions(-)
  delete mode 100644 src/lamina/lm_kiosk.c.orig
 
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
-index b24c423..4ae6683 100644
+index b24c423..470bf3f 100644
 --- a/src/lamina/lamina.h
 +++ b/src/lamina/lamina.h
-@@ -101,7 +101,7 @@ int pair_with_host(struct _SERVER_DATA *server, const char *host, const char *ke
+@@ -23,6 +23,7 @@
+ #pragma once
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include <Limelight.h>
+ 
+@@ -101,7 +102,7 @@ int pair_with_host(struct _SERVER_DATA *server, const char *host, const char *ke
  void text_pattern_screen(lm_canvas *c, const lm_pair_view *v);
  
  /* ------------------------------------------------------------------ lm_stats.c */
@@ -32,7 +40,7 @@ index b24c423..4ae6683 100644
  #define LM_OVERLAY_CHARS 32
  extern volatile int lm_overlay_on;              /* the lag meter is visible */
  void stats_start(void);                         /* ticker thread: 500 ms windows, a log line every 5 s */
-@@ -142,6 +142,11 @@ extern volatile unsigned lm_label_seq;           /* +1 for every new label */
+@@ -142,6 +143,11 @@ extern volatile unsigned lm_label_seq;           /* +1 for every new label */
  extern volatile int lm_switch_pc;                /* Ctrl+Alt+Shift+N: go to the next PC */
  void lm_identity_mark(const char *keydir);       /* marks this Lamina's identity (lm_pair.c) */
  void lm_identity_ensure(const char *keydir);     /* makes it if missing or unreadable, then marks it */
