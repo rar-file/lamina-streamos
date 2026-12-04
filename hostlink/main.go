@@ -40,6 +40,10 @@ var tcpPorts = []int{47984, 47989, 48010}
 var udpPorts = []int{47998, 47999, 48000, 48002, 48010, 47910} // + 47910: the Lamina's mic and camera (lamina-calls -> lamina-cam.exe)
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "-lock-now" {
+		lockNowChild() // lock on leave, started by the service in the user's session
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-pair-window" {
 		pairWindowChild(os.Args[2:]) // the pairing window, started by the service in the user's session
 		return
