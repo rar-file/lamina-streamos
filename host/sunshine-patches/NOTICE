@@ -15,5 +15,24 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         is the chosen encoder; other encoders keep today's behaviour (Lamina's client then falls
         back to a quick reconnect).
 
+  0002  Control-packet tag tolerance. A control-stream packet that fails its AES-GCM tag check
+        is dropped and counted instead of ending the session; the session ends only when failures
+        persist (more than 5 in 10 s). Each dropped packet is logged with its sequence number,
+        size and the sender's address. Why: Sunshine's ENet (moonlight-common-c's fork) has its
+        sender-address check disabled for roaming and tells connections apart by a 2-bit session
+        id, so a stray packet of an earlier connection can be attributed to the current one; one
+        such packet ended a healthy stream after a Wi-Fi/4G switch (Lamina CI, 4 Dec 2026).
+
+  0003  NvFBC frames carry their capture time (Linux, cuda.cpp), like the X11 capture's, so the
+        client's "host processing" latency is reported for NvFBC too (it showed 0 before).
+
+  0004  No blocking TLS shutdown on the HTTPS thread (nvhttp.h, ~SunshineHTTPS). Upstream closes
+        each HTTPS connection with Boost.Asio's synchronous ssl::stream::shutdown(), which waits
+        without a time limit for the client's close_notify, on Sunshine's single HTTPS thread. A
+        client that stays silent froze the whole HTTPS server for 2-6 minutes: no Lamina could
+        connect, pair or resume (Lamina CI, 4 Dec 2026; the stack: poll <- sync_recv1 <-
+        ssl::detail::io<shutdown_op> <- ~SunshineHTTPS). The connection is now simply closed
+        (every reply states its length, so clients lose nothing).
+
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.
