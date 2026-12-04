@@ -1,0 +1,77 @@
+name: perf-measure
+
+# Measures already-built StreamOS images (no build): boot stages, services, RAM, CPU per unit idle
+# and while the self-test plays. Lives on the perf/measure branch only (never merged): a push there
+# runs it. perf/measure.env lists the build runs whose "usb" artifact to measure (RUN_IDS="a b"),
+# so a before/after pair is measured back to back on the same runner.
+on:
+  push:
+    branches: [ "perf/measure" ]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: perf-measure
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install tools
+        timeout-minutes: 10
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get $APT update && timeout 300 sudo apt-get $APT install -y --no-install-recommends \
+              qemu-system-x86 qemu-utils ovmf python3-pil xz-utils && break
+            sleep 5
+          done
+
+      - name: Measure each image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . perf/measure.env
+          mkdir -p out
+          for id in $RUN_IDS; do
+            rm -rf usb && gh run download "$id" -R "$GITHUB_REPOSITORY" -n usb -D usb
+            xz_file=$(ls usb/*.img.xz | head -1)
+            echo "== run $id: $(basename "$xz_file") $(stat -c %s "$xz_file") bytes (.img.xz)" | tee -a out/sizes.txt
+            xz -T0 -d "$xz_file"
+            img=${xz_file%.xz}
+            printf 'LAMINA_LINK=off\n' > ovr-shipped.conf
+            printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=30\n' > ovr-selftest.conf
+            sed 's/^PERF_REPORT_S=.*/PERF_REPORT_S=${PERF_REPORT_S:-60}/; s/^PERF_IDLE_S=.*/PERF_IDLE_S=${PERF_IDLE_S:-20}/' build/perf_probe.sh > probe-selftest.sh
+            python3 build/vmtest.py "$img" "out/$id" --seconds 95 --res 1920x1080 --tag shipped \
+              --override ovr-shipped.conf --root-script build/perf_probe.sh || true
+            python3 build/vmtest.py "$img" "out/$id" --seconds 95 --res 1920x1080 --tag selftest \
+              --override ovr-selftest.conf --root-script probe-selftest.sh || true
+            python3 build/vmtest.py "$img" "out/$id" --seconds 95 --res 1920x1080 --tag usb-uefi --uefi --usb \
+              --override ovr-shipped.conf --root-script build/perf_probe.sh || true
+            for t in shipped selftest usb-uefi; do
+              echo "==== $id $t"; grep -E 'perf:|splash shown|display:|selftest|stats selftest' "out/$id/$t-markers.log" || true
+            done | tee "out/$id/perf.txt"
+            rm -f "$img"
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf
+          path: |
+            out/**/*.txt
+            out/**/*.log
+          retention-days: 14
