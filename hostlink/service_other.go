@@ -8,3 +8,5 @@ import "os"
 func runAsService(work func()) bool { return false }
 
 func pairWindowChild(args []string) { os.Exit(2) }
+
+var inService bool // only the Windows service mode sets it

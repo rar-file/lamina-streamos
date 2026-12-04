@@ -44,6 +44,10 @@ func main() {
 		lockNowChild() // lock on leave, started by the service in the user's session
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "-host-guard" {
+		hostGuard(os.Args[2:]) // a host update's guard (the previous program), see hostupdate_windows.go
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-pair-window" {
 		pairWindowChild(os.Args[2:]) // the pairing window, started by the service in the user's session
 		return
@@ -66,6 +70,9 @@ func main() {
 	lockAfter := flag.Duration("lock-after", 20*time.Second, "how long a streaming Lamina may be silent before this PC locks")
 	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
 	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
+	hostFeed := flag.String("host-update", "link", "Lamina Host's own updates: \"link\" (the update feed on Lamina Link), an http:// URL of a channel folder (tests), or \"off\"")
+	hostChannel := flag.String("host-channel", "host-stable", "the channel of Lamina Host updates")
+	hostEvery := flag.Duration("host-update-every", 4*time.Hour, "how often to look for a Lamina Host update")
 	sunLog := flag.String("sunshine-log", "", "Sunshine's sunshine.log: tells a Lamina what this PC really captures (GET /v1/capture)")
 	vddInstance := flag.String("vdd-instance", "", "(Windows) the virtual display's PnP instance id, restarted after a new mode")
 	lockCmd := flag.String("lock-cmd", "", "lock with this command instead (no shell), e.g. \"loginctl lock-sessions\" on a Linux PC")
@@ -154,6 +161,39 @@ func main() {
 		}
 		go pres.run()
 		go watchPeers(lc)
+		// Lamina Host updates itself (the Windows service only; signed; only while no Lamina streams)
+		if *hostFeed != "off" && inService {
+			exe, _ := os.Executable()
+			install := filepath.Dir(filepath.Dir(exe)) // ...\Lamina Host\link\lamina-hostlink.exe
+			data := filepath.Dir(filepath.Dir(*dir))   // ...\Lamina Host (ProgramData)\link\state
+			if _, err := os.Stat(filepath.Join(install, "VERSION")); err == nil {
+				hc := s.HTTPClient()
+				u := &hostUpdater{channel: *hostChannel, install: install, data: data, every: *hostEvery, idle: func() bool { return !pres.anyStreaming() }}
+				u.feed = func() (string, *http.Client) {
+					if strings.HasPrefix(*hostFeed, "http://") || strings.HasPrefix(*hostFeed, "https://") {
+						return strings.TrimRight(*hostFeed, "/"), http.DefaultClient
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					st, err := lc.Status(ctx)
+					if err != nil {
+						return "", nil
+					}
+					for _, p := range st.Peer {
+						if p.HostName == "update-feed" && p.Online && len(p.TailscaleIPs) > 0 {
+							for _, a := range p.TailscaleIPs {
+								if a.Is4() {
+									return "http://" + a.String() + "/" + *hostChannel, hc
+								}
+							}
+						}
+					}
+					return "", nil
+				}
+				go u.run()
+				log.Printf("host update: v%s, channel %s, looking every %s", u.current(), *hostChannel, *hostEvery)
+			}
+		}
 		log.Printf("lock: %s", pres.mode())
 
 		// With a port offset (a second Sunshine), listen on the standard ports (the first request

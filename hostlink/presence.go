@@ -100,6 +100,18 @@ func (p *presence) label(ip string) string {
 	return ip
 }
 
+// anyStreaming: is a Lamina streaming this PC now? (Lamina Host updates itself only when not)
+func (p *presence) anyStreaming() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, st := range p.laminas {
+		if st.streaming {
+			return true
+		}
+	}
+	return false
+}
+
 // othersStreaming: is any Lamina other than ip still streaming? (caller holds mu)
 func (p *presence) othersStreaming(ip string) bool {
 	for k, st := range p.laminas {

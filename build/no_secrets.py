@@ -5,7 +5,7 @@ Scans every file under the given paths (raw disk images too, in chunks) for:
   - any Lamina Link (Headscale) pre-auth key at all ("hskey-auth-..."): no image, layer, log or
     package may carry one; keys are added to images on the delivery PC, never in CI;
   - the exact values of the secrets named in NO_SECRETS_VARS (comma-separated environment
-    variable names), and for LAMINA_UPDATE_SIGNING_KEY also its decoded PEM lines.
+    variable names), and for every *_SIGNING_KEY also its decoded PEM lines.
 Prints only file names and which kind of secret matched, never a value. Exit 1 if anything is
 found, so the upload step never runs.
 """
@@ -17,7 +17,7 @@ for name in filter(None, os.environ.get("NO_SECRETS_VARS", "").split(",")):
     if len(v) < 6:
         continue
     pats.append((v.encode(), name))
-    if name == "LAMINA_UPDATE_SIGNING_KEY":
+    if name.endswith("_SIGNING_KEY"):        # LAMINA_UPDATE_SIGNING_KEY, LAMINA_HOST_SIGNING_KEY
         try:
             pem = base64.b64decode(v).decode()
             for line in pem.splitlines():
