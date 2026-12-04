@@ -92,7 +92,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DSUNSHINE_ENABLE_TRAY=OFF \
             -DSUNSHINE_ASSETS_DIR=assets \
-            -DSUNSHINE_PUBLISHER_NAME="Lamina (prototype; Sunshine by LizardByte)"
+            -DSUNSHINE_PUBLISHER_NAME=Lamina-prototype
           ninja -C build 2>&1 | tail -n 300
           test -f build/sunshine.exe
 
