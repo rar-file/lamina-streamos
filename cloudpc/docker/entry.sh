@@ -31,6 +31,8 @@ origin_web_ui_allowed = pc
 address_family = ipv4
 min_log_level = info
 EOF
+# the Desktop app sets the screen to the size the Lamina asks for (res.sh), and back afterwards
+python3 /opt/lamina/apps.py "$ID/sunshine/apps.json" > /dev/null || log "apps.json: not changed"
 chown -R "$U:" "$ID/sunshine"
 if [ ! -s "$ID/sunshine/sunshine_state.json" ] && [ -n "${SUN_PASS:-}" ]; then
     runuser -u "$U" -- env HOME=/home/$U sunshine --creds "${SUN_USER:-lamina}" "$SUN_PASS" >/dev/null 2>&1 || true

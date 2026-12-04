@@ -53,7 +53,7 @@ run_pc() {
     local -a g; mapfile -t g < <(gpu_args)
     # Lamina's own scripts come from $BASE/image, read-only: a fix to one needs no image rebuild
     local -a sc=()
-    for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py; do
+    for f in entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py; do
         [ -f "$BASE/image/$f" ] && sc+=(-v "$BASE/image/$f:/opt/lamina/$f:ro")
     done
     docker run -d --name "$c" --hostname "cloudpc-$n" --restart unless-stopped \

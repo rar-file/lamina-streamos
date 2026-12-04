@@ -34,7 +34,7 @@ RUN u=$(getent passwd 1000 | cut -d: -f1); \
     id mint >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash mint; \
     usermod -aG sudo -s /bin/bash mint
 COPY lamina-hostlink /usr/local/bin/lamina-hostlink
-COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py /opt/lamina/
+COPY entry.sh session.sh lock.sh input_bridge.py watchdog.py stats_receiver.py res.sh apps.py /opt/lamina/
 RUN chmod 0755 /usr/local/bin/lamina-hostlink /opt/lamina/*.sh /opt/lamina/*.py
 
 ENTRYPOINT ["/opt/lamina/entry.sh"]
