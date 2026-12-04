@@ -62,54 +62,16 @@ into a screen buffer -> (jitter buffer, if any) -> page flip -> scan-out.
   and adaptive below it (`LAMINA_ABR=on`). A 20 Mbps stream on a ~23/5 Mbps line with bad
   bufferbloat pushed the round trip from 9 ms to 300 ms within seconds. Neither Sunshine nor the
   GameStream protocol can change a running stream's bitrate, so a change is a quick
-  re-negotiation (stop, resume the same app with the new bitrate, start); the last frame stays
-  on screen for that second. Baseline = the lowest round trip over the last 5 minutes. Down:
-  round trip more than 20 ms above the baseline (or rttvar above 15 ms) for 1 s -> x0.7, floor
-  3 Mbps (`LAMINA_ABR_FLOOR`). Up: within 8 ms of the baseline for 30 s -> +15% (at least
-  +1 Mbps) up to the ceiling; a step up that brings congestion back within 15 s doubles the wait
-  before the next. The rate that worked is remembered, so the next session starts there. The
-  meter shows `rate` and `rtt ... base`, and the stats report carries `bitrate_kbps` and
-  `rtt_base_ms`.
-
-## Lag meter (hidden; Ctrl+Alt+Shift+L)
-
-Off by default. Ctrl+Alt+Shift+L shows/hides a small panel in the top-left corner (the key
-press never reaches the PC). Half-second averages:
-
-| line | meaning | source |
-|---|---|---|
-| mode, buf | pacing mode and the current jitter buffer | pacer |
-| fps, drop | frames on screen per second; drop = frames overtaken by a newer one | page flips |
-| rtt | network round trip | ENet estimate (moonlight-common-c) |
-| host | capture + encode on the PC | Sunshine, sent with every frame |
-| network | first packet .. frame handed to the decoder (transfer + reassembly) | per-frame timestamps |
-| jitter | NETWORK jitter: p95 and max of the transport round trip over ~2 s, above its minimum | ENet RTT samples |
-| late, gaps | late = frames that missed their slot while a jitter buffer was in use; gaps = no new frame for more than 1.5 frame times (the PC had nothing new, e.g. a still desktop): not network | pacer |
-| loss | video packet loss %, frames rebuilt by FEC, frames lost | moonlight-common-c counters |
-| broken | frames withheld as broken, IDR requests, decode errors | decoder |
-| decode | FFmpeg decode | measured |
-| render | drawing into a screen buffer: waiting for a free one, colour conversion, the meter | measured |
-| present | ready (or due) .. on screen, plus the time held by the jitter buffer | page-flip event time |
-| total | **estimated click-to-photon** = rtt + host + network + decode + render + buffer + present + half a stream frame | |
-
-"Half a stream frame" is the average wait for the PC's next capture. Not included: the PC's own
-app/game frame time and the panel's pixel response.
-
-Every 5 s one line goes to the journal (and to the test port in CI):
-`stats stream mode=... buffer=... fps=... late=... jitter_p95=... rtt=... decode=... render=... (wait=... convert=... meter=...) total_est=...`.
-
-**Stats report**: the same numbers are POSTed as JSON every 5 s while streaming to
-`http://<PC>:47901/lamina-stats` (`LAMINA_STATS_PORT`), by default only when the PC is a
-Tailscale address (`LAMINA_STATS_REPORT=auto`; `on`/`off`). Only numbers plus the pacing mode,
-a random per-stream id and the machine type (`oracle` = VirtualBox, `none` = real laptop).
-
-**Self-test**: `LAMINA_SELFTEST=<seconds>` plays a recorded 1080p60 H.264 stream (4 slices,
-no B-frames, 20 Mbps, like the PC sends; the lower half busy, the upper half mostly still)
-through the real decode/convert/present path at boot, a third of the time in each pacing mode,
-with the meter on, then carries on as normal. Client-side numbers without a PC.
-
-## Lamina Link (our own private network)
-
+  re-negotiation (stop, `/resume` with the new bitrate, new RTSP handshake; no serverinfo or app
+  list) during which only the last frame is held on screen; the log line gives its duration.
+  Baseline = the lowest round trip over the last 5 minutes. Down (x0.7, floor 3 Mbps,
+  `LAMINA_ABR_FLOOR`): round trip above baseline + 100 ms for 0.3 s (a clogged line), or above
+  baseline + 20 ms (or rttvar above 15 ms) for 2 s. Up (+15%, at least +1 Mbps): only while the
+  picture has been still for 1 s (the held frame is then invisible), after 30 s near the
+  baseline, at most once per 2 minutes; a level it had to back off from twice becomes a ceiling
+  it no longer probes. The working rate and that ceiling are remembered per network (the default
+  gateway's MAC address). The meter shows `rate` and `rtt ... base`; the stats report carries
+  `bitrate_kbps`, `rtt_base_ms` and each step (`abr_reason`, `abr_from_kbps`, `abr_to_kbps`).
 - Control server: a self-hosted Headscale at `LAMINA_LINK_SERVER` (`https://lamina-link.rar.md`).
   Data goes peer to peer over WireGuard (direct when NAT allows, otherwise Tailscale's public
   DERP relays), never through that server.
