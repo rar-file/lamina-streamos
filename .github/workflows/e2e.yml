@@ -60,6 +60,8 @@ jobs:
           mkdir -p work out/e2e
           RES=${E2E_RES:-1920x1080}
           (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_LAGMETER=0\nLAMINA_PACING=auto\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\n' "$CI_KEY" "$PIN" "$RES" "$RES" > work/override-e2e.conf)
+          # extra settings for this run, e.g. LAMINA_LINK_PC=lamina-host-test (comma separated)
+          [ -n "${E2E_EXTRA:-}" ] && printf '%s\n' "${E2E_EXTRA//,/$'\n'}" >> work/override-e2e.conf
           sudo python3 build/e2e.py img/*.img out/e2e --override work/override-e2e.conf --phases "$PHASES" --res "$RES" \
             || { rm -f work/override-e2e.conf; exit 1; }
           rm -f work/override-e2e.conf
