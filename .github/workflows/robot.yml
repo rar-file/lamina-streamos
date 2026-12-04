@@ -135,3 +135,106 @@ jobs:
             out/robot/*.json
             out/robot/*markers.log
           retention-days: 14
+
+  # The release owner's robot: the owner's own v0.7 (the delivered build, keyless; the CI's
+  # ephemeral Lamina Link key is handed in at boot) on PRODUCTION Lamina Link: it must take the
+  # newest update from the real feed on `ai`, restart into it and confirm it; then Ctrl+Alt+Shift+N
+  # across the real PCs. PROBE ONLY (LAMINA_PROBE_ONLY=1): it reaches each PC, never pairs, never
+  # streams. No screenshots at all; nothing of a PC's name or address leaves the runner (the
+  # markers stay here; only a summary in numbers and node names is printed and uploaded).
+  update-switch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      V07_RUN: "47323132278"          # build-streamos run of the delivered v0.7 (.ova / .img.xz)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.7                   # vmtest.py (--switch-test real, --no-shots), no_secrets.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: usb
+          run-id: ${{ env.V07_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: dl
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils python3-pil xz-utils && break
+            sleep 5
+          done
+      - name: "The owner's v0.7 on production Lamina Link: the newest update from the real feed, restart, confirmed; then Ctrl+Alt+Shift+N across the real PCs (probe only)"
+        env:
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          mkdir -p work out/robot-update
+          ls -la dl
+          xz -dc dl/*.img.xz > work/v07.img
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PROBE_ONLY=1\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=10\nLAMINA_UPDATE_TEST_REBOOT=1\n' \
+            "$LAMINA_LINK_CI_KEY" > work/override-robot.conf)
+          # the run's own output stays on the runner (it names the PCs); only the summary below is shown
+          python3 build/vmtest.py work/v07.img work/robot --seconds 330 --res 1920x1080 --override work/override-robot.conf \
+            --tag upd --no-shots --switch-test real --switch-after "via Lamina Link" --switch-need "update note shown" \
+            > work/robot-vmtest.log 2>&1 || true
+          rm -f work/override-robot.conf
+          python3 - <<'PYSUM'
+          import json, re
+          m = open("work/robot/upd-markers.log", errors="replace").read()
+          lines = m.splitlines()
+          def t(pat):
+              for l in lines:
+                  if re.search(pat, l):
+                      return float(l.split()[1])
+              return None
+          new = re.findall(r"update: v([0-9.]+) ready", m)
+          V = new[-1] if new else None
+          s = {"started_on": "v0.7 (delivered build)", "update_found": V,
+               "ready_at_s": t(r"update: v[0-9.]+ ready"),
+               "trying_new_layer": bool(V and f"layer: trying v{V}" in m),
+               "confirmed": bool(V and f"update: v{V} confirmed (was v0.7)" in m),
+               "updated_note_shown": bool(V and f"update note shown: Updated to v{V}" in m)}
+          after = m.split("update note shown", 1)[1] if "update note shown" in m else ""
+          s["pcs_online_after_update"] = re.findall(r"pc: \d+ online: ([^;]+);", after)[:3]
+          s["connects_via"] = sorted(set(re.findall(r"connect: .* via (Lamina Link|LAMINA_HOST)", after)))
+          nexts = re.findall(r"pc: next: (\S+) \(([^)]*)\)", after)
+          s["switches"] = [{"node": n, "label": ("Cloud PC" if lab == "Cloud PC" else f"the PC's own name ({len(lab)} characters)"),
+                            "label_right": (lab == "Cloud PC") == n.startswith("lamina-host-cloud")} for n, lab in nexts]
+          s["stayed_one_pc"] = after.count("no other PC online")
+          ids = re.findall(r"pair: this Lamina's identity ([0-9a-f]{12})", m)
+          s["identity_same_every_start"] = len(set(ids)) == 1 and len(ids) >= 1
+          s["paired_or_streamed"] = any(x in after for x in ("paired", " streaming", "pin "))
+          try:
+              s["switch_log"] = open("work/robot/upd-switch.txt").read().split("\n")[:-1]
+          except OSError:
+              s["switch_log"] = []
+          print(json.dumps(s, indent=1))
+          open("out/robot-update/summary.json", "w").write(json.dumps(s, indent=1) + "\n")
+          ok = (s["update_found"] and s["confirmed"] and s["updated_note_shown"] and s["connects_via"] == ["Lamina Link"]
+                and (s["switches"] or s["stayed_one_pc"]) and all(x["label_right"] for x in s["switches"])
+                and s["identity_same_every_start"] and not s["paired_or_streamed"])
+          assert ok, "robot update/switch check failed (see the summary above)"
+          PYSUM
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        if: always()
+        env:
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY
+        run: |
+          rm -f work/override-robot.conf
+          python3 build/no_secrets.py out/robot-update
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
+        with:
+          name: robot-update
+          path: out/robot-update/summary.json
+          retention-days: 14
