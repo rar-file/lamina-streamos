@@ -64,6 +64,9 @@ ap.add_argument("--switch-test", choices=["steps", "one", "real"])
 ap.add_argument("--switch-after", default=None)
 ap.add_argument("--switch-need", default=None)
 ap.add_argument("--no-shots", action="store_true", help="never take a screenshot (numbers only)")
+# the pointer test: 3 s into the stream, the tablet is moved to FX,FY (fractions of the screen) and
+# left there, so the PC's pointer sits still on that spot
+ap.add_argument("--mouse-park", default=None)
 ap.add_argument("--persist", action="store_true", help="keep what the guest writes (no -snapshot): several boots in a row")
 a = ap.parse_args()
 if a.secureboot:
@@ -266,6 +269,16 @@ def switch_press(want_label, want_connect, shot_name):
     print(f"[{time.monotonic()-t0:6.1f}s] switch: {row}", flush=True)
 
 
+def mouse_park():
+    fx, fy = (float(v) for v in a.mouse_park.split(","))
+    for k in range(3):                                   # a small move, then the spot: the pointer shows
+        x, y = int(32767 * fx) + (40 if k == 0 else 0), int(32767 * fy)
+        r = qcmd({"execute": "input-send-event", "arguments": {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x}}, {"type": "abs", "data": {"axis": "y", "value": y}}]}})
+        time.sleep(0.3)
+    print(f"[{time.monotonic()-t0:6.1f}s] mouse parked at {fx:.2f},{fy:.2f} {r.get('error', '')}", flush=True)
+
+
 def switch_real():
     """the real PCs: N twice; each label and how long it took, numbers only"""
     for k in range(2):
@@ -419,6 +432,8 @@ while time.monotonic() < end and vm.poll() is None:
             pending.append([now + 2.0, lambda: hotkey("p")])
         if a.stream_samples and stream_t0 is None and line.rstrip().endswith(" streaming"):
             stream_t0, next_sample = now, now + 3.0
+            if a.mouse_park:
+                pending.append([now + 3.0, mouse_park])
         if a.switch_test == "real" and a.switch_after and a.switch_after in line and "switch" not in taken \
                 and (not a.switch_need or a.switch_need in markers_text()):
             taken.add("switch")

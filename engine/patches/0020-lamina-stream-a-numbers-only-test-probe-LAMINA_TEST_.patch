@@ -1,0 +1,74 @@
+From 794cb11bc5224bcc2b0926503d72df99cac36f01 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Fri, 4 Dec 2026 21:05:07 +0000
+Subject: [PATCH] lamina-stream: a numbers-only test probe
+ (LAMINA_TEST_REGION=x,y,w,h): the mean luma of a region in every decoded
+ frame; every 10 s the frame count (frame rate on a still screen), the darkest
+ and brightest frame, and the jumps of more than 24 levels between frames (a
+ flashing pointer jumps every frame)
+
+---
+ src/lamina/lm_video.c | 40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index 6a6851f..7ba80ce 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -176,6 +176,45 @@ static void draw_overlays(lm_canvas *c) {
+   screen[i].ov_bottom = bottom;
+ }
+ 
++/* Test hook, numbers only (LAMINA_TEST_REGION="x,y,w,h" in the stream's pixels): the mean luma of
++ * that region in every decoded frame. Every 10 s one line: how many frames came (the frame rate
++ * on a still screen), the region's darkest and brightest frame, and how often it jumped by more
++ * than 24 levels between two frames (a pointer that flashes jumps every frame; a still one never). */
++static void region_probe(const AVFrame *f) {
++  static int init, rx, ry, rw, rh;
++  static uint64_t t0;
++  static unsigned frames, jumps;
++  static int lo = 255, hi = 0, prev = -1;
++  if (!init) {
++    init = 1;
++    const char *r = lm_env("LAMINA_TEST_REGION", "");
++    if (!*r || sscanf(r, "%d,%d,%d,%d", &rx, &ry, &rw, &rh) != 4 || rw <= 0 || rh <= 0) rw = 0;
++  }
++  if (rw <= 0 || !f->data[0] || (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P &&
++                                 f->format != AV_PIX_FMT_NV12)) return;
++  int x0 = rx < 0 ? 0 : rx, y0 = ry < 0 ? 0 : ry;
++  int x1 = rx + rw > f->width ? f->width : rx + rw, y1 = ry + rh > f->height ? f->height : ry + rh;
++  if (x1 <= x0 || y1 <= y0) return;
++  uint64_t sum = 0;
++  for (int y = y0; y < y1; y++) {
++    const uint8_t *row = f->data[0] + (size_t)y * f->linesize[0];
++    for (int x = x0; x < x1; x++) sum += row[x];
++  }
++  int m = (int)(sum / ((uint64_t)(x1 - x0) * (uint64_t)(y1 - y0)));
++  uint64_t now = lm_now_us();
++  if (!t0) t0 = now;
++  frames++;
++  if (m < lo) lo = m;
++  if (m > hi) hi = m;
++  if (prev >= 0 && (m - prev > 24 || prev - m > 24)) jumps++;
++  prev = m;
++  if (now - t0 >= 10000000ull) {
++    lm_mark("test region: %u frames in %.1f s (%.1f fps), luma %d..%d, jumps %u",
++            frames, (now - t0) / 1e6, frames / ((now - t0) / 1e6), lo, hi, jumps);
++    t0 = now; frames = jumps = 0; lo = 255; hi = 0;
++  }
++}
++
+ static int write_frame(const AVFrame *f, lm_canvas *c) {
+   int n_written = 0;
+   int i = c->index >= 0 && c->index < NSCREEN ? c->index : 0;
+@@ -373,6 +412,7 @@ static int lv_submit(PDECODE_UNIT du) {
+       f->color_range != sws_range || sw != sws_sw || sh != sws_sh)
+     setup_scaler(f, sw, sh);
+   track_changes(f);            /* every decoded frame, even one that gets dropped below */
++  region_probe(f);             /* test hook (LAMINA_TEST_REGION): numbers only */
+   /* Is the picture moving? (the adaptive bitrate only steps up while it is still, so its brief
+    * freeze is invisible). Not by comparing pixels: a still screen keeps arriving as re-encoded
+    * frames whose pixels still change slightly while the encoder refines them. A frame well below
+-- 
+2.56.0.windows.3
+
