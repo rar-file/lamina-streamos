@@ -1,0 +1,67 @@
+#!/bin/bash
+# lamina-link (root): join Lamina Link, our own private network (Headscale at LAMINA_LINK_SERVER),
+# with this image's pre-auth key, so this laptop reaches its PC from any Wi-Fi or 4G without
+# anyone's Tailscale account. Then find the PC's node (lamina-host-*) and leave its address in
+# /run/lamina/link-host for lamina-stream (which tries it first, then LAMINA_HOST).
+# Works in VMs too: the VM joins Lamina Link itself, independent of the host's own Tailscale.
+set -u
+set -a
+# shellcheck source=/dev/null
+. /etc/lamina/stream.conf
+# shellcheck source=/dev/null
+[ -r /run/lamina/override.conf ] && . /run/lamina/override.conf
+set +a
+OUT=/run/lamina/link-host
+mkdir -p /run/lamina
+mark() {
+    logger -t lamina-link -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+if [ "${LAMINA_LINK:-on}" = off ]; then mark "link: off"; exec sleep infinity; fi
+KEY=/etc/lamina/link.key
+if [ -n "${LAMINA_LINK_KEY:-}" ]; then           # test hook: a key passed in by a test run
+    umask 077; printf '%s' "$LAMINA_LINK_KEY" > /run/lamina/link.key; KEY=/run/lamina/link.key
+fi
+NAME_FILE=/var/lib/lamina/node-name
+[ -s "$NAME_FILE" ] || echo "lamina-$(head -c3 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$NAME_FILE"
+NAME=$(cat "$NAME_FILE")
+
+json() { python3 -c "$1" 2>/dev/null; }
+state() { tailscale status --json 2>/dev/null | json 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))'; }
+
+for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
+s=$(state)
+if [ "$s" != Running ]; then
+    if [ ! -s "$KEY" ]; then mark "link: no key in this image, using LAMINA_HOST only"; exec sleep infinity; fi
+    mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
+    # netfilter off: the VM's fallback path (the host's own Tailscale, 100.x via NAT) must not be
+    # dropped by tailscale's "100.64/10 only via tailscale0" rule
+    if ! tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
+         --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s; then
+        mark "link: could not join (key expired or server unreachable); using LAMINA_HOST"
+    fi
+fi
+last=""
+while true; do
+    st=$(tailscale status --json 2>/dev/null)
+    me=$(printf '%s' "$st" | json 'import json,sys; s=json.load(sys.stdin); print(" ".join(s.get("TailscaleIPs") or []))')
+    host=$(printf '%s' "$st" | json '
+import json, sys
+s = json.load(sys.stdin)
+for p in (s.get("Peer") or {}).values():
+    if p.get("HostName", "").startswith("lamina-host") and p.get("Online") and p.get("TailscaleIPs"):
+        ip = [a for a in p["TailscaleIPs"] if ":" not in a][0]
+        path = ("direct " + p["CurAddr"]) if p.get("CurAddr") else ("relay " + (p.get("Relay") or "?"))
+        print(ip, p["HostName"], path)
+        break')
+    ip=${host%% *}
+    if [ -n "$ip" ] && [ "$host" != "$last" ]; then
+        printf '%s\n' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
+        mark "link: up as ${me%% *}; PC node $host"
+        last=$host
+    elif [ -z "$ip" ] && [ -n "$last" ]; then
+        rm -f "$OUT"; mark "link: PC node offline"; last=""
+    fi
+    sleep 10
+done

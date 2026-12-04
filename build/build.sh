@@ -22,21 +22,36 @@ echo "$DEB_SHA512  dl/debian.qcow2" | sha512sum -c -
 # Moonlight engine: moonlight-embedded, built from source for trixie (pure CLI, no GUI).
 bash build/build_me.sh
 
-# Tailscale (real laptops only, see guest/lamina-tailscale): the official static build, pinned.
+# Lamina Link (guest/lamina-link): the official Tailscale tarball, pinned, for its systemd unit.
 TS_VER=1.104.7
 TS_SHA256=e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c
 [ -f dl/tailscale.tgz ] || curl -fsSL -o dl/tailscale.tgz "https://pkgs.tailscale.com/stable/tailscale_${TS_VER}_amd64.tgz"
 echo "$TS_SHA256  dl/tailscale.tgz" | sha256sum -c -
 rm -rf work/ts-root work/ts; mkdir -p work/ts work/ts-root/usr/sbin work/ts-root/usr/bin work/ts-root/etc/systemd/system work/ts-root/etc/default
 tar -C work/ts -xzf dl/tailscale.tgz
-install -m 0755 "work/ts/tailscale_${TS_VER}_amd64/tailscaled" work/ts-root/usr/sbin/tailscaled
-install -m 0755 "work/ts/tailscale_${TS_VER}_amd64/tailscale" work/ts-root/usr/bin/tailscale
+# the daemon + CLI are OUR build (build_link.sh: tailscale.com + link/patches); the tarball only
+# provides the systemd unit and its defaults file
+bash build/build_link.sh
+install -m 0755 work/link/out/tailscaled work/ts-root/usr/sbin/tailscaled
+install -m 0755 work/link/out/tailscale work/ts-root/usr/bin/tailscale
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.service" work/ts-root/etc/systemd/system/
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.defaults" work/ts-root/etc/default/tailscaled
 
 # All packages are fetched here (normal network) and installed OFFLINE inside the image:
 # the libguestfs appliance's network is unreliable on GitHub runners.
 bash build/fetch_debs.sh
+
+# Lamina Link pre-auth key (a CI secret; never in the repo, never in a log)
+set +x
+LINK_ARGS=()
+if [ -n "${LAMINA_LINK_AUTHKEY:-}" ]; then
+    (umask 077; printf '%s' "$LAMINA_LINK_AUTHKEY" > work/link.key)
+    LINK_ARGS=(--upload work/link.key:/etc/lamina/link.key --chmod 0600:/etc/lamina/link.key)
+    echo "Lamina Link key: baked in"
+else
+    echo "Lamina Link key: none (the image uses LAMINA_HOST only)"
+fi
+set -x
 
 cp dl/debian.qcow2 work/lamina.qcow2
 # 4 GiB: room for laptop firmware; the root partition is the last one, so it simply grows.
@@ -49,7 +64,9 @@ sudo -E virt-customize -a work/lamina.qcow2 --smp 4 --memsize 4096 --no-network 
     --copy-in work/me-root:/root \
     --copy-in work/ts-root:/root \
     --run-command "LAMINA_HOST='$LAMINA_HOST' LAMINA_LABEL='$LAMINA_LABEL' LAMINA_RES='$LAMINA_RES' LAMINA_FPS='$LAMINA_FPS' LAMINA_BITRATE='$LAMINA_BITRATE' bash /root/guest/provision.sh" \
+    "${LINK_ARGS[@]}" \
     2>&1 | tee work/customize.log
+rm -f work/link.key
 sudo -E virt-copy-out -a work/lamina.qcow2 /var/lib/lamina/provision.log work/
 sudo chmod a+r work/provision.log
 grep -q 'provision done' work/provision.log

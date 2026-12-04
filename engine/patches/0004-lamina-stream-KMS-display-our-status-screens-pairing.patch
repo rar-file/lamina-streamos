@@ -6,17 +6,17 @@ Subject: [PATCH] lamina-stream: KMS display, our status screens, pairing loop,
 
 ---
  CMakeLists.txt           |  16 ++
- src/lamina/lamina.h      | 120 +++++++++
- src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++++++++++
- src/lamina/lm_kiosk.c    | 511 +++++++++++++++++++++++++++++++++++++++
- src/lamina/lm_pacer.c    | 175 ++++++++++++++
+ src/lamina/lamina.h      | 121 +++++++++
+ src/lamina/lm_display.c  | 459 +++++++++++++++++++++++++++++++++
+ src/lamina/lm_kiosk.c    | 529 +++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_pacer.c    | 175 +++++++++++++
  src/lamina/lm_selftest.c | 120 +++++++++
- src/lamina/lm_stats.c    | 405 +++++++++++++++++++++++++++++++
+ src/lamina/lm_stats.c    | 420 +++++++++++++++++++++++++++++++
  src/lamina/lm_text.c     | 227 +++++++++++++++++
- src/lamina/lm_util.c     |  68 ++++++
- src/lamina/lm_video.c    | 370 ++++++++++++++++++++++++++++
+ src/lamina/lm_util.c     |  68 +++++
+ src/lamina/lm_video.c    | 370 +++++++++++++++++++++++++++
  src/main.c               |  11 +
- 11 files changed, 2482 insertions(+)
+ 11 files changed, 2516 insertions(+)
  create mode 100644 src/lamina/lamina.h
  create mode 100644 src/lamina/lm_display.c
  create mode 100644 src/lamina/lm_kiosk.c
@@ -56,10 +56,10 @@ index 2be10fd..0ffd283 100644
    list(APPEND MOONLIGHT_OPTIONS ALSA)
 diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
 new file mode 100644
-index 0000000..090006d
+index 0000000..8ec2a1f
 --- /dev/null
 +++ b/src/lamina/lamina.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,121 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + *
@@ -142,6 +142,7 @@ index 0000000..090006d
 +void stats_presented(uint64_t present_us, uint64_t pipeline_us, uint64_t buffer_us);
 +void stats_render_parts(uint64_t wait_us, uint64_t convert_us, uint64_t overlay_us);
 +void stats_set_info(int w, int h, int fps, int kbps);
++void stats_set_report_host(const char *host, const char *path);   /* path: "link" or "direct" */
 +void stats_flush_log(void);                     /* log (and report) the current 5 s window now */
 +void stats_dropped(void);
 +void stats_overlay_text(char out[LM_OVERLAY_LINES][LM_OVERLAY_CHARS], int *n);
@@ -647,10 +648,10 @@ index 0000000..093889d
 +}
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
 new file mode 100644
-index 0000000..c95be18
+index 0000000..8fea1e9
 --- /dev/null
 +++ b/src/lamina/lm_kiosk.c
-@@ -0,0 +1,511 @@
+@@ -0,0 +1,529 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -850,7 +851,7 @@ index 0000000..c95be18
 +}
 +
 +/* Is Sunshine answering? Also returns the PC's name. Short timeouts: this runs every 3 s. */
-+static bool probe_host(char *name, size_t name_len) {
++static bool probe_host(const char *host, char *name, size_t name_len) {
 +  static char body[65536];
 +  struct mem m = { body, 0, sizeof(body) };
 +  body[0] = 0;
@@ -1106,6 +1107,10 @@ index 0000000..c95be18
 +  char pin_marked[8] = "";
 +  uint64_t t_boot = lm_now_us();
 +  int audio_tries = 0;
++  /* Where the PC is: its Lamina Link address first (lamina-link leaves it in /run/lamina/link-host),
++   * then LAMINA_HOST (e.g. the PC's own Tailscale address, reachable from a VM through its host). */
++  char cur_host[128] = "", last_host[128] = "";
++  bool probe_only = lm_env_int("LAMINA_PROBE_ONLY", 0) != 0;     /* test hook: reach the PC, never pair */
 +  for (;;) {
 +    char hn[128];
 +    /* sound cards can finish probing a little after we start: look again twice */
@@ -1113,27 +1118,41 @@ index 0000000..c95be18
 +      audio_tries++;
 +      audio_on = audio_probe();
 +    }
-+    if (!probe_host(hn, sizeof(hn))) {
-+      /* a real laptop that is not on the tailnet yet: lamina-tailscale leaves the sign-in link */
-+      char ts[200] = "";
-+      FILE *tf = fopen("/run/lamina/tailscale-login", "r");
-+      if (tf) {
-+        if (!fgets(ts, sizeof(ts), tf)) ts[0] = 0;
-+        fclose(tf);
-+        ts[strcspn(ts, "\r\n")] = 0;
-+      }
-+      if (*ts)
-+        status("Sign in to Tailscale: %s", ts);
-+      else
-+        status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
++    char link[64] = "";
++    FILE *lf = fopen("/run/lamina/link-host", "r");
++    if (lf) {
++      if (!fgets(link, sizeof(link), lf)) link[0] = 0;
++      fclose(lf);
++      link[strcspn(link, " \t\r\n")] = 0;
++    }
++    const char *via = NULL;
++    if (*link && probe_host(link, hn, sizeof(hn))) {
++      snprintf(cur_host, sizeof(cur_host), "%s", link);
++      via = "Lamina Link";
++    } else if (probe_host(host, hn, sizeof(hn))) {
++      snprintf(cur_host, sizeof(cur_host), "%s", host);
++      via = "LAMINA_HOST";
++    }
++    if (!via) {
++      status("Connecting to %s...", *label_cfg ? label_cfg : "your PC");
 +      sleep(3);
 +      continue;
 +    }
 +    const char *name = *label_cfg ? label_cfg : (*hn ? hn : "your PC");
++    if (strcmp(cur_host, last_host)) {
++      lm_mark("connect: %s at %s via %s", name, cur_host, via);
++      stats_set_report_host(cur_host, *link && !strcmp(cur_host, link) ? "link" : "direct");
++      snprintf(last_host, sizeof(last_host), "%s", cur_host);
++    }
++    if (probe_only) {
++      status("Connecting to %s...", name);
++      sleep(5);
++      continue;
++    }
 +    SERVER_DATA server;
 +    memset(&server, 0, sizeof(server));
 +    http_set_timeout(20);
-+    int r = gs_init(&server, (char *)host, 47989, keydir, 0, true);
++    int r = gs_init(&server, cur_host, 47989, keydir, 0, true);
 +    if (r != GS_OK) {
 +      status("Connecting to %s...", name);
 +      lm_mark("connect: %d %s", r, gs_error ? gs_error : "");
@@ -1471,10 +1490,10 @@ index 0000000..c15e114
 +}
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
 new file mode 100644
-index 0000000..f5a217e
+index 0000000..877125b
 --- /dev/null
 +++ b/src/lamina/lm_stats.c
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,420 @@
 +/*
 + * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
 + * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
@@ -1536,8 +1555,10 @@ index 0000000..f5a217e
 +static bool started;
 +
 +/* ------------------------------------------------------------------ report to the PC */
-+static bool report_on;
++static bool report_on, sender_started;
 +static char report_url[300];
++static char report_mode[8] = "auto", report_path[8] = "direct";
++static int report_port = 47901;
 +static pthread_mutex_t rep_mu = PTHREAD_MUTEX_INITIALIZER;
 +static pthread_cond_t rep_cv = PTHREAD_COND_INITIALIZER;
 +static char rep_body[2048];
@@ -1553,12 +1574,14 @@ index 0000000..f5a217e
 +    pthread_mutex_lock(&rep_mu);
 +    while (!rep_pending) pthread_cond_wait(&rep_cv, &rep_mu);
 +    memcpy(body, rep_body, sizeof(body));
++    char url[sizeof(report_url)];
++    memcpy(url, report_url, sizeof(url));
 +    rep_pending = 0;
 +    pthread_mutex_unlock(&rep_mu);
 +    CURL *c = curl_easy_init();
 +    if (!c) continue;
 +    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
-+    curl_easy_setopt(c, CURLOPT_URL, report_url);
++    curl_easy_setopt(c, CURLOPT_URL, url);
 +    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
 +    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
 +    curl_easy_setopt(c, CURLOPT_TIMEOUT, 2L);
@@ -1584,18 +1607,29 @@ index 0000000..f5a217e
 +  return sscanf(h, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a == 100 && b >= 64 && b <= 127;
 +}
 +
-+static void report_setup(void) {
-+  const char *mode = lm_env("LAMINA_STATS_REPORT", "auto");
-+  const char *host = lm_env("LAMINA_HOST", "");
-+  int port = lm_env_int("LAMINA_STATS_PORT", 47901);
-+  report_on = !strcmp(mode, "on") || (!strcmp(mode, "auto") && is_tailscale_ip(host));
-+  if (!*host || port <= 0 || port > 65535) report_on = false;
-+  snprintf(report_url, sizeof(report_url), "http://%s:%d/lamina-stats", host, port);
-+  if (report_on) {
++/* where the reports go: the PC we are streaming from, over the same path (Lamina Link or the
++ * configured address); "auto" = only to Tailscale/Lamina Link addresses (100.64.0.0/10) */
++void stats_set_report_host(const char *host, const char *path) {
++  pthread_mutex_lock(&rep_mu);
++  bool on = !strcmp(report_mode, "on") || (!strcmp(report_mode, "auto") && is_tailscale_ip(host));
++  if (!*host || report_port <= 0 || report_port > 65535) on = false;
++  snprintf(report_url, sizeof(report_url), "http://%s:%d/lamina-stats", host, report_port);
++  snprintf(report_path, sizeof(report_path), "%s", path ? path : "direct");
++  bool start = on && !sender_started;
++  if (start) sender_started = true;
++  report_on = on;
++  pthread_mutex_unlock(&rep_mu);
++  if (start) {
 +    pthread_t t;
 +    pthread_create(&t, NULL, sender, NULL);
-+    lm_mark("stats report: every 5 s to port %d", port);
 +  }
++  if (on) lm_mark("stats report: every 5 s to port %d (%s)", report_port, report_path);
++}
++
++static void report_setup(void) {
++  snprintf(report_mode, sizeof(report_mode), "%s", lm_env("LAMINA_STATS_REPORT", "auto"));
++  report_port = lm_env_int("LAMINA_STATS_PORT", 47901);
++  stats_set_report_host(lm_env("LAMINA_HOST", ""), "direct");
 +}
 +
 +/* ------------------------------------------------------------------ accounting */
@@ -1775,12 +1809,12 @@ index 0000000..f5a217e
 +  else snprintf(rtt_s, sizeof(rtt_s), "null");
 +  char body[sizeof(rep_body)];
 +  snprintf(body, sizeof(body),
-+           "{\"v\":1,\"kind\":\"%s\",\"session\":\"%s\",\"virt\":\"%s\",\"mode\":\"%s\",\"res\":\"%dx%d\","
++           "{\"v\":1,\"kind\":\"%s\",\"session\":\"%s\",\"virt\":\"%s\",\"path\":\"%s\",\"mode\":\"%s\",\"res\":\"%dx%d\","
 +           "\"fps_cfg\":%d,\"kbps\":%d,\"fps\":%.1f,\"frames\":%u,\"drop\":%u,\"late\":%u,\"late_total\":%u,"
 +           "\"buffer_ms\":%.2f,\"jitter_p95_ms\":%.2f,\"jitter_max_ms\":%.2f,\"rtt_ms\":%s,\"rttvar_ms\":%u,"
 +           "\"host_ms\":%.2f,\"xfer_ms\":%.2f,\"queue_ms\":%.2f,\"decode_ms\":%.2f,\"render_ms\":%.2f,"
 +           "\"present_ms\":%.2f,\"client_ms\":%.2f,\"total_est_ms\":%.2f,\"meter\":%d}",
-+           kind, sess, lm_env("LAMINA_VIRT", "unknown"), pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
++           kind, sess, lm_env("LAMINA_VIRT", "unknown"), report_path, pacer_mode_name(ps->mode), info_w, info_h, stream_fps,
 +           info_kbps, s->fps, s->frames, s->dropped, late, ps->late, s->buffer, ps->jitter_p95_ms, ps->jitter_max_ms,
 +           rtt_s, var, s->host, s->xfer, s->queue, s->decode, s->render, s->present, s->pipeline, total, lm_overlay_on);
 +  pthread_mutex_lock(&rep_mu);

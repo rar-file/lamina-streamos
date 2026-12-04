@@ -1,4 +1,4 @@
-# Lamina StreamOS v0.3
+# Lamina StreamOS v0.4
 
 A tiny Debian 13 that boots straight into a full-screen stream of ONE PC (the PC runs Sunshine)
 and is nothing else: no desktop, no menus, no shell, no way out.
@@ -17,9 +17,9 @@ or the PC's desktop. The UI design is NOT approved yet, so these screens are del
   `lamina-splash.py`, with the same patched engine (no vsync queue there either).
 - Sound: plain ALSA straight to the first sound card (no sound server adding latency).
 - Network: NetworkManager (wired DHCP by itself; `nmcli` is there for a future Wi-Fi screen).
-- Real laptops only (never in a VM): Tailscale (`guest/lamina-tailscale`; if the laptop is not
-  on the tailnet yet the status line becomes `Sign in to Tailscale: login.tailscale.com/a/...`),
-  and `guest/lamina-netd` (Wi-Fi without latency spikes, see below).
+- **Lamina Link** (`guest/lamina-link`, see below): our own private network, so the laptop
+  reaches its PC from any Wi-Fi or 4G without anyone's Tailscale account. In VMs too.
+- Real laptops only (never in a VM): `guest/lamina-netd` (Wi-Fi without latency spikes, see below).
 
 ## Latency path (and what we cut)
 
@@ -89,6 +89,30 @@ no B-frames, 20 Mbps, like the PC sends; the lower half busy, the upper half mos
 through the real decode/convert/present path at boot, a third of the time in each pacing mode,
 with the meter on, then carries on as normal. Client-side numbers without a PC.
 
+## Lamina Link (our own private network)
+
+- Control server: a self-hosted Headscale at `LAMINA_LINK_SERVER` (`https://lamina-link.rar.md`).
+  Data goes peer to peer over WireGuard (direct when NAT allows, otherwise Tailscale's public
+  DERP relays), never through that server.
+- **The PC**: `lamina-hostlink.exe` (`hostlink/`, a Go program built on tsnet, an embedded
+  userspace Tailscale node: no driver, no admin, outbound connections only) joins as
+  `lamina-host-<pc>` and forwards Sunshine's ports (tcp 47984/47989/48010, udp
+  47998/47999/48000/48002/48010) to `127.0.0.1`, plus tcp 47901 to the stats receiver. The
+  PC's own Tailscale client is not touched. It logs, every 30 s, each Lamina's path (direct or
+  relay) and a ping time.
+- **The laptop/VM**: `lamina-link` joins with a short-lived pre-auth key baked in at build time
+  (the `LAMINA_LINK_AUTHKEY` Actions secret; never in the repo), as `lamina-<random>`, finds the
+  `lamina-host-*` node and leaves its address for lamina-stream, which tries it first and falls
+  back to `LAMINA_HOST`. Once joined, the node stays (keys don't expire); a key only matters for
+  the first join, so an image must be first booted within the key's lifetime (24 h).
+- **Why a patched Tailscale**: Lamina Link's control server sits behind Cloudflare, which only
+  passes WebSocket upgrades and drops Tailscale's own `Upgrade: tailscale-control-protocol`.
+  `link/patches/0001` lets our builds speak the same control protocol over a WebSocket (as
+  Tailscale's browser client does) when `TS_CONTROL_WEBSOCKET=1`. `build/build_link.sh` builds
+  `tailscaled`/`tailscale` for the image and `lamina-hostlink.exe` from the pinned source.
+- Test boot 6 joins Lamina Link from GitHub with an ephemeral key and must reach the PC's
+  Sunshine through it (information only: it needs the PC's `lamina-hostlink` running).
+
 ## Wi-Fi and QoS (real laptops)
 
 - NetworkManager `wifi.powersave = 2` (off): a napping radio adds 50-200 ms spikes.
@@ -108,7 +132,8 @@ with the meter on, then carries on as normal. Client-side numbers without a PC.
 
 ## Settings (`/etc/lamina/stream.conf`, written from the workflow inputs)
 
-`LAMINA_HOST` (default `100.73.177.8`), `LAMINA_PC_LABEL` (`your PC`), `LAMINA_RES` (VM stream
+`LAMINA_LINK` (on/off), `LAMINA_LINK_SERVER`, `LAMINA_HOST` (fallback; default
+`100.73.177.8`), `LAMINA_PC_LABEL` (`your PC`), `LAMINA_RES` (VM stream
 size; real laptops use the panel's own via `LAMINA_RES_ON_HARDWARE=auto`), `LAMINA_FPS`,
 `LAMINA_BITRATE`, `LAMINA_PACING` (auto/fast/smooth), `LAMINA_PRESENT` (immediate/mailbox),
 `LAMINA_LAGMETER`, `LAMINA_STATS_REPORT`/`LAMINA_STATS_PORT`, `LAMINA_SELFTEST`, `LAMINA_AUDIO`,
@@ -123,7 +148,8 @@ contains a key (the build fails if one is there).
 
 Inputs: host, PC label, resolution, fps, bitrate. Steps: engine in a `debian:trixie` container ->
 offline apt repo -> Debian 13 generic cloud image (4 GiB) + virt-customize (no network) ->
-five test boots under KVM -> `lamina_streamos_v0_3.img.xz` (artifact `usb`).
+six test boots under KVM -> `lamina_streamos_v0_4.img.xz` (artifact `usb`) and
+`lamina-hostlink.exe` (artifact `link`).
 
 Test boots (each one fails the run if any screenshot is not our screen, or if the lag meter or
 the pacing label shows when it should not):
@@ -134,7 +160,10 @@ the pacing label shows when it should not):
    and Ctrl+Alt+Shift+S (the pacing label appears, and is gone two seconds later);
 3. compositor fallback path (`LAMINA_DISPLAY=cage`) still reaches the PIN screen;
 4. the USB image booted as a USB stick under UEFI;
-5. (information only) the same with Secure Boot on.
+5. (information only) the same with Secure Boot on;
+6. (information only) over Lamina Link from GitHub to the PC's Sunshine (probe only, no pairing).
+
+Tests 1-5 run with `LAMINA_LINK=off`, so they never join Lamina Link with the image's key.
 
 Timing numbers from CI are information only; no test fails on them. In CI the self-test's
 `render` comes out at ~40 ms per frame, while the same code takes 0.5 ms to convert a frame
@@ -148,7 +177,7 @@ image build.
 
 ## The images
 
-- **USB stick** (`lamina_streamos_v0_3.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
+- **USB stick** (`lamina_streamos_v0_4.img.xz`): one disk for BIOS and UEFI PCs (GPT, BIOS boot
   partition + EFI system partition with the removable-media loader; shim + signed GRUB + signed
   kernel). It never writes boot entries into the laptop's firmware. Flash with Rufus or
   balenaEtcher (they take the `.img.xz` as is), boot from the stick.

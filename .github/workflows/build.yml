@@ -37,7 +37,9 @@ jobs:
       LAMINA_RES: ${{ inputs.resolution }}
       LAMINA_FPS: ${{ inputs.fps }}
       LAMINA_BITRATE: ${{ inputs.bitrate }}
-      IMG: lamina_streamos_v0_3
+      IMG: lamina_streamos_v0_4
+      # Lamina Link pre-auth key baked into the image (Actions secret; never in the repo or a log)
+      LAMINA_LINK_AUTHKEY: ${{ secrets.LAMINA_LINK_AUTHKEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,16 +68,18 @@ jobs:
       - name: Build image (virt-customize)
         run: bash build/build.sh
 
-      - name: "Test boot 1: as shipped, BIOS (the PC is unreachable from GitHub)"
+      - name: "Test boot 1: as shipped, BIOS (the PC is unreachable from GitHub; Lamina Link off in tests 1-5)"
         run: |
+          printf 'LAMINA_LINK=off\n' > work/override-shipped.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 75 --res "$LAMINA_RES" --tag shipped \
-            --expect "display: " --expect "audio: ok" --expect "splash shown: Connecting to your PC..."
+            --override work/override-shipped.conf \
+            --expect "display: " --expect "audio: ok" --expect "splash shown: Connecting to your PC..." --expect "link: off"
 
       - name: "Test boot 2: fake PC, self-test in all pacing modes, meter + pacing hotkeys, stats report, PIN screen"
         run: |
           mkdir -p out/test
           python3 build/fakehost.py out/test/stats-posts.jsonl > out/test/fakehost.log 2>&1 &
-          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=15\nLAMINA_VERIFY=1\nLAMINA_STATS_REPORT=on\nLAMINA_STATS_PORT=47901\n' > work/override.conf
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=15\nLAMINA_VERIFY=1\nLAMINA_STATS_REPORT=on\nLAMINA_STATS_PORT=47901\nLAMINA_LINK=off\n' > work/override.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 135 --res "$LAMINA_RES" --override work/override.conf \
             --tag pin --meter-test --expect "selftest done" --expect "stats selftest mode=Fast" \
             --expect "stats selftest mode=Smooth" --expect "stats selftest mode=Auto" --expect "pin " \
@@ -90,7 +94,7 @@ jobs:
 
       - name: "Test boot 3: compositor fallback path (cage), fake PC"
         run: |
-          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_DISPLAY=cage\n' > work/override-cage.conf
+          printf 'LAMINA_HOST=10.0.2.2\nLAMINA_PC_LABEL=\nLAMINA_DISPLAY=cage\nLAMINA_LINK=off\n' > work/override-cage.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 90 --res "$LAMINA_RES" --override work/override-cage.conf \
             --tag cage --expect "pin " --expect "splash shown"
 
@@ -103,13 +107,27 @@ jobs:
       - name: "Test boot 4: the USB image as a USB stick, UEFI"
         run: |
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-uefi --uefi --usb \
+            --override work/override-shipped.conf \
             --expect "display: " --expect "splash shown: Connecting to your PC..."
 
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
         continue-on-error: true
         run: |
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-secureboot --secureboot --usb \
-            --expect "display: "
+            --override work/override-shipped.conf --expect "display: "
+
+      - name: "Test boot 6 (info only): over Lamina Link from GitHub to the PC (needs the PC's lamina-hostlink running)"
+        continue-on-error: true
+        env:
+          CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+        run: |
+          # an ephemeral key (the test node disappears when it goes offline); LAMINA_HOST points
+          # nowhere, so only Lamina Link can reach the PC; probe only: never pairs
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PROBE_ONLY=1\n' "$CI_KEY" > work/override-link.conf)
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --tag link \
+            --override work/override-link.conf --expect "link: up as" --expect "PC node lamina-host" --expect "via Lamina Link" \
+            || { rm -f work/override-link.conf; exit 1; }
+          rm -f work/override-link.conf
 
       - name: Compress USB image
         run: |
@@ -130,6 +148,15 @@ jobs:
             work/provision.log
             work/customize.log
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Lamina Link binaries (lamina-hostlink.exe for the PC, linkprobe.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: link
+          path: |
+            work/link/out/lamina-hostlink.exe
+            work/link/out/linkprobe.exe
           retention-days: 14
 
       - name: Upload USB image (also the source of the VirtualBox .ova)

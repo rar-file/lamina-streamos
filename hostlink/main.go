@@ -1,0 +1,267 @@
+// lamina-hostlink: the PC's side of Lamina Link.
+//
+// It joins Lamina Link (our own Headscale) as its own node, using tsnet: an embedded,
+// userspace Tailscale node (no driver, no TUN, no admin, no inbound firewall rule; it only makes
+// outbound connections). On that node it listens on Sunshine's ports and forwards each one to
+// 127.0.0.1, so a Lamina anywhere (any Wi-Fi, 4G) reaches this PC's Sunshine through the tunnel.
+// The PC's normal Tailscale client is not touched.
+//
+//	lamina-hostlink -dir D:/lamina_tools/streamos/link/state -authkey-file <file with LAMINA_LINK_HOST_KEY=...>
+//
+// Every 30 s it logs, for each Lamina peer: direct or relayed (DERP), and a disco ping time.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/client/local"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
+)
+
+// Sunshine's ports (base 47989): HTTPS 47984, HTTP 47989, RTSP 48010 (TCP);
+// video 47998, control 47999, audio 48000, mic 48002 (UDP). 48010/udp is harmless if unused.
+var tcpPorts = []int{47984, 47989, 48010}
+var udpPorts = []int{47998, 47999, 48000, 48002, 48010}
+
+func main() {
+	host, _ := os.Hostname()
+	dir := flag.String("dir", "D:/lamina_tools/streamos/link/state", "state directory (node key etc.)")
+	name := flag.String("hostname", "lamina-host-"+strings.ToLower(host), "node name on Lamina Link")
+	server := flag.String("login-server", "https://lamina-link.rar.md", "Lamina Link control server")
+	keyFile := flag.String("authkey-file", "", "file holding LAMINA_LINK_HOST_KEY=<pre-auth key> (only needed to join the first time)")
+	target := flag.String("target", "127.0.0.1", "where Sunshine listens")
+	logFile := flag.String("log", "", "log file (default: <dir>/../hostlink.log)")
+	verbose := flag.String("verbose", "", "also write tsnet's own log to this file")
+	stats := flag.String("stats", "100.73.177.8:47901", "where the stats receiver listens (Lamina's 5-second reports, tcp 47901); empty = off")
+	flag.Parse()
+	// Lamina Link sits behind Cloudflare, which only passes WebSocket upgrades: speak the
+	// control protocol over a WebSocket (our patched tailscale.com, see link/patches).
+	if os.Getenv("TS_CONTROL_WEBSOCKET") == "" {
+		os.Setenv("TS_CONTROL_WEBSOCKET", "1")
+	}
+
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	lf := *logFile
+	if lf == "" {
+		lf = filepath.Join(filepath.Dir(*dir), "hostlink.log")
+	}
+	f, err := os.OpenFile(lf, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err == nil {
+		log.SetOutput(io.MultiWriter(os.Stderr, f))
+	}
+	log.SetFlags(log.LstdFlags)
+
+	s := &tsnet.Server{
+		Dir:        *dir,
+		Hostname:   *name,
+		ControlURL: *server,
+		AuthKey:    readKey(*keyFile),
+		Logf:       func(string, ...any) {}, // tsnet's own chatter stays out of our log (see -verbose)
+		UserLogf:   log.Printf,
+	}
+	defer s.Close()
+	if *verbose != "" {
+		if vf, err := os.OpenFile(*verbose, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			vl := log.New(vf, "", log.LstdFlags)
+			s.Logf = vl.Printf
+		}
+	}
+
+	ctx := context.Background()
+	st, err := s.Up(ctx)
+	if err != nil {
+		log.Fatalf("could not join Lamina Link: %v", err)
+	}
+	var ip4 netip.Addr
+	for _, a := range st.TailscaleIPs {
+		if a.Is4() {
+			ip4 = a
+		}
+	}
+	log.Printf("on Lamina Link as %s (%s)", *name, ip4)
+
+	for _, p := range tcpPorts {
+		ln, err := s.Listen("tcp", fmt.Sprintf(":%d", p))
+		if err != nil {
+			log.Fatalf("tcp %d: %v", p, err)
+		}
+		go serveTCP(ln, net.JoinHostPort(*target, fmt.Sprint(p)))
+	}
+	for _, p := range udpPorts {
+		pc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(p)))
+		if err != nil {
+			log.Fatalf("udp %d: %v", p, err)
+		}
+		go serveUDP(pc, &net.UDPAddr{IP: net.ParseIP(*target), Port: p})
+	}
+	if *stats != "" {
+		ln, err := s.Listen("tcp", ":47901")
+		if err != nil {
+			log.Fatalf("tcp 47901: %v", err)
+		}
+		go serveTCP(ln, *stats)
+	}
+	log.Printf("forwarding tcp %v and udp %v to %s; stats reports (tcp 47901) to %s", tcpPorts, udpPorts, *target, *stats)
+
+	lc, err := s.LocalClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+	for {
+		report(ctx, lc)
+		time.Sleep(30 * time.Second)
+	}
+}
+
+func readKey(path string) string {
+	if path == "" {
+		return os.Getenv("LAMINA_LINK_HOST_KEY")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "="); ok && k == "LAMINA_LINK_HOST_KEY" {
+			return v
+		}
+	}
+	return ""
+}
+
+func serveTCP(ln net.Listener, to string) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			log.Printf("accept: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		go func() {
+			defer c.Close()
+			d, err := net.DialTimeout("tcp", to, 5*time.Second)
+			if err != nil {
+				log.Printf("tcp %s: %v", to, err)
+				return
+			}
+			defer d.Close()
+			done := make(chan struct{}, 2)
+			go func() { io.Copy(d, c); closeWrite(d); done <- struct{}{} }()
+			go func() { io.Copy(c, d); closeWrite(c); done <- struct{}{} }()
+			<-done
+			<-done
+		}()
+	}
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		cw.CloseWrite()
+	}
+}
+
+// One local UDP socket per remote (Lamina) address, so Sunshine sees a stable peer per client
+// and its replies find their way back.
+func serveUDP(pc net.PacketConn, to *net.UDPAddr) {
+	type sess struct {
+		local *net.UDPConn
+		last  time.Time
+	}
+	var mu sync.Mutex
+	sessions := map[string]*sess{}
+	go func() {
+		for range time.Tick(30 * time.Second) {
+			mu.Lock()
+			for k, s := range sessions {
+				if time.Since(s.last) > 2*time.Minute {
+					s.local.Close()
+					delete(sessions, k)
+				}
+			}
+			mu.Unlock()
+		}
+	}()
+	buf := make([]byte, 65535)
+	for {
+		n, raddr, err := pc.ReadFrom(buf)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		key := raddr.String()
+		mu.Lock()
+		s := sessions[key]
+		if s == nil {
+			local, err := net.DialUDP("udp", nil, to)
+			if err != nil {
+				mu.Unlock()
+				continue
+			}
+			s = &sess{local: local}
+			sessions[key] = s
+			go func(local *net.UDPConn, raddr net.Addr) {
+				b := make([]byte, 65535)
+				for {
+					m, err := local.Read(b)
+					if err != nil {
+						return
+					}
+					pc.WriteTo(b[:m], raddr)
+				}
+			}(local, raddr)
+		}
+		s.last = time.Now()
+		mu.Unlock()
+		s.local.Write(buf[:n])
+	}
+}
+
+// Who is connected, and how: direct (peer address) or relayed (DERP region), plus a disco ping.
+func report(ctx context.Context, lc *local.Client) {
+	st, err := lc.Status(ctx)
+	if err != nil {
+		log.Printf("status: %v", err)
+		return
+	}
+	for _, p := range st.Peer {
+		if !p.Online || len(p.TailscaleIPs) == 0 {
+			continue
+		}
+		path := "relayed via DERP " + p.Relay
+		if p.CurAddr != "" {
+			path = "direct " + p.CurAddr
+		}
+		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		pr, err := lc.Ping(pctx, p.TailscaleIPs[0], tailcfg.PingDisco)
+		cancel()
+		ping := "no answer"
+		if err == nil && pr.Err == "" {
+			via := pr.Endpoint
+			if via == "" {
+				via = "DERP " + pr.DERPRegionCode
+			}
+			ping = fmt.Sprintf("%.1f ms via %s", pr.LatencySeconds*1000, via)
+		}
+		log.Printf("peer %s %s: %s, ping %s", p.HostName, p.TailscaleIPs[0], path, ping)
+	}
+}

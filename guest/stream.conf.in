@@ -1,7 +1,13 @@
 # /etc/lamina/stream.conf: the ONE place that says which PC this laptop streams, and how.
 # Written at image build time from the workflow inputs.
 
-# PC running Sunshine (e.g. its Tailscale address).
+# Lamina Link, our own private network: on = join it (with the key baked into this image) and
+# reach the PC through its Lamina Link node (lamina-host-*) from any network; off = don't.
+LAMINA_LINK=on
+LAMINA_LINK_SERVER=https://lamina-link.rar.md
+
+# PC running Sunshine, tried when Lamina Link doesn't answer (e.g. the PC's own Tailscale
+# address, which a VM reaches through its host).
 LAMINA_HOST=@HOST@
 
 # Name shown on screen ("Connecting to <name>..."). Empty = ask the PC for its name.

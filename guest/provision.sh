@@ -80,7 +80,7 @@ echo lamina > /etc/hostname
 sed -i '/^127\.0\.1\.1/d' /etc/hosts; echo '127.0.1.1 lamina' >> /etc/hosts
 
 echo "== our scripts must at least parse"
-for f in "$G"/lamina-start "$G"/lamina-session "$G"/lamina-tailscale "$G"/lamina-netd; do bash -n "$f"; done
+for f in "$G"/lamina-start "$G"/lamina-session "$G"/lamina-link "$G"/lamina-netd; do bash -n "$f"; done
 python3 -m py_compile "$G/lamina-splash.py"
 
 echo "== pairing identity: made on first boot of each install, kept across boots, never baked in"
@@ -148,15 +148,18 @@ echo "== sound: ALSA straight to the card (no sound server adding latency)"
 systemctl unmask alsa-restore.service alsa-state.service 2>/dev/null || true
 ls /usr/share/alsa/cards 2>/dev/null | head -3 || true
 
-echo "== Tailscale, real laptops only (in a VM the host's own Tailscale reaches the PC)"
+echo "== Lamina Link: our own private network (Headscale), in VMs and on real laptops"
+# tailscaled/tailscale are our build of tailscale.com 1.104.7 + link/patches (see link/NOTICE):
+# the control protocol goes over a WebSocket (Lamina Link's control server sits behind
+# Cloudflare, which only passes WebSocket upgrades).
 cp -a /root/ts-root/. /
 rm -rf /root/ts-root
 chown root:root /usr/sbin/tailscaled /usr/bin/tailscale
-mkdir -p /etc/systemd/system/tailscaled.service.d
-printf '[Unit]\nConditionVirtualization=no\n' > /etc/systemd/system/tailscaled.service.d/90-lamina.conf
-install -m 0755 "$G/lamina-tailscale" /usr/lib/lamina/
-install -m 0644 "$G/lamina-tailscale.service" /etc/systemd/system/
-systemctl enable tailscaled.service lamina-tailscale.service
+chmod 0755 /usr/sbin/tailscaled /usr/bin/tailscale
+grep -q '^TS_CONTROL_WEBSOCKET=' /etc/default/tailscaled || echo 'TS_CONTROL_WEBSOCKET=1' >> /etc/default/tailscaled
+install -m 0755 "$G/lamina-link" /usr/lib/lamina/
+install -m 0644 "$G/lamina-link.service" /etc/systemd/system/
+systemctl enable tailscaled.service lamina-link.service
 /usr/bin/tailscale version | head -1
 
 echo "== remove what a kiosk must not have"

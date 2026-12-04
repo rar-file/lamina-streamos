@@ -1,0 +1,19 @@
+Lamina Link binaries
+====================
+
+Lamina Link is our own private network: a self-hosted Headscale (control server) plus Tailscale
+clients. The clients we ship are built from the Tailscale source, tailscale.com v1.104.7
+(https://github.com/tailscale/tailscale), Copyright (c) Tailscale Inc & contributors, under the
+BSD-3-Clause licence, with the patch in link/patches/ applied (build/build_link.sh):
+
+  0001  control/controlhttp: when TS_CONTROL_WEBSOCKET=1, speak the control protocol over a
+        WebSocket (the same way Tailscale's browser client does). Lamina Link's control server
+        sits behind Cloudflare, which passes WebSocket upgrades but drops Tailscale's own
+        "Upgrade: tailscale-control-protocol". Without the variable nothing changes.
+
+Built from that tree:
+  - tailscaled + tailscale in the StreamOS image (joins Lamina Link; see guest/lamina-link);
+  - hostlink/ (lamina-hostlink.exe): the PC's node, an embedded userspace Tailscale (tsnet) that
+    forwards Sunshine's ports to 127.0.0.1; and its test tool linkprobe.
+
+Tailscale is a trademark of Tailscale Inc.; Lamina is not affiliated with it.

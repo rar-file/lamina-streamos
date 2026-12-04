@@ -1,0 +1,14 @@
+# Lamina Link: join our own private network (Headscale) and find the PC's node, so this laptop
+# reaches its PC from any network. Runs in VMs too (the VM joins by itself).
+[Unit]
+Description=StreamOS: Lamina Link
+After=tailscaled.service network-online.target lamina-override.service
+Wants=tailscaled.service
+
+[Service]
+ExecStart=/usr/lib/lamina/lamina-link
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
