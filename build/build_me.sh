@@ -76,7 +76,7 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   # the self-test clip: noise on the lower half makes the encoder spend the whole 20 Mbps (a
   # busy picture); the upper half is mostly still, like a desktop (exercises changed-bands mode)
   mkdir -p /work/me-root/usr/share/lamina
-  # Debian's ffmpeg command with Debian's own libraries (ours have the same sonames and no encoders)
+  # the Debian ffmpeg command with the Debian libraries (ours have the same sonames and no encoders)
   LD_LIBRARY_PATH=/usr/lib/$(gcc -dumpmachine) ffmpeg -hide_banner -loglevel error -f lavfi \
     -i "testsrc2=size=1920x1080:rate=60,split[a][b];[b]crop=1920:540:0:540,noise=alls=12:allf=t+u[n];[a][n]overlay=0:540,format=yuv420p" -frames:v 240 \
     -c:v libx264 -profile:v high -preset veryfast -tune zerolatency -bf 0 -refs 1 -g 240 -keyint_min 240 \
