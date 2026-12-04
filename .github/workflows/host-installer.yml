@@ -260,6 +260,7 @@ jobs:
           $hz = (Select-String -Path $log -Pattern 'Display refresh rate \[(\d+)Hz\]' | Select-Object -Last 1).Matches.Groups[1].Value
           "capture at the Lamina's size ($want), measured mid-stream: $res, at $hz Hz"
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
+          "CAPTURED_MAIN=$want@$hz" | Add-Content $env:GITHUB_ENV   # the size check below counts it (the log is rewritten later)
           Start-Sleep 130                     # the client samples for 150 s from the stream's start
           Select-String -Path $log -Pattern 'Desktop resolution|CLIENT|Error|error|Warning' | Select-Object -Last 15 | ForEach-Object Line
 
@@ -273,6 +274,7 @@ jobs:
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           $want = @($env:CLIENT_RES) + ($env:CLIENT_RES_MORE -split ' ' | Where-Object { $_ })
           $seen = @{}; $rates = @{}
+          if ($env:CAPTURED_MAIN) { $seen[($env:CAPTURED_MAIN -split '@')[0]] = $true; $rates[$env:CAPTURED_MAIN] = $true }   # measured mid-stream
           $t0 = Get-Date
           do {
             $last = $null
