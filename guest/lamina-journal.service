@@ -4,7 +4,8 @@
 Description=StreamOS test journal export (QEMU virtio port)
 
 [Service]
-# a suspend breaks the port's write (journalctl ends): start again where it stopped (cursor file)
-ExecStart=/bin/sh -c 'exec journalctl -b -f -o short-monotonic --no-pager --cursor-file=/run/lamina-journal.cursor > /dev/virtio-ports/lamina.journal'
+# The port is opened for each line: after a suspend, writes to a port held open since before it
+# stop arriving (CI runs 15-16), while a fresh open works (the markers port is opened per line too).
+ExecStart=/bin/sh -c 'journalctl -b -f -o short-monotonic --no-pager | while IFS= read -r l; do printf "%%s\\n" "$$l" >> /dev/virtio-ports/lamina.journal; done'
 Restart=always
 RestartSec=1

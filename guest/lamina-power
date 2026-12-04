@@ -27,7 +27,7 @@ And the battery (battery saver):
   - A VM has no battery: LAMINA_BATTERY_SIM=<file with "<percent> <status>"> and
     LAMINA_BACKLIGHT_SIM=<folder with brightness, max_brightness> stand in for them (tests).
 """
-import fcntl, glob, json, os, re, select, struct, subprocess, threading, time, urllib.request
+import fcntl, glob, json, os, re, select, socket, struct, subprocess, threading, time, urllib.request
 
 RUN = "/run/lamina"
 POWER = os.environ.get("LAMINA_POWER_FILE", RUN + "/power")
@@ -166,13 +166,6 @@ def keep_wifi_up():
     return ""
 
 
-def pc_ip():
-    try:
-        return open(RUN + "/link-host").read().split()[0]
-    except (OSError, IndexError):
-        return ""
-
-
 def handshake_age(ip):
     """seconds since the last WireGuard handshake with the PC (tailscale status), or None"""
     try:
@@ -191,36 +184,35 @@ def handshake_age(ip):
     return None
 
 
-def link_first():
-    """Right after the wake, before lamina-stream sends anything: when the WireGuard keys with the PC
-    are (nearly) expired (WireGuard drops a session older than 180 s), confirm the direct path first
-    with a Lamina Link ping. Otherwise the new handshake set off by the first packet can leave by a
-    stale route and wait for WireGuard's 5 s retry (CI run 15: keys 195 s old at the wake, handshake
-    after 4.6 s, picture back after 5.2 s). With fresh keys nothing waits."""
-    ip = pc_ip()
-    if not ip:
-        return
-    age = handshake_age(ip)
-    if age is not None and age < 150:
-        return
+TS_SOCK = "/run/tailscale/tailscaled.sock"
+
+
+def renew_link():
+    """Right after the wake, before lamina-stream sends anything: have Lamina Link renew its older
+    WireGuard sessions (our tailscaled's "lamina-wake", link/patches/0002). Go's monotonic clock
+    stops during a suspend, so the Lamina's WireGuard still thinks its session with the PC is as
+    young as at the sleep, while the PC, awake all along, drops a session at 180 s; the Lamina then
+    kept sending into a dropped session until its own timers ran out (CI runs 14-16: 5-17 s to the
+    picture after a 30 s sleep). A renewed session makes the first packet start a new handshake."""
     t = time.monotonic()
     try:
-        pr = subprocess.Popen(["tailscale", "ping", "-c", "1", "--until-direct=false", "--timeout", "2s", ip],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        got = ""
-        while time.monotonic() - t < 2.5:                 # the first pong is enough (the CLI lingers)
-            r, _, _ = select.select([pr.stdout], [], [], 0.05)
-            if r:
-                line = pr.stdout.readline()
-                if not line:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(2)
+            c.connect(TS_SOCK)
+            c.sendall(b"POST /localapi/v0/debug?action=lamina-wake HTTP/1.0\r\n"
+                      b"Host: local-tailscaled.sock\r\nContent-Length: 0\r\n\r\n")
+            got = b""
+            while len(got) < 4096:
+                b = c.recv(4096)
+                if not b:
                     break
-                if line.startswith("pong"):
-                    got = line.strip()
-                    break
-        mark(f"link: keys {age} s old at the wake: path checked before the stream "
-             f"({(time.monotonic() - t) * 1000:.0f} ms, {'pong' if got else 'no pong'})")
-    except OSError:
-        pass
+                got += b
+        head, _, body = got.decode("utf-8", "replace").partition("\r\n\r\n")
+        status = head.split(" ", 2)[1] if head.count(" ") >= 1 else "?"
+        mark(f"link: at the wake, older Lamina Link sessions renewed ({status}: {body.strip()[:80]}; "
+             f"{(time.monotonic() - t) * 1000:.0f} ms)")
+    except (OSError, IndexError) as e:
+        mark(f"link: at the wake, could not ask Lamina Link to renew its sessions ({type(e).__name__})")
 
 
 def nudge_link():
@@ -272,7 +264,7 @@ def sleep_now():
         ok = "slept"
     except OSError as e:
         ok = f"could not sleep ({e})"
-    link_first()
+    renew_link()
     say("awake")
     nudge_link()
     mark(f"lid: awake ({ok} {time.clock_gettime(time.CLOCK_BOOTTIME) - t1:.1f} s; "

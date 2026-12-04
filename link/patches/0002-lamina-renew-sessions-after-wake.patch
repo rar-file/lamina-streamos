@@ -1,0 +1,107 @@
+--- a/ipn/localapi/debug.go
++++ b/ipn/localapi/debug.go
+@@ -194,6 +194,13 @@
+ 		err = h.b.DebugRebind()
+ 	case "restun":
+ 		err = h.b.DebugReSTUN()
++	case "lamina-wake": // Lamina (link/patches/0002): StreamOS's lamina-power, right after a wake
++		var renewed, active int
++		if renewed, active, err = h.b.LaminaWake(); err == nil {
++			w.Header().Set("Content-Type", "text/plain")
++			fmt.Fprintf(w, "renewed %d of %d\n", renewed, active)
++			return
++		}
+ 	case "notify":
+ 		var n ipn.Notify
+ 		err = json.NewDecoder(r.Body).Decode(&n)
+--- a/ipn/ipnlocal/lamina_wake.go
++++ b/ipn/ipnlocal/lamina_wake.go
+@@ -0,0 +1,30 @@
++// Copyright (c) Tailscale Inc & AUTHORS
++// SPDX-License-Identifier: BSD-3-Clause
++
++// Lamina addition (StreamOS link/patches/0002): renew WireGuard sessions after a suspend.
++
++package ipnlocal
++
++import (
++	"errors"
++	"time"
++)
++
++// laminaWakeRenewAfter: sessions at least this old (wall clock) are renewed at a wake.
++// WireGuard's initiator renews at 120 s and a peer drops a session at 180 s.
++const laminaWakeRenewAfter = 120 * time.Second
++
++// LaminaWake renews this node's older WireGuard sessions right after a wake from a
++// suspend (see wgengine's RenewSessionsAfterSleep for why). StreamOS's lamina-power
++// calls it through the LocalAPI: POST /localapi/v0/debug?action=lamina-wake.
++func (b *LocalBackend) LaminaWake() (renewed, active int, err error) {
++	r, ok := b.e.(interface {
++		RenewSessionsAfterSleep(time.Duration) (int, int)
++	})
++	if !ok {
++		return 0, 0, errors.New("lamina-wake: this engine cannot renew WireGuard sessions")
++	}
++	renewed, active = r.RenewSessionsAfterSleep(laminaWakeRenewAfter)
++	b.logf("lamina-wake: renewed %d of %d WireGuard sessions (older than %v)", renewed, active, laminaWakeRenewAfter)
++	return renewed, active, nil
++}
+--- a/wgengine/lamina_wake.go
++++ b/wgengine/lamina_wake.go
+@@ -0,0 +1,55 @@
++// Copyright (c) Tailscale Inc & AUTHORS
++// SPDX-License-Identifier: BSD-3-Clause
++
++// Lamina addition (StreamOS link/patches/0002): renew WireGuard sessions after a suspend.
++
++package wgengine
++
++import (
++	"time"
++
++	"github.com/tailscale/wireguard-go/device"
++	"tailscale.com/wgengine/wgint"
++)
++
++// RenewSessionsAfterSleep is for right after this machine wakes from a suspend.
++//
++// Go's monotonic clock stops while a Linux machine is suspended, so after a wake
++// wireguard-go here still thinks its sessions are as young as when it went to sleep,
++// while a peer that stayed awake may already have dropped them (RejectAfterTime,
++// 180 s). This side then keeps sending with a session the peer discards, and starts
++// a new handshake only when its own timers run out, up to 15 s later.
++//
++// For each active peer whose last handshake, by the wall clock (which does count the
++// sleep), is older than olderThan or never happened, the current session is expired,
++// so that the next packet to that peer starts a new handshake at once. It returns how
++// many sessions it renewed and how many peers are active.
++func (e *userspaceEngine) RenewSessionsAfterSleep(olderThan time.Duration) (renewed, active int) {
++	e.wgLock.Lock()
++	dev := e.wgdev
++	e.wgLock.Unlock()
++	if dev == nil {
++		return 0, 0
++	}
++	// A read-only walk over the active peers (as getStatus does; the callback must not
++	// call back into the device).
++	var keys []device.NoisePublicKey
++	dev.RemoveMatchingPeers(func(pk device.NoisePublicKey) bool {
++		keys = append(keys, pk)
++		return false
++	})
++	now := time.Now().Round(0) // the wall clock only
++	for _, pk := range keys {
++		peer, ok := dev.LookupActivePeer(pk)
++		if !ok {
++			continue
++		}
++		active++
++		if hs := wgint.PeerOf(peer).LastHandshake(); !hs.IsZero() && now.Sub(hs) < olderThan {
++			continue
++		}
++		peer.ExpireCurrentKeypairs()
++		renewed++
++	}
++	return renewed, active
++}

@@ -16,9 +16,11 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         back to a quick reconnect).
 
   0002  Control-packet tag tolerance. A control-stream packet that fails its AES-GCM tag check
-        is dropped and counted instead of ending the session; the session ends only when failures
-        persist (more than 5 in 10 s). Each dropped packet is logged with its sequence number,
-        size and the sender's address. Why: Sunshine's ENet (moonlight-common-c's fork) has its
+        is dropped and counted instead of ending the session, as long as the session's own packets
+        keep decrypting (at least one in the last 10 s); the session ends only when nothing has
+        decrypted for 10 s. The first 20 dropped packets are logged with their sequence number,
+        size and the sender's address. (A first version ended the session after more than 5 bad
+        packets in 10 s; after a 4G-to-Wi-Fi switch they arrived in a burst of 7, CI run 16.) Why: Sunshine's ENet (moonlight-common-c's fork) has its
         sender-address check disabled for roaming and tells connections apart by a 2-bit session
         id, so a stray packet of an earlier connection can be attributed to the current one; one
         such packet ended a healthy stream after a Wi-Fi/4G switch (Lamina CI, 4 Dec 2026).

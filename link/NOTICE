@@ -4,12 +4,20 @@ Lamina Link binaries
 Lamina Link is our own private network: a self-hosted Headscale (control server) plus Tailscale
 clients. The clients we ship are built from the Tailscale source, tailscale.com v1.104.7
 (https://github.com/tailscale/tailscale), Copyright (c) Tailscale Inc & contributors, under the
-BSD-3-Clause licence, with the patch in link/patches/ applied (build/build_link.sh):
+BSD-3-Clause licence, with the patches in link/patches/ applied (build/build_link.sh):
 
   0001  control/controlhttp: when TS_CONTROL_WEBSOCKET=1, speak the control protocol over a
         WebSocket (the same way Tailscale's browser client does). Lamina Link's control server
         sits behind Cloudflare, which passes WebSocket upgrades but drops Tailscale's own
         "Upgrade: tailscale-control-protocol". Without the variable nothing changes.
+
+  0002  wgengine, ipn: a LocalAPI action "lamina-wake" (POST /localapi/v0/debug?action=lamina-wake)
+        that expires each WireGuard session older than 120 s by the wall clock, so the next packet
+        starts a new handshake at once. StreamOS's lamina-power calls it right after a wake: Go's
+        monotonic clock stops during a suspend, so the Lamina's WireGuard still thinks its sessions
+        are as young as at the sleep, while the PC (awake) has already dropped them at 180 s; the
+        Lamina then sent into a dropped session for up to 15 s (Lamina CI, 4 Dec 2026). Nothing
+        else changes; nothing calls it unless asked.
 
 Built from that tree:
   - tailscaled + tailscale in the StreamOS image (joins Lamina Link; see guest/lamina-link);
