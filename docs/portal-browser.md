@@ -20,7 +20,7 @@ away from Lamina Link and the PC). The browser it uses is ours: a **minimal WPE 
   - video/audio (GStreamer), WebRTC, WebCodecs, WebGL, WebXR, gamepads;
   - speech synthesis, AVIF, JPEG XL, colour management, WOFF2, XSLT, PDF.js;
   - spell checking, accessibility (ATK), WebDriver, the remote inspector;
-  - the Wayland, headless and legacy (libwpe) platforms, the GPU process, docs, introspection;
+  - the Wayland, headless and legacy (libwpe) platforms, the GPU process, docs, introspection.
 - **Kept:**
   - HTML, CSS, JavaScript (with its JIT), forms, cookies, TLS, fonts;
   - WebKit's bubblewrap sandbox for web content.
