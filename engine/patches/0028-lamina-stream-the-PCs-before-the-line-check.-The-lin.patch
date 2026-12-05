@@ -1,0 +1,79 @@
+From 9fcfa028a42b87f3965eacd61afc5a34fd928d7a Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 21:25:49 +0000
+Subject: [PATCH] lamina-stream: the PCs before the line check. The line check
+ (~12 s, once per new network) waits after the PCs are picked and said, not
+ before: 'pc: N online' comes the moment Lamina Link has them;
+ Ctrl+Alt+Shift+N steps and shows the next PC's name during the line check,
+ and ends its 3 s result line (CI 47571134076: network up -> PCs said 19.6 s,
+ behind the line check; Lamina Link itself was up in 3.7 s)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lm_kiosk.c | 42 +++++++++++++++++++++++++-----------------
+ 1 file changed, 25 insertions(+), 17 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 58d5802..0f4e498 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1615,23 +1615,6 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       exit(5);
+     }
+     off_marked = false;
+-    /* the line check (lamina-link, once per new network, ~12 s) goes before the first stream there */
+-    if (access("/run/lamina/linecheck", F_OK) == 0) {
+-      if (!lc_since) { lc_since = lm_now_us(); lm_mark("linecheck: waiting for it"); }
+-      if (lm_now_us() - lc_since < 45000000ull) {
+-        status("Checking your line...");
+-        usleep(250000);
+-        continue;
+-      }
+-    } else if (lc_since) {
+-      lm_mark("linecheck: done after %.1f s", (lm_now_us() - lc_since) / 1e6);
+-      lc_since = 0;
+-      char line[160];
+-      if (linecheck_result(line, sizeof(line))) {        /* one line, for 3 s */
+-        status("%s", line);
+-        sleep(3);
+-      }
+-    }
+     long long sig = link_sig();                       /* Lamina Link's PCs, as we look now */
+     /* sound cards can finish probing a little after we start: look again twice */
+     if (!audio_on && audio_tries < 2 && lm_now_us() - t_boot > 5000000ull * (audio_tries + 1)) {
+@@ -1677,6 +1660,31 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       said_fallback = true;
+     }
+     if (!host_ok) said_fallback = false;
++    /* the line check (lamina-link, once per new network, ~12 s) goes before the first stream there
++     * (v0.7.8: after the PCs are picked, so they are found, and said, at once) */
++    if (access("/run/lamina/linecheck", F_OK) == 0) {
++      if (!lc_since) { lc_since = lm_now_us(); lm_mark("linecheck: waiting for it"); }
++      if (lm_now_us() - lc_since < 45000000ull) {
++        status("Checking your line...");
++        /* v0.7.8: the PCs are known before the line check ends: Ctrl+Alt+Shift+N steps (and says
++         * the next PC's name) now, not after it */
++        if (lm_switch_pc) {
++          lm_switch_pc = 0;
++          pc_next(cur_node);
++          last_host[0] = 0;
++        }
++        usleep(250000);
++        continue;
++      }
++    } else if (lc_since) {
++      lm_mark("linecheck: done after %.1f s", (lm_now_us() - lc_since) / 1e6);
++      lc_since = 0;
++      char line[160];
++      if (linecheck_result(line, sizeof(line))) {        /* one line, for 3 s (N ends it) */
++        status("%s", line);
++        for (int i = 0; i < 30 && !lm_switch_pc; i++) usleep(100000);
++      }
++    }
+     const char *via = NULL;
+     if (*link && probe_host(link, hn, sizeof(hn))) {
+       snprintf(cur_host, sizeof(cur_host), "%s", link);
+-- 
+2.56.0.windows.3
+
