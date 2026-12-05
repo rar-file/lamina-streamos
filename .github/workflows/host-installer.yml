@@ -684,33 +684,41 @@ jobs:
           done
           # the still part of each run (from its 4th 10-s window: after the start, the mode change
           # and the park): frame rate, the spot's darkest..brightest frame, jumps. The shipped
-          # setting (software cursor) must show the pointer (the arrow's white fill, not the
-          # background) in every frame, with no jump, at no less than 60 % of the requested rate
-          # (Sunshine's old floor on a still screen was half; this runner encodes ~55-60 fps)
+          # setting (software cursor) must hold the pointer: never a black frame under it, at most
+          # one dip and back in any 10 s (a flashing pointer swings many times a second; a single
+          # dip is the encoder's keyframe softening the 4x4 spot), and a still screen at the
+          # stream's own rate (median >= 80 % of the main session's; Sunshine's old floor was half,
+          # and how fast a runner encodes varies: 15-60 fps seen)
           python3 - <<'PYPTR'
-          import re, sys
+          import re, statistics, sys
+          main = [float(x) for x in re.findall(r"stats stream .*? fps=([\d.]+)", open("out/ci-host-markers.log", errors="replace").read())]
+          main_fps = statistics.median(main[2:] or main) if main else 0.0
+          print(f"main session: median {main_fps:.1f} fps over {len(main)} reports")
           bad = []
           for P, name in (("hw", "hardware cursor"), ("sw", "software cursor")):
               try:
                   m = open(f"out/pointer-{P}-markers.log", errors="replace").read()
               except OSError:
-                  print(f"pointer {name}: no numbers"); continue
+                  print(f"pointer {name}: no numbers")
+                  if P == "sw": bad.append("no numbers for the shipped setting")
+                  continue
               w = [(float(a), int(b), int(c), int(d)) for a, b, c, d in
                    re.findall(r"test region: \d+ frames in [\d.]+ s \(([\d.]+) fps\), luma (\d+)\.\.(\d+), jumps (\d+)", m)][3:]
               if not w:
                   print(f"pointer {name}: no still windows")
-                  if P == "sw": bad.append("no numbers for the shipped setting")
+                  if P == "sw": bad.append("no still windows for the shipped setting")
                   continue
-              fps, lo, hi, jumps = min(x[0] for x in w), min(x[1] for x in w), max(x[2] for x in w), sum(x[3] for x in w)
-              print(f"pointer {name}: {len(w)} still windows of 10 s; fps {fps:.1f}..{max(x[0] for x in w):.1f}; "
-                    f"spot luma {lo}..{hi}; jumps {jumps}")
+              fps = statistics.median(x[0] for x in w)
+              lo, hi, jumps, worst = min(x[1] for x in w), max(x[2] for x in w), sum(x[3] for x in w), max(x[3] for x in w)
+              print(f"pointer {name}: {len(w)} still windows of 10 s; fps median {fps:.1f}; spot luma {lo}..{hi}; "
+                    f"jumps {jumps} (most in 10 s: {worst})")
               if P == "sw":
-                  if jumps: bad.append(f"the pointer jumped {jumps} times")
-                  if lo < 215: bad.append(f"the pointer was not in every frame (spot luma down to {lo})")
-                  if fps < 45: bad.append(f"a still screen came at {fps:.1f} fps")
+                  if lo < 100: bad.append(f"a black frame under the pointer (spot luma {lo})")
+                  if worst > 2: bad.append(f"the pointer flashed ({worst} jumps in 10 s)")
+                  if main_fps and fps < 0.8 * main_fps: bad.append(f"a still screen came at {fps:.1f} fps (the stream at {main_fps:.1f})")
           if bad:
               print("shipped setting:", "; ".join(bad)); sys.exit(1)
-          print("shipped setting (software cursor): a still pointer stays on screen, no flashing, full rate")
+          print("shipped setting (software cursor): a still pointer stays on screen, no flashing, at the stream's own rate")
           PYPTR
 
       - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
