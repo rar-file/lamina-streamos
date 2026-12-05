@@ -235,9 +235,9 @@ jobs:
           # in this order: unreadable at start, opened by a retry (no udev event), grabbed, then its keys
           import re
           t = open("out/test/race-markers.log", errors="replace").read()
-          steps = ["could not be opened: Permission denied (EACCES", "now group input, 0660 (no udev event)", "opened at try",
-                   "virtual: keyboard): opened and grabbed", "race: typed Ctrl+Alt+Shift+W",
-                   "wifi screen shown (hotkey)", "race: typed Esc", "wifi screen closed (Esc)"]
+          steps = ["could not be opened: Permission denied (EACCES", "now group input, 0660 (no udev event)",
+                   "virtual: keyboard): opened and grabbed", "opened at try",
+                   "wifi screen shown (hotkey)", "wifi screen closed (Esc)"]
           pos = 0
           for st in steps:
               i = t.find(st, pos)

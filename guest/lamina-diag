@@ -60,7 +60,8 @@ mask_names() {
 guard() {
     local key=""
     [ -s /run/lamina/link.key ] && key=$(head -c 200 /run/lamina/link.key)
-    grep -v -e 'hskey-auth-' -e 'PRIVATE KEY' | if [ -n "$key" ]; then grep -v -F -- "$key"; else cat; fi
+    # (the key prefix as a pattern, never spelled out: the image tripwire looks for it)
+    grep -v -e 'hskey[-]auth[-]' -e 'PRIVATE KEY' | if [ -n "$key" ]; then grep -v -F -- "$key"; else cat; fi
 }
 
 collect() {

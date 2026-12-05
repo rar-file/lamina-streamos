@@ -1,7 +1,7 @@
-From aa1bdc7cbbc8a77a21b8e547429f85c40cc205fb Mon Sep 17 00:00:00 2001
+From 706bb625bb8d1c0b49dbd825d1c0d44298fda6f4 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Sat, 5 Dec 2026 17:42:47 +0000
-Subject: [PATCH 22/22] lamina-stream: never a screen that stays black. Nothing
+Subject: [PATCH] lamina-stream: never a screen that stays black. Nothing
  reached the screen for 2 s while frames wait (a flip that never completes,
  flips refused as busy, flip events lost three times in a row): present by
  modeset from then on with a freshly drawn status screen and say why; a
@@ -32,7 +32,7 @@ index 80d7559..1dcf47c 100644
  /* ------------------------------------------------------------------ lm_text.c */
  int  text_init(void);
 diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
-index b4aa97e..d356bef 100644
+index b4aa97e..5287033 100644
 --- a/src/lamina/lm_display.c
 +++ b/src/lamina/lm_display.c
 @@ -10,6 +10,14 @@
@@ -215,7 +215,7 @@ index b4aa97e..d356bef 100644
 +      snprintf(path, sizeof(path), "/dev/dri/card%d", n);
 +      if (!strcmp(path, card_path) || access(path, F_OK)) continue;
 +      struct cand c;
-+      if (!probe_card(path, want_saved[0] ? want_saved : NULL, &c)) continue;
++      if (!probe_card(path, NULL, &c)) continue;       /* any screen will do: the new start picks the mode */
 +      bool real = !c.simple;
 +      char drv[32];
 +      snprintf(drv, sizeof(drv), "%s", c.drv);
