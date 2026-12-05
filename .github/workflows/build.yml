@@ -304,6 +304,11 @@ jobs:
           ids = re.findall(r"pair: this Lamina's identity ([0-9a-f]{12})", text)
           print("identity at each start:", ids)
           assert len(ids) >= 3 and len(set(ids)) == 1, "the identity changed over an update or a rollback"
+          # every version here lists the same extras: none may be removed, none fetched again
+          # (v0.7.5 build 47452223938: the clean-up removed both extras in use after an update)
+          assert "extras: removed" not in text, "an extra still in use was removed"
+          assert "downloading" not in "".join(l for l in text.splitlines(True) if "extras:" in l), "an extra was fetched again"
+          print("extras: kept over the update and the rollback, nothing fetched again")
           PYORDER
 
       - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"

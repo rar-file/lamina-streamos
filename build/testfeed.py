@@ -46,8 +46,10 @@ class H(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         with lock:
             if path == "/ci-test/manifest.json":
-                # X only once the laptop has its extras (if G has any): G's extras come first
-                pick = d071 if vkey(ver) < vkey(G) or (os.path.isdir(os.path.join(d071, "extras")) and not state.get("extra_ok")) else d072
+                # X only once the laptop has G's extras: not while it is fetching them (the changed
+                # byte sent, the good copy not yet); a laptop whose image came with them asks for none
+                fetching = os.path.isdir(os.path.join(d071, "extras")) and not state["first_extra"] and not state.get("extra_ok")
+                pick = d071 if vkey(ver) < vkey(G) or fetching else d072
                 body = open(os.path.join(pick, "manifest.json"), "rb").read()
                 sig = open(os.path.join(pick, "manifest.json.sig"), "rb").read()
                 if state["first"]:

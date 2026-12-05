@@ -126,7 +126,8 @@ fetch() {   # URL DIR: download what DIR lists and is not here; 0 = all here
 gc() {   # keep what the current, GOOD and TRY layers list
     local keep="" v f sha
     for v in /opt/lamina "$L/$(sed -n 's/^GOOD=//p' "$U/state" 2>/dev/null)" "$L/$(sed -n 's/^TRY=//p' "$U/state" 2>/dev/null)"; do
-        [ -d "$v" ] && keep="$keep $(list "$v" | awk '{print $2}')"
+        # one line: with several extras, awk's newlines between them would match no " $sha "
+        [ -d "$v" ] && keep="$keep $(list "$v" | awk '{printf "%s ", $2}')"
     done
     for f in "$X"/*.raw; do
         [ -e "$f" ] || continue
