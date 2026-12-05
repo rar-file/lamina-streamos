@@ -1,0 +1,81 @@
+From a9f3625c381602dbca7bb4139eb2bed2b4bf3c78 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 22:06:11 +0000
+Subject: [PATCH] lamina-stream: a line said again is counted, not printed
+ again (moonlight-common-c's 'Waiting for IDR frame', once per frame on a
+ lossy line, filled most of a ThinkPad boot's 16 MB journal: within 2 s the
+ same line is counted and the count follows it); the PC's side of the start is
+ marked with its time (Sunshine's /launch: 3.1 s of the 3.7 s from PC found to
+ connected on the ThinkPad X13)
+
+---
+ src/lamina/lm_kiosk.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 0f4e498..8d9c869 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1098,6 +1098,33 @@ static void abr_changed(int nk, uint64_t now, double rtt) {
+ static volatile int terminated, term_code;
+ static CONNECTION_LISTENER_CALLBACKS cb;
+ 
++/* moonlight-common-c says some lines once per frame while it waits ("Waiting for IDR frame" 60
++ * times a second on a lossy line: most of a ThinkPad boot's journal, which on disk is 16 MB):
++ * the same line again within 2 s is counted, not printed, and the count follows it */
++static pthread_mutex_t log_mx = PTHREAD_MUTEX_INITIALIZER;
++static void lm_log(const char *fmt, ...) {
++  static char last[160];
++  static uint64_t last_us;
++  static int repeats;
++  char buf[512];
++  va_list ap;
++  va_start(ap, fmt);
++  vsnprintf(buf, sizeof buf, fmt, ap);
++  va_end(ap);
++  uint64_t now = lm_now_us();
++  pthread_mutex_lock(&log_mx);
++  if (last[0] && strncmp(buf, last, sizeof last - 1) == 0 && now - last_us < 2000000) {
++    repeats++;
++  } else {
++    if (repeats) printf("(the line before: %d more times)\n", repeats);
++    repeats = 0;
++    snprintf(last, sizeof last, "%s", buf);
++    last_us = now;
++    fputs(buf, stdout);
++  }
++  pthread_mutex_unlock(&log_mx);
++}
++
+ static void on_terminated(int err) {
+   connection_callbacks.connectionTerminated(err);   /* upstream prints the reason */
+   term_code = err;
+@@ -1267,6 +1294,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+    * would leave the PC's screen at 15 Hz after the saver turns off mid-stream) */
+   tell_pc_mode(at, cfg->stream.width, cfg->stream.height, fps_cfg);
+   http_set_timeout(30);
++  uint64_t t_launch = lm_now_us();
+   int r = gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask);
+   if (r < 0) {
+     lm_mark("stream: launch failed (%d) %s", r, gs_error ? gs_error : "");
+@@ -1274,6 +1302,9 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+     nap_ms(3000);
+     return;
+   }
++  /* the PC's side of the start (Sunshine's /launch: on Windows it probes its encoders again when no
++   * stream runs; ThinkPad X13 boot 9bb80699: 3.1 s of the 3.7 s from PC found to connected) */
++  lm_mark("stream: the PC started the session in %.0f ms", (lm_now_us() - t_launch) / 1000.0);
+   audio_on = audio_probe();
+   stats_set_info(cfg->stream.width, cfg->stream.height, cfg->stream.fps, cfg->stream.bitrate);
+   session_state("streaming");
+@@ -1546,6 +1577,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   cb.connectionTerminated = on_terminated;
+   cb.stageFailed = on_stage_failed;
+   cb.connectionStarted = on_started;
++  cb.logMessage = lm_log;
+ 
+   audio_on = audio_probe();
+ 
+-- 
+2.56.0.windows.3
+
