@@ -260,10 +260,23 @@ jobs:
           if (-not $res) { throw "the virtual display never took the Lamina's size $want" }
           "CAPTURED_MAIN=$want@$hz" | Add-Content $env:GITHUB_ENV
 
-      - name: "Pointer test (numbers only): a still pointer on a still screen, with the virtual display's hardware cursor (as shipped), then without"
+      - name: "Pointer test (numbers only): a still pointer on a still screen, with the virtual display's hardware cursor, then its software cursor (as shipped)"
         timeout-minutes: 12
         run: |
           $log = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $x = 'C:\VirtualDisplayDriver\vdd_settings.xml'
+          $shipped = if ((Get-Content LaminaHost/vdd/vdd_settings.xml -Raw) -match '<HardwareCursor>true</HardwareCursor>') { 'true' } else { 'false' }
+          "shipped: HardwareCursor $shipped"
+          function Set-Cursor($hw) {
+            $t = Get-Content $x -Raw
+            $n = $t -replace '<HardwareCursor>(true|false)</HardwareCursor>', "<HardwareCursor>$hw</HardwareCursor>"
+            if ($n -ne $t) {
+              [IO.File]::WriteAllText($x, $n)
+              $dev = Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' } | Select-Object -First 1
+              pnputil /restart-device "$($dev.InstanceId)" | Out-Null
+              "$(Get-Date -Format o) the virtual display: HardwareCursor $hw"
+            }
+          }
           $u = (Get-CimInstance Win32_ComputerSystem).UserName
           # the pointer parked mid-screen, from the signed-in user's own session (a task there)
           $cx = [int]($env:CLIENT_RES.Split('x')[0]) / 2; $cy = [int]($env:CLIENT_RES.Split('x')[1]) / 2
@@ -275,35 +288,27 @@ jobs:
             $t = Get-Date
             while (@(Select-String -Path $log -Pattern $pattern).Count -lt $c0 + $more -and ((Get-Date) - $t).TotalMinutes -lt $minutes) { Start-Sleep 2 }
           }
-          foreach ($phase in 'hardware cursor', 'software cursor') {
-            if ($phase -eq 'software cursor') {
-              # the virtual display without its hardware cursor: Windows draws the pointer into the picture
-              $x = 'C:\VirtualDisplayDriver\vdd_settings.xml'
-              (Get-Content $x -Raw) -replace '<HardwareCursor>true</HardwareCursor>', '<HardwareCursor>false</HardwareCursor>' | Set-Content -Encoding utf8 $x
-              $dev = Get-PnpDevice | Where-Object { $_.HardwareID -contains 'Root\MttVDD' } | Select-Object -First 1
-              pnputil /restart-device "$($dev.InstanceId)" | Out-Null
-              "$(Get-Date -Format o) the virtual display now has no hardware cursor"
-            }
+          foreach ($hw in 'true', 'false') {
+            Set-Cursor $hw
             Wait-Count 'CLIENT CONNECTED' 1 6
-            "$(Get-Date -Format o) pointer test, $($phase): the Lamina streams"
-            # the pointer is put on the same spot every 5 s (no move once it is there) until this
-            # Lamina has gone: its mode change reconnects at once, so only after 30 s of streaming
-            # does "nobody connected" end the phase
+            "$(Get-Date -Format o) pointer test, HardwareCursor $($hw): the Lamina streams"
+            # the pointer goes to its spot during the first 20 s (after the Lamina's mode change),
+            # then nobody touches it until this Lamina has gone (a disconnect after 30 s of
+            # streaming with nobody connected; the mode change reconnects at once)
             $t = Get-Date
             while (((Get-Date) - $t).TotalMinutes -lt 5) {
-              schtasks /run /tn LaminaCiPark | Out-Null
+              if (((Get-Date) - $t).TotalSeconds -lt 20) { schtasks /run /tn LaminaCiPark | Out-Null }
               Start-Sleep 5
               $c = @(Select-String -Path $log -Pattern 'CLIENT CONNECTED').Count
               $d = @(Select-String -Path $log -Pattern 'CLIENT DISCONNECTED').Count
               if (((Get-Date) - $t).TotalSeconds -gt 30 -and $d -ge $c) { break }
             }
-            "$(Get-Date -Format o) pointer test, $($phase): the Lamina has gone"
+            "$(Get-Date -Format o) pointer test, HardwareCursor $($hw): the Lamina has gone"
             Select-String -Path $log -Pattern 'Minimum FPS target' | Select-Object -Last 1 | ForEach-Object Line
           }
           schtasks /delete /f /tn LaminaCiPark | Out-Null
           # back to the shipped setting for the rest of the test
-          $x = 'C:\VirtualDisplayDriver\vdd_settings.xml'
-          (Get-Content $x -Raw) -replace '<HardwareCursor>false</HardwareCursor>', '<HardwareCursor>true</HardwareCursor>' | Set-Content -Encoding utf8 $x
+          Set-Cursor $shipped
 
       - name: "The captured size is the Lamina's exact size for every screen size (and its refresh)"
         timeout-minutes: 16
@@ -659,7 +664,7 @@ jobs:
           rm -f override.conf
           cat out/ci-host-samples.txt
 
-      - name: "Pointer test (numbers only): the pointer's spot in every frame for 30 s, hardware cursor then software cursor"
+      - name: "Pointer test (numbers only): the pointer's spot in every frame, hardware cursor then software cursor; the shipped setting must hold it still at full rate"
         env:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
@@ -669,27 +674,41 @@ jobs:
             (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_TEST_REGION=%s\n' \
               "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$REGION" > override-pointer.conf)
             python3 streamos/build/vmtest.py client.qcow2 out --persist --seconds 300 --res "$CLIENT_RES" --override override-pointer.conf \
-              --tag "pointer-$P" --no-shots --stream-samples 75 --mouse-park 0.5,0.5 --expect "streaming" --expect "test region:" \
+              --tag "pointer-$P" --no-shots --stream-samples 85 --mouse-park 0.5,0.5 --expect "streaming" --expect "test region:" \
               || echo "pointer test $P: no numbers"
             rm -f override-pointer.conf
             echo "--- $P cursor:"; grep -h "test region:" "out/pointer-$P-markers.log" | cut -c1-160 || true
             [ "$P" = sw ] || sleep 8           # the PC switches its virtual display's cursor mode
           done
-          # the still part of each run (from its 3rd 10-s window: after the start, the mode change
-          # and the first park): frame rate, the spot's darkest..brightest frame, jumps
+          # the still part of each run (from its 4th 10-s window: after the start, the mode change
+          # and the park): frame rate, the spot's darkest..brightest frame, jumps. The shipped
+          # setting (software cursor) must show the pointer (the arrow's white fill, not the
+          # background) in every frame, with no jump, at no less than 60 % of the requested rate
+          # (Sunshine's old floor on a still screen was half; this runner encodes ~55-60 fps)
           python3 - <<'PYPTR'
-          import re
+          import re, sys
+          bad = []
           for P, name in (("hw", "hardware cursor"), ("sw", "software cursor")):
               try:
                   m = open(f"out/pointer-{P}-markers.log", errors="replace").read()
               except OSError:
                   print(f"pointer {name}: no numbers"); continue
               w = [(float(a), int(b), int(c), int(d)) for a, b, c, d in
-                   re.findall(r"test region: \d+ frames in [\d.]+ s \(([\d.]+) fps\), luma (\d+)\.\.(\d+), jumps (\d+)", m)][2:]
+                   re.findall(r"test region: \d+ frames in [\d.]+ s \(([\d.]+) fps\), luma (\d+)\.\.(\d+), jumps (\d+)", m)][3:]
               if not w:
-                  print(f"pointer {name}: no still windows"); continue
-              print(f"pointer {name}: {len(w)} still windows of 10 s; fps {min(x[0] for x in w):.1f}..{max(x[0] for x in w):.1f}; "
-                    f"spot luma {min(x[1] for x in w)}..{max(x[2] for x in w)}; jumps {sum(x[3] for x in w)}")
+                  print(f"pointer {name}: no still windows")
+                  if P == "sw": bad.append("no numbers for the shipped setting")
+                  continue
+              fps, lo, hi, jumps = min(x[0] for x in w), min(x[1] for x in w), max(x[2] for x in w), sum(x[3] for x in w)
+              print(f"pointer {name}: {len(w)} still windows of 10 s; fps {fps:.1f}..{max(x[0] for x in w):.1f}; "
+                    f"spot luma {lo}..{hi}; jumps {jumps}")
+              if P == "sw":
+                  if jumps: bad.append(f"the pointer jumped {jumps} times")
+                  if lo < 215: bad.append(f"the pointer was not in every frame (spot luma down to {lo})")
+                  if fps < 45: bad.append(f"a still screen came at {fps:.1f} fps")
+          if bad:
+              print("shipped setting:", "; ".join(bad)); sys.exit(1)
+          print("shipped setting (software cursor): a still pointer stays on screen, no flashing, full rate")
           PYPTR
 
       - name: "The PC's screen takes the Lamina's exact mode: two more screen sizes (numbers only)"
