@@ -53,7 +53,9 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   mkdir -p usr/lib/extension-release.d
   printf "ID=_any\nSYSEXT_LEVEL=1\n" > "usr/lib/extension-release.d/extension-release.$NAME"
   rm -f "/out/$NAME.raw"
-  mksquashfs /w/root "/out/$NAME.raw" -all-root -noappend -comp xz -quiet
+  # no build time inside (file and image times fixed, no xattrs): the same packages make the same
+  # image, so a release whose extras did not change asks no Lamina to download them again
+  mksquashfs /w/root "/out/$NAME.raw" -all-root -noappend -comp xz -quiet -mkfs-time 0 -all-time 0 -no-xattrs
   chmod 0644 "/out/$NAME.raw"
 '
 sha=$(sha256sum "$OUT/$NAME.raw" | cut -d' ' -f1)

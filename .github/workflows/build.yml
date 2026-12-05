@@ -114,6 +114,16 @@ jobs:
               fi
             fi
             BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            # built twice, the same sha256 (no time inside): checked on the first extra made only of
+            # Debian packages; a release with the same packages then downloads nothing new
+            if [ -z "$wpe" ] && [ ! -e work/extras-again/checked ]; then
+              mkdir -p work/extras-again
+              BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras-again "$name" "$pkgs" $units > /dev/null
+              a=$(awk -v n="$name" '$1 == n {print $2}' work/extras/extras.list)
+              b=$(awk -v n="$name" '$1 == n {print $2}' work/extras-again/extras.list)
+              if [ "$a" != "$b" ]; then echo "::error::extra $name built twice differs ($a, $b): every release would download it again"; exit 1; fi
+              echo "extra $name: built twice, the same sha256"; touch work/extras-again/checked
+            fi
             # never Debian's full Mesa in an extra (libllvm19 alone is 124 MB): the browser brings its own
             if grep -E '^(libllvm[0-9]*|mesa-libgallium)$' "work/extras/$name.packages"; then
               echo "::error::extra $name carries Debian's Mesa (above): the browser's own minimal Mesa must be in its tree"; exit 1
