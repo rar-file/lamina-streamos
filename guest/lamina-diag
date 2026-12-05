@@ -9,12 +9,18 @@
 # codes and identity keys are cut out before it leaves, and a line that still looks like one is
 # dropped. The feed (update-feed on Lamina Link, or LAMINA_UPDATE_FEED in tests) keeps it per
 # node and boot. LAMINA_DIAG=off: nothing is collected or sent.
+# Earlier boots (0.7.9): the journal is kept on disk, so every upload also carries what the feed
+# has not had of the last 8 boots before this one (their lines after the last upload that reached
+# the feed, or all of them when none did: a boot without network, a shutdown upload that never
+# left), with the list of boots on this disk. /var/lib/lamina/diag-sent remembers per boot how far
+# the feed has it.
 set -u
 . /usr/lib/lamina/lamina-conf.sh
 NODE=${LAMINA_UPDATE_NODE:-update-feed}
 MAX=$((2 * 1024 * 1024))
 W=/run/lamina/diag
 mkdir -p "$W" && chmod 0700 "$W"
+SENT=/var/lib/lamina/diag-sent
 
 mark() {
     logger -t lamina-diag -- "$*"
@@ -94,8 +100,43 @@ collect() {
         { nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null
           journalctl -b -o short-monotonic --no-pager -q -u NetworkManager 2>/dev/null \
               | grep -E 'state change|Activation|connectivity|dhcp4|supplicant|disconnect|reason' | tail -n 400; } | mask_names
+        earlier
         echo "== end"
     } | scrub | guard | tail -c "$MAX"
+}
+
+# the last 8 boots before this one: what the feed has not had of them (diag-sent: "BOOT UPTIME")
+earlier() {   # once per boot (earlier boots do not change): kept in /run
+    if [ ! -s "$W/earlier.txt" ]; then
+        earlier_scan > "$W/earlier.txt.tmp" && mv -f "$W/earlier.txt.tmp" "$W/earlier.txt"
+    fi
+    cat "$W/earlier.txt" 2>/dev/null
+}
+earlier_scan() {
+    local idx id upto
+    echo "== boots on this disk (newest last)"
+    journalctl --list-boots --no-pager -q 2>/dev/null | tail -n 10
+    journalctl --list-boots --no-pager -q 2>/dev/null | awk '$1 ~ /^-[0-9]+$/ && $1 >= -8 {print $1, $2}' |
+    while read -r idx id; do
+        [ -n "$id" ] || continue
+        upto=$(awk -v b="$id" '$1 == b {u=$2} END {print u+0}' "$SENT" 2>/dev/null)
+        echo "== earlier boot $idx ($id): the feed had it up to ${upto:-0} s; after that:"
+        { journalctl -b "$id" -o short-monotonic --no-pager -q 2>/dev/null \
+              | grep -E '^\[[ 0-9.]+\] [^ ]+ (lamina[^ :]*|layer-boot)(\[[0-9]+\])?: |systemd(-logind)?\[[0-9]+\]: .*(lamina|[Ss]uspend|[Ss]leep|Reached target|Lid|Power key|[Ss]hutdown|[Rr]eboot|Stopped target)|NetworkManager\[[0-9]+\]: .*(state change|Activation|dhcp4|disconnect)'
+          journalctl -b "$id" -k -o short-monotonic --no-pager -q 2>/dev/null \
+              | grep -iE 'suspend|resume|PM: |watchdog|panic|oops|BUG|reboot|power down|thermal' ; } \
+          | awk -v u="${upto:-0}" '{ if ($1 == "[") t = $2 + 0; else t = substr($1, 2) + 0 } t > u' \
+          | tail -n 250 | mask_names
+    done
+}
+
+# how far the feed has this boot (after an upload that reached it)
+sent_rec() {
+    local up
+    up=$(head -1 "$W/now.txt" | sed -n 's/.* uptime \([0-9.]*\) s$/\1/p')
+    [ -n "$up" ] || return 0
+    mkdir -p "$(dirname "$SENT")"
+    { grep -v "^$boot " "$SENT" 2>/dev/null | tail -n 30; echo "$boot $up"; } > "$SENT.tmp" && mv -f "$SENT.tmp" "$SENT"
 }
 
 send() {   # send [MAXSECONDS]
@@ -111,7 +152,7 @@ send() {   # send [MAXSECONDS]
 case "${1:-run}" in
     final)
         collect > "$W/now.txt"
-        send 10 && mark "diag: sent at shutdown ($(( $(stat -c %s "$W/now.txt") / 1024 )) KB)"
+        send 10 && { sent_rec; mark "diag: sent at shutdown ($(( $(stat -c %s "$W/now.txt") / 1024 )) KB)"; }
         exit 0 ;;
     run) ;;
     *) echo "usage: lamina-diag run|final" >&2; exit 2 ;;
@@ -138,6 +179,7 @@ while true; do
     sum=$(sha256sum "$W/now.txt" | cut -c1-16)
     if [ "$sum" != "$last" ]; then
         if send 30; then
+            sent_rec
             last=$sum; sent=$((sent + 1))
             [ "$sent" -le 2 ] && mark "diag: sent $(( $(stat -c %s "$W/now.txt") / 1024 )) KB to the feed (boot ${boot:0:8}, upload $sent)"
         elif [ "$told_wait" = 0 ]; then

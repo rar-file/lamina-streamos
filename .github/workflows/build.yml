@@ -437,6 +437,17 @@ jobs:
               assert "hskey-auth-" not in t and "PRIVATE KEY" not in t, f"{f}: a key"
               print(f"{os.path.basename(f)}: {len(t)} bytes, {t.count(chr(10))} lines, nothing secret")
           assert seen_input, "no boot's diagnostics have the input lines"
+          # earlier boots (v0.7.9): a later boot carries what the feed had not had of the one before
+          # (after its last upload, e.g. its shutdown), and knows how far the feed had it
+          ids = {os.path.basename(f)[5:13] for f in files}
+          prev = []
+          for f in files:
+              t = open(f, errors="replace").read()
+              for m in re.finditer(r"== earlier boot -1 \(([0-9a-f]{32})\): the feed had it up to ([0-9.]+) s; after that:\n(.*?)(?=\n== )", t, re.S):
+                  prev.append((os.path.basename(f), m.group(1), float(m.group(2)), m.group(3).count("\n") + 1))
+          for p in prev: print("earlier boot in %s: %s, the feed had it up to %.0f s, %d lines after that" % p)
+          sent_before = [p for p in prev if p[1][:8] in ids and p[2] > 0 and p[3] > 0]
+          assert sent_before, "no boot carried the lines of the boot before it after its last upload"
           PYDIAG
           NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/diag-*.log
 
