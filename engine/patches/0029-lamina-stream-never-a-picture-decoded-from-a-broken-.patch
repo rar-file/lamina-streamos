@@ -1,0 +1,89 @@
+From bf4cfd784f9b704719e1777cfffa7c3637c6cdd1 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 21:03:34 +0000
+Subject: [PATCH] lamina-stream: never a picture decoded from a broken chain of
+ frames. A frame number that skips one (a frame lost on the way) holds the
+ last good picture until a clean key frame is decoded, and asks for that key
+ frame at once; hold start and end are marked with how long it held (the
+ ThinkPad X13 showed blue and purple garbage after a 6 % loss burst)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lm_video.c | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index 7ba80ce..c7a60a9 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -40,6 +40,8 @@ static AVFrame *last_f;        /* newest decoded frame (self-test bench) */
+  * flush the decoder, ask the PC for a fresh IDR frame (moonlight-common-c then drops frames until
+  * it arrives), and withhold every frame until a clean IDR decodes. */
+ static int need_key;
++static int last_fn;             /* the last frame number (v0.7.9 hold; defined below) */
++static uint64_t hold_since;
+ static uint64_t last_idr_request;
+ 
+ static int request_idr(void) {
+@@ -69,6 +71,8 @@ static bool last_full;
+ static int lv_setup(int videoFormat, int width, int height, int redrawRate, void *context, int drFlags) {
+   (void)context; (void)drFlags;
+   need_key = 0;                       /* moonlight-common-c starts every stream with an IDR frame */
++  last_fn = -1;
++  hold_since = 0;
+   long n = sysconf(_SC_NPROCESSORS_ONLN);
+   int threads = n < 2 ? 1 : (n > SLICES_PER_FRAME ? SLICES_PER_FRAME : (int)n);
+   if (ffmpeg_init(videoFormat, width, height, SLICE_THREADING, 2, threads) < 0) {
+@@ -361,9 +365,35 @@ void lamina_video_bench(void) {
+           (t1 - t0) / 1000.0 / N, (t2 - t1) / 1000.0 / N, (t3 - t2) / 1000.0 / N, n / 1024);
+ }
+ 
++/* v0.7.9: never a picture decoded from a broken chain of frames (the ThinkPad X13 showed blue and
++ * purple garbage after a 6 % loss burst). A frame number that skips one means a frame was lost on
++ * the way: every frame after it may refer to it. From that moment until a clean key frame (IDR)
++ * is decoded, the last good picture stays on screen (the decoder still decodes, nothing is
++ * shown), and the key frame is asked for at once, not after several "waiting" frames. */
++static int last_fn = -1;
++static uint64_t hold_since;
++static char hold_why[48];
++
++static void hold_start(const char *why) {
++  if (!hold_since) {
++    hold_since = lm_now_us();
++    snprintf(hold_why, sizeof(hold_why), "%s", why);
++    lm_mark("video: %s: the last good picture stays until a clean key frame", why);
++  }
++}
++
+ static int lv_submit(PDECODE_UNIT du) {
+   uint64_t li_now = LiGetMicroseconds();
+   uint64_t t0 = lm_now_us();
++  if (last_fn >= 0 && du->frameNumber != last_fn + 1 && du->frameType != FRAME_TYPE_IDR && du->frameNumber > last_fn) {
++    char why[48];
++    snprintf(why, sizeof(why), "frame %d lost", last_fn + 1);
++    hold_start(why);
++    need_key = 1;
++    last_fn = du->frameNumber;
++    request_idr();
++  }
++  last_fn = du->frameNumber;
+ 
+   ensure_buf_size(&buf, &buf_size, (size_t)du->fullLength + AV_INPUT_BUFFER_PADDING_SIZE);
+   int len = 0;
+@@ -398,7 +428,12 @@ static int lv_submit(PDECODE_UNIT du) {
+   if (need_key) {
+     if (du->frameType == FRAME_TYPE_IDR && (f->flags & AV_FRAME_FLAG_KEY)) {
+       need_key = 0;                  /* clean again */
++      if (hold_since) {
++        lm_mark("video: clean key frame: the picture moves again (%s; held %.0f ms)", hold_why, (lm_now_us() - hold_since) / 1000.0);
++        hold_since = 0;
++      }
+     } else {
++      hold_start("a broken frame");
+       stats_withheld();
+       return lm_now_us() - last_idr_request > 500000ull ? request_idr() : DR_OK;
+     }
+-- 
+2.56.0.windows.3
+
