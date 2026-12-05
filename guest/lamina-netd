@@ -85,12 +85,21 @@ while true; do
     uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null)
     [ -n "$uuid" ] || continue
     if grep -qx "$uuid" "$LOCKS"; then
-        bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
-        if [ "$uuid $bssid" != "$said_conn" ]; then
-            log "access point lock in place: $bssid (no background scans on this connection)"
-            said_conn="$uuid $bssid"
+        bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print toupper($3); exit}')
+        have=$(nmcli -g 802-11-wireless.bssid connection show uuid "$uuid" 2>/dev/null | tr -d '\\' | tr 'a-f' 'A-F')
+        if [ -n "$bssid" ] && [ "$have" = "$bssid" ]; then
+            if [ "$uuid $bssid" != "$said_conn" ]; then
+                log "access point lock in place: $bssid (no background scans on this connection)"
+                said_conn="$uuid $bssid"
+            fi
+            settled=1; continue
         fi
-        settled=1; continue
+        # on our list, but the profile no longer carries the lock (lifted by an older version at
+        # its start, or by hand) or names another access point: set it again, below, at every
+        # connection (v0.7.9: the ThinkPad X13 ran unlocked from its second boot on)
+        [ -n "$bssid" ] || continue
+        sed -i "/^$uuid\$/d" "$LOCKS"
+        log "access point lock missing on this connection (${have:-none}, joined $bssid): setting it again"
     fi
     if [ "${fp##*|}" = streaming ]; then settled=1; continue; fi      # never interrupt a running stream
     bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
