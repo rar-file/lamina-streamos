@@ -1,0 +1,50 @@
+From 496e2434bd0deaf13f0646675822c2d1dd974c7c Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 22:10:20 +0000
+Subject: [PATCH] lamina-stream: no PC while the lid is closed from the start.
+ lamina-power says 'sleep' before anything connects when the Lamina restarts
+ into an update with the lid closed (0.7.9): the kiosk reaches no PC (the PC
+ sees no session and no screen change), shows only the wordmark and says
+ 'sleeping'; once the lid opens it goes on to the PC as at any start
+
+---
+ src/lamina/lm_kiosk.c | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 8d9c869..ace1021 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1605,10 +1605,28 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   bool said_fallback = false;
+   lm_identity_ensure(keydir);
+   int known_retry = 0, https_hung = 0;
+-  bool off_marked = false;
++  bool off_marked = false, lid_marked = false;
+   uint64_t lc_since = 0;
+   for (;;) {
+     char hn[128];
++    /* the lid is closed before any PC was reached (lamina-power says "sleep" from the start: a
++     * restart into an update with the lid closed, 0.7.9): reach no PC, show only the wordmark */
++    if (power_state() == LM_POWER_SLEEP) {
++      if (!lid_marked) {
++        lid_marked = true;
++        status("%s", "");
++        lamina_ui_kick();
++        session_state("sleeping");
++        lm_mark("power: the lid is closed: reaching no PC until it opens");
++      }
++      usleep(100000);
++      continue;
++    }
++    if (lid_marked) {
++      lid_marked = false;
++      session_state("idle");
++      lm_mark("power: the lid is open: on to the PC");
++    }
+     if (wifi_visible()) { usleep(200000); continue; }    /* the Wi-Fi screen is up: no PC, no stream */
+     if (access("/run/lamina/portal", F_OK) == 0) {
+       /* a hotel/cafe Wi-Fi login page is in the way: lamina-portal shows it in its own sandboxed
+-- 
+2.56.0.windows.3
+
