@@ -1,0 +1,120 @@
+From a7462cb45dcf289136f9360c5b68ef29f80874fc Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 21:02:10 +0000
+Subject: [PATCH] lamina-stream: a Wi-Fi scan is not a clogged line. A short
+ pause (the round trip high for at most 300 ms, then back, nothing lost)
+ leaves round-trip variance that no longer counts as bad for 3 s, so it never
+ steps down or clogs; a remembered ceiling climbs back +10% (at least 500
+ kbps) after every 30 s of clean stream until there is none; the rates and
+ ceilings remembered before v0.7.9 are forgotten once (the ThinkPad X13's
+ start rate fell 10000 -> 5626 -> 3000 over three boots)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lm_kiosk.c | 61 ++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index d7f645b..58d5802 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -33,6 +33,7 @@
+ 
+ #include <arpa/inet.h>
+ #include <errno.h>
++#include <dirent.h>
+ #include <fcntl.h>
+ #include <math.h>
+ #include <linux/kd.h>
+@@ -753,7 +754,16 @@ static bool audio_probe(void) {
+  *   not), the route itself got slower (e.g. +80 ms): the baseline moves there and the rate we
+  *   had comes back (at the next still moment), and that step does not count as a clog.
+  * The working rate and that ceiling are remembered per network (the gateway's MAC address), so
+- * the next session on the same network starts there. Every step is logged with its reason. */
++ * the next session on the same network starts there. Every step is logged with its reason.
++ *
++ * v0.7.9 (ThinkPad X13: the start rate fell 10000 -> 5626 -> 3000 over three boots):
++ *   a short pause (the round trip high for at most 300 ms, then back, nothing lost: a Wi-Fi
++ *   background scan stalls the radio ~100 ms) is not a clogged line: the round-trip variance it
++ *   leaves behind does not count as "bad" for the next 3 s, so it never steps down or clogs;
++ *   a remembered ceiling climbs back: +10% (at least 500 kbps) after every 30 s of clean stream,
++ *   until it is above the line's own ceiling again (no ceiling);
++ *   the rates and ceilings remembered before v0.7.9 are forgotten once. */
++static uint64_t abr_spike_start, abr_scan_until, abr_ceil_up_at, abr_scan_said;
+ #define ABR_SECONDS 300
+ static struct { double rtt; uint64_t t; } abr_hist[ABR_SECONDS];
+ static int abr_head, abr_count;
+@@ -841,6 +851,23 @@ static void abr_load(int max_kbps) {
+   }
+   abr_cur = abr_max;
+   abr_ceiling = abr_max + 1;
++  if (access("/var/lib/lamina/state/abr-reset-v079", F_OK) != 0) {
++    /* the rates and ceilings learned with background scans counted as clogs: forget them once */
++    int n = 0;
++    DIR *d = opendir("/var/lib/lamina/state");
++    struct dirent *e;
++    while (d && (e = readdir(d))) {
++      if (!strncmp(e->d_name, "abr-", 4) && strcmp(e->d_name, "abr-reset-v079")) {
++        char fp[300];
++        snprintf(fp, sizeof(fp), "/var/lib/lamina/state/%s", e->d_name);
++        if (unlink(fp) == 0) n++;
++      }
++    }
++    if (d) closedir(d);
++    FILE *m = fopen("/var/lib/lamina/state/abr-reset-v079", "w");
++    if (m) fclose(m);
++    lm_mark("bitrate: the rates and ceilings remembered before v0.7.9 forgotten once (%d networks)", n);
++  }
+   char path[128];
+   abr_path(path, sizeof(path));
+   FILE *f = fopen(path, "r");
+@@ -868,6 +895,20 @@ static double abr_recent_min(uint64_t now, uint64_t window) {
+ }
+ 
+ static void abr_sample(double rtt, uint64_t now) {
++  /* a short pause: high for at most 300 ms, then back, nothing lost (a Wi-Fi scan) */
++  if (abr_base > 0 && rtt > abr_base + 20) {
++    if (!abr_spike_start) abr_spike_start = now;
++  } else if (abr_spike_start) {
++    uint64_t len = now - abr_spike_start;
++    abr_spike_start = 0;
++    if (len <= 300000ull && abr_lossy_secs == 0 && abr_loss_last < 0.5) {
++      abr_scan_until = now + 3000000ull;
++      if (now - abr_scan_said >= 60000000ull) {
++        lm_mark("bitrate: a short pause (%.0f ms, nothing lost: a Wi-Fi scan?) is not a clogged line", len / 1000.0);
++        abr_scan_said = now;
++      }
++    }
++  }
+   abr_recent[abr_recent_i].rtt = rtt;
+   abr_recent[abr_recent_i].t = now;
+   abr_recent_i = (abr_recent_i + 1) % 32;
+@@ -935,8 +976,22 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+             r < abr_rtt_before - 10 ? "helped" : "kept: packets were lost (a full queue)", abr_rtt_before, r, loss);
+   }
+   bool severe = rtt > abr_base + 100;
+-  bool bad = rtt > abr_base + 20 || var > 15;
+-  bool good = rtt <= abr_base + 8 && var <= 8 && abr_lossy_secs == 0;
++  bool scan_after = now < abr_scan_until;           /* the variance a short pause left behind */
++  bool bad = rtt > abr_base + 20 || (var > 15 && !scan_after);
++  bool good = rtt <= abr_base + 8 && (var <= 8 || scan_after) && abr_lossy_secs == 0;
++  /* a remembered ceiling climbs back after every 30 s of clean stream */
++  if (abr_ceiling <= abr_max && abr_good_since && now - abr_good_since >= 30000000ull &&
++      (!abr_ceil_up_at || now - abr_ceil_up_at >= 30000000ull)) {
++    int old = abr_ceiling, step = abr_ceiling / 10 < 500 ? 500 : abr_ceiling / 10;
++    abr_ceiling += step;
++    abr_ceil_up_at = now;
++    if (abr_ceiling > abr_max) abr_ceiling = abr_max + 1;
++    if (abr_ceiling > abr_max)
++      lm_mark("bitrate: 30 s clean: the ceiling climbs back, %d kbps -> none (the line's own ceiling)", old);
++    else
++      lm_mark("bitrate: 30 s clean: the ceiling climbs back, %d -> %d kbps", old, abr_ceiling);
++    abr_save();
++  }
+   if (severe) { if (!abr_severe_since) abr_severe_since = now; } else abr_severe_since = 0;
+   if (bad) { if (!abr_bad_since) abr_bad_since = now; } else abr_bad_since = 0;
+   if (good) { if (!abr_good_since) abr_good_since = now; } else abr_good_since = 0;
+-- 
+2.56.0.windows.3
+

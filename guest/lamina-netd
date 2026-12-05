@@ -6,8 +6,11 @@
 #   scan (every 30-300 s) stalls the radio for 100+ ms. NetworkManager turns it off when a
 #   connection is locked to one access point (BSSID), so once Wi-Fi is up and NO stream is
 #   running, we lock the profile to the current access point and reconnect once (a second or
-#   two, before any stream starts). The lock is lifted at the next boot, or if that access point
-#   disappears for 20 s, so the laptop never gets stuck.
+#   two, before any stream starts). The lock STAYS across boots and wakes (v0.7.9: lifting it at
+#   every boot left the ThinkPad X13 unlocked from its second boot on, background scans back every
+#   ~60 s, and the bitrate learned from those pauses kept falling): NetworkManager's autoconnect
+#   then joins that access point directly, with no scans. It is lifted only if that access point
+#   disappears for 20 s, so the laptop never gets stuck; then the next connection is locked anew.
 # - Tailscale's own UDP (the tunnel that carries the stream) leaves this laptop marked DSCP EF
 #   (nft table lamina_qos), so the Wi-Fi uplink sends input and acks in the voice queue. Marks
 #   on the inner packets do not survive the tunnel, so the outer packets have to carry them.
@@ -20,12 +23,10 @@ log() { logger -t lamina-netd -- "$*"; }
 
 nft -f /usr/share/lamina/qos.nft 2>/dev/null && log "DSCP EF on Tailscale's outer packets" || log "nft rules not loaded"
 
-# a new boot: lift the locks we set last time (choose the best access point again)
+# the locks we set before stay (see above); say which
 touch "$LOCKS"
-while read -r uuid; do
-    [ -n "$uuid" ] && nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "" 2>/dev/null && log "unlocked $uuid"
-done < "$LOCKS"
-: > "$LOCKS"
+[ -s "$LOCKS" ] && log "access point locks kept from before: $(wc -l < "$LOCKS")"
+said_conn=""       # the connection (uuid + access point) whose lock was last reported
 
 # What changed since the last full look? Read straight from sysfs and our session file, with no
 # program started: each Wi-Fi interface's state and whether a stream is running. While nothing
@@ -61,6 +62,9 @@ while true; do
     settled=0
     checked=$SECONDS
     dev=$(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | awk -F: '$2=="wifi" && $3=="connected" {print $1; exit}')
+    if [ -z "$dev" ] && nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:connecting'; then
+        continue        # still joining (e.g. getting an address): look again in 2 s, never settle
+    fi
     if [ -z "$dev" ]; then
         # locked to an access point that is gone? after 20 s let NetworkManager roam again
         if [ -s "$LOCKS" ]; then
@@ -80,13 +84,21 @@ while true; do
     iw dev "$dev" set power_save off 2>/dev/null || true
     uuid=$(nmcli -g GENERAL.CON-UUID device show "$dev" 2>/dev/null)
     [ -n "$uuid" ] || continue
-    if grep -qx "$uuid" "$LOCKS"; then settled=1; continue; fi
+    if grep -qx "$uuid" "$LOCKS"; then
+        bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
+        if [ "$uuid $bssid" != "$said_conn" ]; then
+            log "access point lock in place: $bssid (no background scans on this connection)"
+            said_conn="$uuid $bssid"
+        fi
+        settled=1; continue
+    fi
     if [ "${fp##*|}" = streaming ]; then settled=1; continue; fi      # never interrupt a running stream
     bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
     [ -n "$bssid" ] || continue
     if nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "$bssid"; then
         echo "$uuid" >> "$LOCKS"
         log "locking to access point $bssid (no background scans), reconnecting once"
+        said_conn="$uuid $bssid"
         nmcli connection up uuid "$uuid" >/dev/null 2>&1 || log "reconnect failed; NetworkManager will retry"
         settled=1
     fi
