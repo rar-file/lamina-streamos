@@ -1,0 +1,48 @@
+From 8c39ca0868bf3b659b6aacc850d0b950183b2100 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 20:56:24 +0000
+Subject: [PATCH] lamina-stream: latching off by default (LAMINA_LATCH_US=0)
+ until it is measured on a real panel; present p50/p95 stay in the stats line
+ so the ThinkPad's numbers come in first (the CI image's kernel has no vkms,
+ so CI could not measure it, build 47566009854)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lm_display.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
+index 62d1609..529ee5d 100644
+--- a/src/lamina/lm_display.c
++++ b/src/lamina/lm_display.c
+@@ -20,7 +20,7 @@
+  *   - the screen's power (DPMS) is switched on with every modeset.
+  *
+  * Latching (v0.7.8): on vblank-paced flips, a frame is not flipped the moment it is ready but
+- * LAMINA_LATCH_US (2 ms) before the next vblank, with the newest frame ready then. Flipping at
++ * LAMINA_LATCH_US (off by default until measured on real panels; 2000 = 2 ms) before the next vblank, with the newest frame ready then. Flipping at
+  * once queued a frame behind the one already waiting for the vblank whenever frames came as
+  * fast as the screen (a 60 fps stream on a 60 Hz panel: present 24 ms on a ThinkPad X13, ~1.5
+  * refreshes); latched, a frame waits for at most one refresh. Drivers whose flips complete at
+@@ -85,7 +85,7 @@ static int panel_mm_w, panel_mm_h;     /* the panel's size in mm (EDID), 0 = not
+ static uint64_t last_vb;               /* the last vblank (from a flip event), 0 = none yet */
+ static uint64_t vb_period = 16667;     /* the screen's refresh period, us */
+ static uint64_t latch_at;              /* a flip is planned for then (0 = none) */
+-static int64_t latch_us = 2000;        /* how long before the vblank the flip is made */
++static int64_t latch_us = 0;           /* how long before the vblank the flip is made (0 = off) */
+ static double flip_wait_avg = -1;      /* flip sent -> flip event, us (moving average) */
+ static bool latch_on = true;
+ 
+@@ -566,7 +566,7 @@ int disp_open(const char *want) {
+   dpms_on();
+ 
+   vb_period = (uint64_t)(1000000 / (mode_hz(&mode) > 0 ? mode_hz(&mode) : 60));
+-  latch_us = lm_env_int("LAMINA_LATCH_US", 2000);
++  latch_us = lm_env_int("LAMINA_LATCH_US", 0);   /* off until measured on real panels (v0.7.8) */
+   latch_on = latch_us > 0;
+   const char *present = lm_env("LAMINA_PRESENT", "immediate");
+   uint64_t async_cap = 0;
+-- 
+2.56.0.windows.3
+
