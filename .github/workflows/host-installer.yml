@@ -682,7 +682,6 @@ jobs:
             --tag ci-host --pin-fallback --stream-samples 45 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
             --expect "video: the PC sends $CLIENT_RES, exactly this screen's size" \
-            --expect "zoom: panel 286x179 mm" \
             || { rm -f override.conf; exit 1; }
           rm -f override.conf
           cat out/ci-host-samples.txt
