@@ -113,7 +113,7 @@ func askPatternInSession(node string, try func(string) (bool, int), timeout time
 	self, _ := os.Executable()
 	cmdLine := fmt.Sprintf(`"%s" -pair-window "%s" %d`, self, strings.ReplaceAll(node, `"`, ""), int(timeout.Seconds()))
 	desk, _ := windows.UTF16PtrFromString(`winsta0\default`)
-	si := &windows.StartupInfo{Desktop: desk, Flags: windows.STARTF_USESTDHANDLES, StdInput: inR, StdOutput: outW, StdErr: outW}
+	si := &windows.StartupInfo{Desktop: desk, Flags: windows.STARTF_USESTDHANDLES | startfForceOffFeedback, StdInput: inR, StdOutput: outW, StdErr: outW}
 	si.Cb = uint32(unsafe.Sizeof(*si))
 	pi := &windows.ProcessInformation{}
 	cl, _ := windows.UTF16PtrFromString(cmdLine)

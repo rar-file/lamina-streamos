@@ -44,6 +44,15 @@ func zoomRunner(zoomCmd, modeCmd string) func(args ...string) (dpiResult, error)
 	}
 }
 
+// startfForceOffFeedback (STARTF_FORCEOFFFEEDBACK): no "app starting" pointer while a program of
+// ours starts in the user's session. Installer CI: with the zoom's "-dpi get" child started at
+// each stream's start, every frame changed everywhere for the rest of the stream (17-36 fps, whole
+// frames converted on the Lamina; 47575859964, 47577790870, 47577810378); the same build without
+// that child streamed 55 fps (47579737143, 47579715227). The suspect: the animated "app starting"
+// pointer, which the virtual display cannot show as its hardware cursor, so the pointer is drawn
+// into the picture from then on (what a software cursor did in 0.2.1's tests).
+const startfForceOffFeedback = 0x00000080
+
 // runInSession: this program with args in session sid (the signed-in user's token), its output
 func runInSession(sid uint32, args ...string) (string, error) {
 	var tok windows.Token
@@ -65,7 +74,7 @@ func runInSession(sid uint32, args ...string) (string, error) {
 	defer rf.Close()
 	windows.SetHandleInformation(rd, windows.HANDLE_FLAG_INHERIT, 0)
 	desk, _ := windows.UTF16PtrFromString(`winsta0\default`)
-	si := &windows.StartupInfo{Desktop: desk, Flags: windows.STARTF_USESTDHANDLES, StdOutput: wr, StdErr: wr}
+	si := &windows.StartupInfo{Desktop: desk, Flags: windows.STARTF_USESTDHANDLES | startfForceOffFeedback, StdOutput: wr, StdErr: wr}
 	si.Cb = uint32(unsafe.Sizeof(*si))
 	pi := &windows.ProcessInformation{}
 	cl, _ := windows.UTF16PtrFromString(fmt.Sprintf(`"%s" %s`, self, strings.Join(args, " ")))
