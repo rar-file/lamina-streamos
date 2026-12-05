@@ -451,6 +451,35 @@ jobs:
           PYDIAG
           NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/diag-*.log
 
+      - name: "Test boot 16: updates with the lid closed (v0.7.9): after a wake the feed is checked when the last check is old; a waiting version starts while the lid stays shut (RTC wake, restart, no PC reached, asleep again once confirmed); a broken one goes back to the good one with the lid still shut"
+        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',16,')
+        env:
+          LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
+        run: |
+          pkill -f build/fakehost.py || true
+          pkill -f build/testfeed.py || true
+          V=$(cat guest/VERSION); G=$V.1; X=$V.2
+          rm -rf work/l071 work/l072 work/lidfeed && mkdir -p work/lidfeed out/test
+          printf 'ci-test-link-key-not-a-real-key\n' > work/lidfeed/link.key
+          cp -a work/layer-tree work/l071
+          LINK_KEY_SHA256=$(sha256sum work/lidfeed/link.key | cut -d' ' -f1) \
+            bash build/build_layer.sh pack work/l071 $G ci-test work/lidfeed/071
+          cp -a work/layer-tree work/l072
+          printf '#!/bin/sh\necho "deliberately broken test layer" >&2\nexit 1\n' > work/l072/libexec/lamina-start
+          rm -f work/l072/local/bin/moonlight && printf '#!/bin/sh\nexit 1\n' > work/l072/local/bin/moonlight
+          chmod 0755 work/l072/libexec/lamina-start work/l072/local/bin/moonlight
+          bash build/build_layer.sh pack work/l072 $X ci-test work/lidfeed/072
+          python3 build/testfeed.py 8099 out/test/lidfeed.log work/lidfeed/071 work/lidfeed/072 work/lidfeed/link.key > /dev/null 2>&1 &
+          FEED=$!
+          # the PC is unreachable on purpose (no PC may be reached with the lid shut; none is needed);
+          # the next regular check is an hour away, so only a wake brings one; the update alarm in 20 s
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=3600\nLAMINA_UPDATE_EVERY=3600\nLAMINA_UPDATE_WAKE_AFTER=15\nLAMINA_UPDATE_HEALTH_SECONDS=45\nLAMINA_LID_UPDATE_AFTER=20\nLAMINA_BATTERY_SIM=/run/lamina-test/battery\nLAMINA_DIAG=off\n' > work/override-lidupd.conf
+          timeout 1500 python3 build/lidupdate_test.py work/lamina.qcow2 out/test work/override-lidupd.conf $V $G $X 20 \
+            || { kill $FEED; cat out/test/lidfeed.log; tail -60 out/test/lidupd-markers.log; exit 1; }
+          kill $FEED || true
+          cat out/test/lidfeed.log
+          grep -E "update:|layer:|lid:|power: the lid|guard:" out/test/lidupd-markers.log | tail -60
+
       - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"
         if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',12,')
         env:

@@ -64,6 +64,19 @@ print("test-ctl: lid device made", flush=True)
 
 def lid(v):
     os.write(fd, struct.pack("qqHHi", 0, 0, EV_SW, SW_LID, v) + struct.pack("qqHHi", 0, 0, EV_SYN, 0, 0))
+    try:                       # a lid stays as it was over a restart (the disk keeps it until QEMU ends)
+        os.makedirs("/var/lib/lamina-test", exist_ok=True)
+        open("/var/lib/lamina-test/lid", "w").write(f"{v}\n")
+    except OSError:
+        pass
+
+try:
+    if open("/var/lib/lamina-test/lid").read().strip() == "1":
+        time.sleep(0.2)
+        lid(1)
+        print("test-ctl: the lid is still closed from before the restart", flush=True)
+except OSError:
+    pass
 
 port = "/dev/virtio-ports/lamina.ctl"
 while True:
