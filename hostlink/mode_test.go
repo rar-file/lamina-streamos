@@ -14,7 +14,7 @@ func TestVddModeAdd(t *testing.T) {
 	if err := os.WriteFile(p, []byte(base), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for i, m := range []modeRequest{{1366, 768, 60}, {2560, 1600, 120}, {2880, 1800, 60}, {1280, 800, 75}, {3024, 1964, 120}} {
+	for i, m := range []modeRequest{{W: 1366, H: 768, FPS: 60}, {W: 2560, H: 1600, FPS: 120}, {W: 2880, H: 1800, FPS: 60}, {W: 1280, H: 800, FPS: 75}, {W: 3024, H: 1964, FPS: 120}} {
 		if err := addVddMode(p, m); err != nil {
 			t.Fatal(i, err)
 		}
@@ -34,7 +34,7 @@ func TestVddModeAdd(t *testing.T) {
 	if !strings.Contains(s, "<width>1920</width>") {
 		t.Fatal("the shipped mode was lost")
 	}
-	if (modeRequest{2560, 1600, 60}).valid() != true || (modeRequest{100, 100, 60}).valid() || (modeRequest{1920, 1080, 500}).valid() {
+	if (modeRequest{W: 2560, H: 1600, FPS: 60}).valid() != true || (modeRequest{W: 100, H: 100, FPS: 60}).valid() || (modeRequest{W: 1920, H: 1080, FPS: 500}).valid() {
 		t.Fatal("mode limits")
 	}
 }
@@ -46,8 +46,8 @@ func TestVddSettingsHave(t *testing.T) {
 	for _, c := range []struct {
 		m    modeRequest
 		want bool
-	}{{modeRequest{1920, 1200, 60}, true}, {modeRequest{1920, 1200, 120}, true}, {modeRequest{1920, 1200, 75}, false},
-		{modeRequest{1366, 768, 75}, true}, {modeRequest{1366, 768, 120}, true}, {modeRequest{2560, 1600, 60}, false}} {
+	}{{modeRequest{W: 1920, H: 1200, FPS: 60}, true}, {modeRequest{W: 1920, H: 1200, FPS: 120}, true}, {modeRequest{W: 1920, H: 1200, FPS: 75}, false},
+		{modeRequest{W: 1366, H: 768, FPS: 75}, true}, {modeRequest{W: 1366, H: 768, FPS: 120}, true}, {modeRequest{W: 2560, H: 1600, FPS: 60}, false}} {
 		if got := vddSettingsHave(x, c.m); got != c.want {
 			t.Errorf("%v: %v, want %v", c.m, got, c.want)
 		}

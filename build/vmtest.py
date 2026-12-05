@@ -378,6 +378,7 @@ def marker_count(text):
 def hotkey_tests():
     # one sequence with real waits: each screenshot must come after the guest saw its key
     hotkey_meter(); time.sleep(2.5); meter_on_shot()
+    hotkey_meter(); time.sleep(2.5); shot("meter-system")            # v0.7.8: the system page
     hotkey_meter(); time.sleep(2.5); shot("meter-off")
     n0 = marker_count("label shown")
     hotkey("s")                                        # the label shows for one second
@@ -522,7 +523,7 @@ for f in sorted(glob.glob(P("*.png"))):
     # the lag meter lives in the top-left corner: empty unless it was switched on
     corner = img.crop((0, 0, int(img.width * 0.3), int(img.height * 0.35)))
     ink = sum(c for c, rgb in (corner.getcolors(maxcolors=1 << 22) or []) if rgb != BG)
-    meter_ok = ink > 300 if base.endswith("meter-on.png") else ink == 0
+    meter_ok = ink > 300 if base.endswith(("meter-on.png", "meter-system.png")) else ink == 0
     # the pacing label lives top centre: there only for a second after Ctrl+Alt+Shift+S
     top = img.crop((int(img.width * 0.35), int(img.height * 0.03), int(img.width * 0.65), int(img.height * 0.16)))
     lab = sum(c for c, rgb in (top.getcolors(maxcolors=1 << 22) or []) if rgb != BG)
@@ -532,7 +533,7 @@ for f in sorted(glob.glob(P("*.png"))):
     if not ours:
         bad.append(base + " (not our screen)")
     elif not meter_ok:
-        bad.append(base + (" (lag meter missing)" if base.endswith("meter-on.png") else " (lag meter showing)"))
+        bad.append(base + (" (lag meter missing)" if base.endswith(("meter-on.png", "meter-system.png")) else " (lag meter showing)"))
     elif not label_ok and base.endswith("-label.png"):
         # information only for now (v0.3): the owner checks the hotkey live
         print(f"INFO {base}: pacing label not visible in the screenshot", flush=True)

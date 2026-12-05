@@ -46,6 +46,8 @@ type presence struct {
 	now     func() time.Time
 	lock    func(reason string) error
 	nameOf  func(ip string) string // the Lamina's node name, for the log (may be slow: called outside mu)
+	onStart func(ip string)        // a Lamina's stream started (the zoom for its panel)
+	onGone  func(ip string)        // a Lamina has gone, before any lock (the zoom given back)
 	laminas map[string]*laminaState
 	locks   int // how many times this PC was locked (for tests and the log)
 }
@@ -81,6 +83,9 @@ func (p *presence) packet(ip string) {
 	p.mu.Unlock()
 	if started {
 		log.Printf("lock: %s is streaming this PC (lock when it leaves: %s)", p.label(ip), p.mode())
+		if p.onStart != nil {
+			p.onStart(ip)
+		}
 	}
 }
 
@@ -142,6 +147,9 @@ func (p *presence) tick() {
 	p.mu.Unlock()
 	for _, ip := range gone {
 		log.Printf("lock: %s sent nothing for %s", p.label(ip), p.after)
+		if p.onGone != nil {
+			p.onGone(ip)
+		}
 	}
 	if lockFor != "" {
 		p.doLock("Lamina " + p.label(lockFor) + " gone for " + p.after.String())
@@ -158,6 +166,9 @@ func (p *presence) leaving(ip, why string) string {
 	st.leftAt = p.now()
 	others := p.othersStreaming(ip)
 	p.mu.Unlock()
+	if p.onGone != nil {
+		p.onGone(ip)
+	}
 	switch {
 	case !p.enabled:
 		log.Printf("lock: %s: %s; lock on leave is off", p.label(ip), why)

@@ -27,6 +27,7 @@ type modeHandler struct {
 	caller func(ctx context.Context, remote string) (string, bool)
 	cmd    string // -mode-cmd (not Windows)
 	vdd    vddConfig
+	zoom   *zoomer   // the zoom for the Lamina's panel (nil: none here)
 	mu     sync.Mutex // one mode change at a time
 }
 
@@ -34,6 +35,11 @@ type modeRequest struct {
 	W   int `json:"w"`
 	H   int `json:"h"`
 	FPS int `json:"fps"`
+	// v0.7.8: the Lamina's panel and the zoom for it (older Laminas send none)
+	MmW   int `json:"mm_w"`
+	MmH   int `json:"mm_h"`
+	PPI   int `json:"ppi"`
+	Scale int `json:"scale"`
 }
 
 func (m modeRequest) valid() bool {
@@ -60,6 +66,13 @@ func (h *modeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t := time.Now()
 	res, detail := setScreenMode(req, h)
 	log.Printf("mode: %s asks %dx%d@%d: %s (%s, %d ms)", node, req.W, req.H, req.FPS, res, detail, time.Since(t).Milliseconds())
+	if req.Scale > 0 && h.zoom != nil {
+		ip := r.RemoteAddr
+		if i := strings.LastIndex(ip, ":"); i > 0 {
+			ip = strings.Trim(ip[:i], "[]")
+		}
+		h.zoom.want(ip, zoomWant{node: node, scale: req.Scale, mmW: req.MmW, mmH: req.MmH, ppi: req.PPI})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"result": res})
 }

@@ -1,0 +1,406 @@
+From 870210819ee028b013348955095549e45d6cb109 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 20:12:29 +0000
+Subject: [PATCH] lamina-stream: the lag meter's system page. Ctrl+Alt+Shift+L:
+ off -> stream -> system -> off. The system page, once a second and only while
+ shown: this Lamina's CPU (all cores), memory, temperature, battery and its
+ draw in W, Wi-Fi signal, lamina-stream's own CPU and memory; the PC's CPU,
+ memory, GPU, encoder and GPU temperature from Lamina Host's /v1/stats. The 5
+ s stats line carries the device's numbers too (sys_cpu, ram_mb, temp_c,
+ bat_pct, bat_w, wifi_dbm, wifi_mbps)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ CMakeLists.txt        |   2 +-
+ src/lamina/lamina.h   |  10 +++
+ src/lamina/lm_kiosk.c |   1 +
+ src/lamina/lm_stats.c | 126 ++++++++++++++++++++++++++++++++--
+ src/lamina/lm_sys.c   | 154 ++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 285 insertions(+), 8 deletions(-)
+ create mode 100644 src/lamina/lm_sys.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6bef96b..2569034 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -208,7 +208,7 @@ if (ENABLE_LAMINA AND SOFTWARE_FOUND)
+   list(APPEND MOONLIGHT_OPTIONS LAMINA)
+   target_sources(moonlight PRIVATE ./src/lamina/lm_util.c ./src/lamina/lm_display.c ./src/lamina/lm_text.c
+                  ./src/lamina/lm_stats.c ./src/lamina/lm_video.c ./src/lamina/lm_kiosk.c ./src/lamina/lm_selftest.c ./src/lamina/lm_pacer.c
+-                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c ./src/lamina/lm_power.c ./src/lamina/lm_caps.c)
++                 ./src/lamina/lm_wifi.c ./src/lamina/lm_pair.c ./src/lamina/lm_power.c ./src/lamina/lm_caps.c ./src/lamina/lm_sys.c)
+   target_include_directories(moonlight PRIVATE ${LIBDRM_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LMCURL_INCLUDE_DIRS})
+   target_link_libraries(moonlight ${LIBDRM_LIBRARIES} ${FREETYPE_LIBRARIES} ${SWSCALE_LIBRARIES} ${LMCURL_LIBRARIES} Threads::Threads)
+ endif()
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 99307c9..dd3e957 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -105,6 +105,16 @@ int pair_with_host(struct _SERVER_DATA *server, const char *host, const char *ke
+ void text_pattern_screen(lm_canvas *c, const lm_pair_view *v);
+ 
+ /* ------------------------------------------------------------------ lm_stats.c */
++/* the device's own numbers (lm_sys.c): the lag meter's system page and the 5 s stats line */
++typedef struct { unsigned long long busy, all; bool want_rate; } lm_sys_state;
++typedef struct {
++  double cpu_pct, bat_w;           /* all cores; battery draw in W (negative: charging) */
++  int ram_used_mb, ram_total_mb, temp_c, bat_pct, wifi_dbm, wifi_mbps;   /* -1 = not known */
++  bool bat_charging;
++} lm_sys;
++void sys_sample(lm_sys_state *st, lm_sys *out);
++extern char lm_pc_addr[64];                      /* the PC streamed now (its Lamina Link address) */
++
+ #define LM_OVERLAY_LINES 16
+ #define LM_OVERLAY_CHARS 32
+ extern volatile int lm_overlay_on;              /* the lag meter is visible */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 03999af..d7f645b 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1651,6 +1651,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+     }
+     if (strcmp(cur_host, last_host)) {
+       lm_mark("connect: %s at %s via %s", name, cur_host, via);
++      snprintf(lm_pc_addr, sizeof(lm_pc_addr), "%s", cur_host);
+       stats_set_report_host(cur_host, *link && !strcmp(cur_host, link) ? "link" : "direct");
+       FILE *pf = fopen("/run/lamina/ui/pc.tmp", "w");   /* the PC in use, for lamina-calls */
+       if (pf) { fprintf(pf, "%s\n", cur_host); fclose(pf); rename("/run/lamina/ui/pc.tmp", "/run/lamina/ui/pc"); }
+diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
+index 774c71c..3269cad 100644
+--- a/src/lamina/lm_stats.c
++++ b/src/lamina/lm_stats.c
+@@ -35,7 +35,9 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
+-volatile int lm_overlay_on;
++volatile int lm_overlay_on;                /* 0 off, 1 the stream page, 2 the system page */
++char lm_pc_addr[64];
++
+ 
+ struct acc {
+   double host, xfer, queue, decode, render, present, pipeline, buffer;   /* sums, microseconds */
+@@ -442,6 +444,102 @@ static double estimate(const struct avg *s, double rtt) {
+   return rtt + s->host + s->xfer + s->queue + s->decode + s->render + s->buffer + s->present + 500.0 / stream_fps;
+ }
+ 
++static void proc_usage(double *cpu_pct, double *rss_mb);
++
++/* ------------------------------------------------------------------ the system page (v0.7.8)
++ * Ctrl+Alt+Shift+L: off -> stream -> system -> off. The system page: this Lamina (CPU, memory,
++ * temperature, battery, Wi-Fi, lamina-stream itself) and the PC (Lamina Host's /v1/stats: CPU,
++ * memory, GPU, encoder, GPU temperature), once a second, measured only while it is shown. */
++static lm_sys_state page_st, log_st = { .want_rate = true };
++static struct { bool ok; double cpu; int ram_used, ram_total, gpu, enc, gpu_temp; char kind[24]; } pcs;
++static pthread_mutex_t pcs_mu = PTHREAD_MUTEX_INITIALIZER;
++static volatile int pc_poll_running;
++
++static size_t pcs_body(void *p, size_t s, size_t n, void *u) {
++  struct { char b[1024]; size_t len; } *r = u;
++  size_t k = s * n, room = sizeof(r->b) - 1 - r->len;
++  memcpy(r->b + r->len, p, k < room ? k : room);
++  r->len += k < room ? k : room;
++  r->b[r->len] = 0;
++  return k;
++}
++
++static double json_num(const char *b, const char *key, double dflt) {
++  char k[40];
++  snprintf(k, sizeof(k), "\"%s\":", key);
++  const char *q = strstr(b, k);
++  return q ? atof(q + strlen(k)) : dflt;
++}
++
++static void *pc_poll(void *arg) {
++  (void)arg;
++  while (lm_overlay_on == 2) {
++    char url[128];
++    snprintf(url, sizeof(url), "http://%s:47903/v1/stats", lm_pc_addr);
++    struct { char b[1024]; size_t len; } r = { "", 0 };
++    bool ok = false;
++    CURL *c = lm_pc_addr[0] ? curl_easy_init() : NULL;
++    if (c) {
++      curl_easy_setopt(c, CURLOPT_URL, url);
++      curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, pcs_body);
++      curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
++      curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 800L);
++      curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 900L);
++      curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
++      long code = 0;
++      ok = curl_easy_perform(c) == CURLE_OK && (curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code), code == 200);
++      curl_easy_cleanup(c);
++    }
++    pthread_mutex_lock(&pcs_mu);
++    pcs.ok = ok;
++    if (ok) {
++      pcs.cpu = json_num(r.b, "cpu_pct", -1);
++      pcs.ram_used = (int)json_num(r.b, "ram_used_mb", -1);
++      pcs.ram_total = (int)json_num(r.b, "ram_total_mb", -1);
++      pcs.gpu = (int)json_num(r.b, "gpu_pct", -1);
++      pcs.enc = (int)json_num(r.b, "encoder_pct", -1);
++      pcs.gpu_temp = (int)json_num(r.b, "gpu_temp_c", -1);
++      const char *kq = strstr(r.b, "\"kind\":\"");
++      snprintf(pcs.kind, sizeof(pcs.kind), "%.*s", kq ? (int)strcspn(kq + 8, "\"") : 0, kq ? kq + 8 : "");
++    }
++    pthread_mutex_unlock(&pcs_mu);
++    for (int i = 0; i < 10 && lm_overlay_on == 2; i++) usleep(100000);
++  }
++  pc_poll_running = 0;
++  return NULL;
++}
++
++static void build_sys_lines(void) {
++  char l[LM_OVERLAY_LINES][LM_OVERLAY_CHARS];
++  int n = 0;
++  lm_sys s;
++  sys_sample(&page_st, &s);
++  double cpu_pct, rss_mb;
++  proc_usage(&cpu_pct, &rss_mb);
++  snprintf(l[n++], LM_OVERLAY_CHARS, "lag meter  system");
++  snprintf(l[n++], LM_OVERLAY_CHARS, "lamina  cpu %4.0f%%", s.cpu_pct);
++  snprintf(l[n++], LM_OVERLAY_CHARS, "ram     %d/%d MB", s.ram_used_mb, s.ram_total_mb);
++  if (s.temp_c >= 0) snprintf(l[n++], LM_OVERLAY_CHARS, "temp    %d C", s.temp_c);
++  if (s.bat_pct >= 0) snprintf(l[n++], LM_OVERLAY_CHARS, "battery %d%% %+.1f W", s.bat_pct, s.bat_w);
++  if (s.wifi_dbm != -1) snprintf(l[n++], LM_OVERLAY_CHARS, "wifi    %d dBm", s.wifi_dbm);
++  snprintf(l[n++], LM_OVERLAY_CHARS, "stream  cpu %.0f%% %.0f MB", cpu_pct, rss_mb);
++  pthread_mutex_lock(&pcs_mu);
++  if (!pcs.ok) {
++    snprintf(l[n++], LM_OVERLAY_CHARS, "pc      --");
++  } else {
++    snprintf(l[n++], LM_OVERLAY_CHARS, "pc      cpu %4.0f%%", pcs.cpu);
++    if (pcs.ram_total > 0) snprintf(l[n++], LM_OVERLAY_CHARS, "ram     %d/%d MB", pcs.ram_used, pcs.ram_total);
++    if (pcs.gpu >= 0) snprintf(l[n++], LM_OVERLAY_CHARS, "gpu     %d%% enc %d%%", pcs.gpu, pcs.enc < 0 ? 0 : pcs.enc);
++    if (pcs.gpu_temp > 0) snprintf(l[n++], LM_OVERLAY_CHARS, "gpu     %d C", pcs.gpu_temp);
++  }
++  pthread_mutex_unlock(&pcs_mu);
++  pthread_mutex_lock(&mu);
++  memcpy(lines, l, sizeof(lines));
++  nlines = n;
++  version++;
++  pthread_mutex_unlock(&mu);
++}
++
+ static void build_lines(const struct avg *s, int act, double rtt, bool have_rtt, const lm_pace_snap *ps, unsigned late_win) {
+   char l[LM_OVERLAY_LINES][LM_OVERLAY_CHARS];
+   int n = 0;
+@@ -511,18 +609,22 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+   double total = estimate(s, have_rtt ? rtt : 0);
+   double cpu_pct, rss_mb;
+   proc_usage(&cpu_pct, &rss_mb);
++  lm_sys sys;
++  sys_sample(&log_st, &sys);
+   lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
+           "rtt=%s%u rttvar=%u host=%.1f xfer=%.1f queue=%.1f decode=%.1f render=%.1f (wait=%.1f convert=%.1f meter=%.1f) "
+           "present=%.1f client=%.1f total_est=%.1f overlay=%d gaps=%u loss_pct=%.2f fec_recovered=%u frames_lost=%u "
+           "decode_errors=%u idr_requests=%u withheld=%u rx_kbps=%.0f udp_drops=%u "
+           "cpu_pct=%.1f rss_mb=%.1f audio_ms=%.1f audio_underruns=%u audio_overflows=%u first_frame_uptime=%.2f "
+-          "audio_mode=%s audio_fallbacks=%u present_p50=%.1f present_p95=%.1f",
++          "audio_mode=%s audio_fallbacks=%u present_p50=%.1f present_p95=%.1f "
++          "sys_cpu=%.0f ram_mb=%d/%d temp_c=%d bat_pct=%d bat_w=%.1f wifi_dbm=%d wifi_mbps=%d",
+           kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
+           ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
+           s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on, ps->gaps, s->loss_pct,
+           s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, s->rx_kbps, s->udp_drops,
+           cpu_pct, rss_mb, s->audio_ms, s->audio_underruns, s->audio_overflows, first_frame_uptime,
+-          audio_mode(), audio_fallbacks(), p50, p95);
++          audio_mode(), audio_fallbacks(), p50, p95,
++          sys.cpu_pct, sys.ram_used_mb, sys.ram_total_mb, sys.temp_c, sys.bat_pct, sys.bat_w, sys.wifi_dbm, sys.wifi_mbps);
+   if (!report_on) return;
+   char sess[12];
+   pthread_mutex_lock(&mu);
+@@ -613,7 +715,9 @@ static void *ticker(void *arg) {
+     uint32_t rtt, var;
+     bool have_rtt;
+     read_rtt(act, &rtt, &var, &have_rtt);
+-    if (lm_overlay_on) build_lines(&w, act, rtt, have_rtt, &ps, late_win);
++    static int tick;
++    if (lm_overlay_on == 1) build_lines(&w, act, rtt, have_rtt, &ps, late_win);
++    else if (lm_overlay_on == 2 && (tick++ & 1) == 0) build_sys_lines();     /* once a second */
+     if (log_due) stats_flush_log();
+   }
+   return NULL;
+@@ -646,9 +750,17 @@ uint64_t stats_overlay_version(void) {
+ }
+ 
+ void lm_toggle_overlay(void) {
+-  lm_overlay_on = !lm_overlay_on;
+-  lm_mark("lag meter %s", lm_overlay_on ? "on" : "off");
+-  if (lm_overlay_on) {
++  lm_overlay_on = (lm_overlay_on + 1) % 3;
++  lm_mark("lag meter %s", lm_overlay_on == 1 ? "on (stream)" : lm_overlay_on == 2 ? "on (system)" : "off");
++  if (lm_overlay_on == 2) {
++    build_sys_lines();
++    if (!pc_poll_running) {
++      pthread_t t;
++      pc_poll_running = 1;
++      if (pthread_create(&t, NULL, pc_poll, NULL) == 0) pthread_detach(t);
++      else pc_poll_running = 0;
++    }
++  } else if (lm_overlay_on) {
+     /* fresh text at once, not after the next tick */
+     lm_pace_snap ps;
+     pacer_snapshot(&ps);
+diff --git a/src/lamina/lm_sys.c b/src/lamina/lm_sys.c
+new file mode 100644
+index 0000000..cf74460
+--- /dev/null
++++ b/src/lamina/lm_sys.c
+@@ -0,0 +1,154 @@
++/*
++ * This file is part of Lamina StreamOS (a patched Moonlight Embedded).
++ * Copyright (C) 2026 Lamina. GPL-3.0-or-later (see lamina.h).
++ *
++ * The device's own numbers (v0.7.8): for the lag meter's "system" page (once a second, only while
++ * it is shown) and the 5 s stats line. Each caller keeps its own lm_sys_state, so the CPU share is
++ * over its own interval. Everything is read from /proc and /sys, except the Wi-Fi link rate (iw).
++ */
++
++#define _GNU_SOURCE
++#include "lamina.h"
++
++#include <dirent.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static long long read_ll(const char *path) {
++  FILE *f = fopen(path, "r");
++  long long v = -1;
++  if (f) {
++    if (fscanf(f, "%lld", &v) != 1) v = -1;
++    fclose(f);
++  }
++  return v;
++}
++
++void sys_sample(lm_sys_state *st, lm_sys *out) {
++  memset(out, 0, sizeof(*out));
++  out->temp_c = out->bat_pct = out->wifi_dbm = out->wifi_mbps = -1;
++  out->bat_w = 0;
++  /* CPU: all cores, since this caller's last look */
++  FILE *f = fopen("/proc/stat", "r");
++  if (f) {
++    unsigned long long u, n, s, i, w, irq, sirq, steal;
++    if (fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &u, &n, &s, &i, &w, &irq, &sirq, &steal) == 8) {
++      unsigned long long busy = u + n + s + irq + sirq + steal, all = busy + i + w;
++      if (st->all && all > st->all) out->cpu_pct = 100.0 * (double)(busy - st->busy) / (double)(all - st->all);
++      st->busy = busy;
++      st->all = all;
++    }
++    fclose(f);
++  }
++  /* memory: in use = total - available */
++  f = fopen("/proc/meminfo", "r");
++  if (f) {
++    char k[64];
++    long long v, total = 0, avail = 0;
++    while (fscanf(f, "%63s %lld kB\n", k, &v) == 2) {
++      if (!strcmp(k, "MemTotal:")) total = v;
++      else if (!strcmp(k, "MemAvailable:")) avail = v;
++    }
++    fclose(f);
++    out->ram_total_mb = (int)(total / 1024);
++    out->ram_used_mb = (int)((total - avail) / 1024);
++  }
++  /* temperature: the hottest CPU/SoC sensor (k10temp, coretemp, cpu/soc thermal zones, ACPI) */
++  DIR *d = opendir("/sys/class/thermal");
++  if (d) {
++    struct dirent *e;
++    while ((e = readdir(d))) {
++      if (strncmp(e->d_name, "thermal_zone", 12)) continue;
++      char p[300], type[64] = "";
++      snprintf(p, sizeof(p), "/sys/class/thermal/%s/type", e->d_name);
++      FILE *t = fopen(p, "r");
++      if (t) { if (!fgets(type, sizeof(type), t)) type[0] = 0; fclose(t); }
++      if (!strstr(type, "cpu") && !strstr(type, "soc") && !strstr(type, "x86_pkg") && !strstr(type, "acpitz") &&
++          !strstr(type, "k10temp") && !strstr(type, "big") && !strstr(type, "little")) continue;
++      snprintf(p, sizeof(p), "/sys/class/thermal/%s/temp", e->d_name);
++      long long m = read_ll(p);
++      if (m > 0 && m / 1000 > out->temp_c) out->temp_c = (int)(m / 1000);
++    }
++    closedir(d);
++  }
++  d = opendir("/sys/class/hwmon");
++  if (d) {
++    struct dirent *e;
++    while ((e = readdir(d))) {
++      if (e->d_name[0] == '.') continue;
++      char p[300], name[64] = "";
++      snprintf(p, sizeof(p), "/sys/class/hwmon/%s/name", e->d_name);
++      FILE *t = fopen(p, "r");
++      if (t) { if (!fgets(name, sizeof(name), t)) name[0] = 0; fclose(t); }
++      if (!strstr(name, "k10temp") && !strstr(name, "coretemp") && !strstr(name, "cpu_thermal")) continue;
++      snprintf(p, sizeof(p), "/sys/class/hwmon/%s/temp1_input", e->d_name);
++      long long m = read_ll(p);
++      if (m > 0 && m / 1000 > out->temp_c) out->temp_c = (int)(m / 1000);
++    }
++    closedir(d);
++  }
++  /* battery: percent, and the power it draws (positive) or takes in (negative) */
++  d = opendir("/sys/class/power_supply");
++  if (d) {
++    struct dirent *e;
++    while ((e = readdir(d))) {
++      if (e->d_name[0] == '.') continue;
++      char p[300], type[32] = "", status[32] = "";
++      snprintf(p, sizeof(p), "/sys/class/power_supply/%s/type", e->d_name);
++      FILE *t = fopen(p, "r");
++      if (t) { if (!fgets(type, sizeof(type), t)) type[0] = 0; fclose(t); }
++      if (strncmp(type, "Battery", 7)) continue;
++      snprintf(p, sizeof(p), "/sys/class/power_supply/%s/capacity", e->d_name);
++      out->bat_pct = (int)read_ll(p);
++      snprintf(p, sizeof(p), "/sys/class/power_supply/%s/status", e->d_name);
++      t = fopen(p, "r");
++      if (t) { if (!fgets(status, sizeof(status), t)) status[0] = 0; fclose(t); }
++      snprintf(p, sizeof(p), "/sys/class/power_supply/%s/power_now", e->d_name);
++      long long pw = read_ll(p);
++      if (pw < 0) {
++        snprintf(p, sizeof(p), "/sys/class/power_supply/%s/current_now", e->d_name);
++        long long cur = read_ll(p);
++        snprintf(p, sizeof(p), "/sys/class/power_supply/%s/voltage_now", e->d_name);
++        long long volt = read_ll(p);
++        if (cur >= 0 && volt > 0) pw = (long long)((double)cur * (double)volt / 1e6);
++      }
++      if (pw >= 0) out->bat_w = (strncmp(status, "Charging", 8) ? 1 : -1) * pw / 1e6;
++      out->bat_charging = !strncmp(status, "Charging", 8) || !strncmp(status, "Full", 4);
++      break;
++    }
++    closedir(d);
++  }
++  /* Wi-Fi: the signal (dBm) from /proc/net/wireless; the link rate from iw (when asked: slow) */
++  f = fopen("/proc/net/wireless", "r");
++  char ifname[32] = "";
++  if (f) {
++    char line[256];
++    for (int ln = 0; fgets(line, sizeof(line), f); ln++) {
++      if (ln < 2) continue;
++      char nm[32];
++      unsigned st2;
++      float link, level;
++      if (sscanf(line, " %31[^:]: %x %f %f", nm, &st2, &link, &level) == 4) {
++        out->wifi_dbm = (int)level;
++        snprintf(ifname, sizeof(ifname), "%s", nm);
++        break;
++      }
++    }
++    fclose(f);
++  }
++  if (*ifname && st->want_rate) {
++    char cmd[96];
++    snprintf(cmd, sizeof(cmd), "iw dev %s link 2>/dev/null", ifname);
++    FILE *p = popen(cmd, "r");
++    if (p) {
++      char line[256];
++      while (fgets(line, sizeof(line), p)) {
++        double mbps;
++        char *q = strstr(line, "tx bitrate:");
++        if (q && sscanf(q, "tx bitrate: %lf", &mbps) == 1) out->wifi_mbps = (int)mbps;
++      }
++      pclose(p);
++    }
++  }
++}
+-- 
+2.56.0.windows.3
+

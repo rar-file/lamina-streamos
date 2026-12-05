@@ -419,7 +419,9 @@ jobs:
           V=$V python3 - <<'PYDIAG'
           import glob, os, re
           files = sorted(glob.glob("out/test/diag-*.log"))
-          assert len(files) >= 2, f"diagnostics from {len(files)} boots (want every boot of the test: 2 or more)"
+          boots = len(re.findall(r"layer: v[0-9.]+ \(read-only at /opt/lamina\)", open("out/test/update-markers.log", errors="replace").read()))
+          print(f"{boots} boots, diagnostics from {len(files)} of them")
+          assert len(files) >= boots >= 3, f"diagnostics from {len(files)} boots of {boots}: every boot (the second start of a version too) must send its own"
           seen_input = False
           for f in files:
               t = open(f, errors="replace").read()

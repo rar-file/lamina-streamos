@@ -44,6 +44,10 @@ func main() {
 		lockNowChild() // lock on leave, started by the service in the user's session
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "-dpi" {
+		dpiChild(os.Args[2:]) // the virtual display's zoom, started by the service in the user's session
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-host-guard" {
 		hostGuard(os.Args[2:]) // a host update's guard (the previous program), see hostupdate_windows.go
 		return
@@ -70,6 +74,8 @@ func main() {
 	lockAfter := flag.Duration("lock-after", 20*time.Second, "how long a streaming Lamina may be silent before this PC locks")
 	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
 	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
+	zoomCmd := flag.String("zoom-cmd", "", "how this PC zooms its screen for a Lamina's panel: \"prog args\" + get|set N (default on Windows: the virtual display's own DPI scale; elsewhere -mode-cmd's program + \"zoom\")")
+	zoomOff := flag.Bool("zoom-off", false, "never change this PC's zoom for a Lamina's panel")
 	hostFeed := flag.String("host-update", "link", "Lamina Host's own updates: \"link\" (the update feed on Lamina Link), an http:// URL of a channel folder (tests), or \"off\"")
 	hostChannel := flag.String("host-channel", "host-stable", "the channel of Lamina Host updates")
 	hostEvery := flag.Duration("host-update-every", 4*time.Hour, "how often to look for a Lamina Host update")
@@ -159,6 +165,15 @@ func main() {
 			}
 			return ""
 		}
+		// the zoom follows the Lamina's panel while it streams (zoom.go)
+		var zoom *zoomer
+		if !*zoomOff {
+			if run := zoomRunner(*zoomCmd, *modeCmd); run != nil {
+				zoom = newZoomer(run)
+				pres.onStart = zoom.started
+				pres.onGone = zoom.gone
+			}
+		}
 		go pres.run()
 		go watchPeers(lc)
 		// Lamina Host updates itself (the Windows service only; signed; only while no Lamina streams)
@@ -240,7 +255,10 @@ func main() {
 		}})
 		isLamina := func(ctx context.Context, remote string) (string, bool) { return laminaCaller(ctx, lc, remote) }
 		mux.Handle("/v1/line/", &lineHandler{caller: isLamina})                                // line check: throughput
-		mux.Handle("/v1/mode", newModeHandler(isLamina, *modeCmd, *vddSettings, *vddInstance)) // the Lamina's exact screen mode
+		mh := newModeHandler(isLamina, *modeCmd, *vddSettings, *vddInstance)
+		mh.zoom = zoom
+		mux.Handle("/v1/mode", mh) // the Lamina's exact screen mode (and the zoom for its panel)
+		mux.Handle("/v1/stats", &statsHandler{caller: isLamina}) // this PC's numbers for the lag meter's system page
 		mux.Handle("/v1/capture", &captureHandler{caller: isLamina, log: *sunLog})             // what this PC really captures
 		if epc, err := s.ListenPacket("udp", net.JoinHostPort(ip4.String(), fmt.Sprint(linePort))); err != nil {
 			log.Printf("line check: udp %d: %v", linePort, err)

@@ -70,6 +70,18 @@ collect() {
         echo "== machine: $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_version 2>/dev/null) ($(cat /sys/class/dmi/id/product_name 2>/dev/null)), kernel $(uname -r), $(systemd-detect-virt 2>/dev/null || echo none)"
         echo "== base $(cat /usr/share/lamina-base/BASE_VERSION 2>/dev/null), layer $cur, extras in use: $(ls /run/extensions 2>/dev/null | xargs)"
         echo "== journal: $(journalctl --disk-usage 2>/dev/null); kept on disk: $(ls -d /var/log/journal/*/ >/dev/null 2>&1 && echo yes || echo no)"
+        echo "== boot: $(systemd-analyze 2>/dev/null | head -1)"
+        echo "== milestones (seconds since the kernel started)"
+        journalctl -b -o short-monotonic --no-pager -q 2>/dev/null | awk '
+            /lamina: display: /                 && !d { d=1; print "  display up        " substr($1 $2, 2) }
+            /lamina: wifi: network is up/       && !w { w=1; print "  network up        " substr($1 $2, 2) }
+            /link: up as /                      && !l { l=1; print "  Lamina Link up    " substr($1 $2, 2) }
+            /lamina: pc: [0-9]+ online/         && !p { p=1; print "  PCs found         " substr($1 $2, 2) }
+            /lamina: stream: connected to/      && !s { s=1; print "  first frame       " substr($1 $2, 2) }' | tr -d ']'
+        echo "== slowest units (systemd-analyze blame, top 15)"
+        systemd-analyze blame --no-pager 2>/dev/null | head -15
+        echo "== the kiosk's critical chain"
+        systemd-analyze critical-chain lamina-kiosk.service --no-pager 2>/dev/null | head -25
         echo "== lamina units (and systemd about them, sleep and targets)"
         journalctl -b -o short-monotonic --no-pager -q 2>/dev/null \
             | grep -E '^\[[ 0-9.]+\] [^ ]+ (lamina[^ :]*|layer-boot|moonlight)(\[[0-9]+\])?: |systemd(-logind)?\[[0-9]+\]: .*(lamina|[Ss]uspend|[Ss]leep|Reached target|Lid|Power key)' \
@@ -105,9 +117,23 @@ case "${1:-run}" in
     *) echo "usage: lamina-diag run|final" >&2; exit 2 ;;
 esac
 
-mark "diag: on: this boot's logs to the feed every 60 s for 15 min (and at shutdown); LAMINA_DIAG=off stops it"
+mark "diag: on: this boot's logs to the feed every 60 s for 15 min, 5 min after every wake from sleep, and at shutdown; LAMINA_DIAG=off stops it"
 last="" sent=0 told_wait=0
-while [ "$(cut -d. -f1 /proc/uptime)" -lt 900 ]; do
+# the window: 15 min of time awake since the start (CLOCK_MONOTONIC stops while asleep), and 5 min
+# after each wake (lamina-power counts its sleeps in /run/lamina/power)
+awake_s() { awk '{print int($1)}' /proc/uptime 2>/dev/null; }
+mono_s() { python3 -c 'import time; print(int(time.monotonic()))' 2>/dev/null || awake_s; }
+wakes() { [ -s /run/lamina/power ] && awk '{print $2}' /run/lamina/power || echo 0; }
+until_s=$(( $(mono_s) + 900 )); seen_wake=$(wakes)
+while true; do
+    w=$(wakes)
+    if [ "$w" != "$seen_wake" ]; then
+        seen_wake=$w
+        if grep -qs '^awake' /run/lamina/power; then
+            until_s=$(( $(mono_s) + 300 )); last=""; mark "diag: awake again: 5 more minutes of uploads"
+        fi
+    fi
+    if [ "$(mono_s)" -ge "$until_s" ]; then sleep 30; continue; fi
     collect > "$W/now.txt"
     sum=$(sha256sum "$W/now.txt" | cut -c1-16)
     if [ "$sum" != "$last" ]; then
@@ -120,5 +146,3 @@ while [ "$(cut -d. -f1 /proc/uptime)" -lt 900 ]; do
     fi
     sleep 60
 done
-mark "diag: 15 min of this boot sent ($sent uploads); next at shutdown"
-exec sleep infinity
