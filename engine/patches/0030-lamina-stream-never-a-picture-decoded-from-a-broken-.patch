@@ -1,11 +1,11 @@
-From bf4cfd784f9b704719e1777cfffa7c3637c6cdd1 Mon Sep 17 00:00:00 2001
+From e16599fbfeb1d8eb3e9fde6e519af90f929e62ec Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Sat, 5 Dec 2026 21:03:34 +0000
-Subject: [PATCH] lamina-stream: never a picture decoded from a broken chain of
- frames. A frame number that skips one (a frame lost on the way) holds the
- last good picture until a clean key frame is decoded, and asks for that key
- frame at once; hold start and end are marked with how long it held (the
- ThinkPad X13 showed blue and purple garbage after a 6 % loss burst)
+Subject: [PATCH 30/31] lamina-stream: never a picture decoded from a broken
+ chain of frames. A frame number that skips one (a frame lost on the way)
+ holds the last good picture until a clean key frame is decoded, and asks for
+ that key frame at once; hold start and end are marked with how long it held
+ (the ThinkPad X13 showed blue and purple garbage after a 6 % loss burst)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP

@@ -1,12 +1,12 @@
-From b7bcd227c04d7c5a583617c9d612afcbc5a1e759 Mon Sep 17 00:00:00 2001
+From c4522f39f7318e18b6c4ef339e2b97bd45a34e75 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Sat, 5 Dec 2026 21:04:28 +0000
-Subject: [PATCH] lamina-stream: a touchscreen is a touchscreen. A direct touch
- device (INPUT_PROP_DIRECT, e.g. the ThinkPad X13's Raydium screen) sends its
- fingers where they are (multitouch slots, the panel's rotation) as real touch
- when the PC takes it (Sunshine's touch passthrough: the PC's own tap, drag,
- scroll and pinch), else finger 0 as an absolute mouse with touching = the
- left button; touchpads stay relative
+Subject: [PATCH 31/31] lamina-stream: a touchscreen is a touchscreen. A direct
+ touch device (INPUT_PROP_DIRECT, e.g. the ThinkPad X13's Raydium screen)
+ sends its fingers where they are (multitouch slots, the panel's rotation) as
+ real touch when the PC takes it (Sunshine's touch passthrough: the PC's own
+ tap, drag, scroll and pinch), else finger 0 as an absolute mouse with
+ touching = the left button; touchpads stay relative
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP

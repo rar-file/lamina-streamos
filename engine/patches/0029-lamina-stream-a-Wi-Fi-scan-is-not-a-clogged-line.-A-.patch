@@ -1,8 +1,8 @@
-From a7462cb45dcf289136f9360c5b68ef29f80874fc Mon Sep 17 00:00:00 2001
+From c872a00f27ad9c7c05f9cf3e58cb79580faf7159 Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
 Date: Sat, 5 Dec 2026 21:02:10 +0000
-Subject: [PATCH] lamina-stream: a Wi-Fi scan is not a clogged line. A short
- pause (the round trip high for at most 300 ms, then back, nothing lost)
+Subject: [PATCH 29/31] lamina-stream: a Wi-Fi scan is not a clogged line. A
+ short pause (the round trip high for at most 300 ms, then back, nothing lost)
  leaves round-trip variance that no longer counts as bad for 3 s, so it never
  steps down or clogs; a remembered ceiling climbs back +10% (at least 500
  kbps) after every 30 s of clean stream until there is none; the rates and
@@ -16,7 +16,7 @@ Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
  1 file changed, 58 insertions(+), 3 deletions(-)
 
 diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
-index d7f645b..58d5802 100644
+index b6644ec..0f4e498 100644
 --- a/src/lamina/lm_kiosk.c
 +++ b/src/lamina/lm_kiosk.c
 @@ -33,6 +33,7 @@
