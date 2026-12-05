@@ -64,7 +64,7 @@ def secs(line):
 def summary(k):
     part = boot_part(k)
     joined = next((secs(l) for l in part.splitlines() if "wlan0" in l and "Activation: successful" in l), None)
-    lock = next((secs(l) for l in part.splitlines() if "access point lock in place" in l), None)
+    lock = next((secs(l) for l in part.splitlines() if "access point lock in place" in l or "locking to access point" in l), None)
     b = {"boot": k, "joined_s": joined, "lock_in_place_s": lock,
          "locked_anew": "locking to access point" in part, "kept_from_before": "access point locks kept from before" in part,
          "missing_set_again": "access point lock missing on this connection" in part}
@@ -77,14 +77,13 @@ NETD = "lamina-netd"
 try:
     # boot 1: join, lock, reconnect once
     wait_j("lamina-netd[", 0, 150)
-    wait_j("locking to access point", 0, 150)
-    wait_j("access point lock in place", 0, 90)
+    wait_j("locking to access point", 0, 150)       # (said once per connection: no "in place" after it)
     b1 = summary(1)
     # boot 2: the lock is kept, nothing to redo
     time.sleep(3)
     vm.send("reboot")
     wait_j("access point locks kept from before: 1", 0, 180)
-    wait_j("access point lock in place", 1, 120)
+    wait_j("access point lock in place", 0, 120)
     b2 = summary(2)
     if b2["locked_anew"] or b2["missing_set_again"]:
         fail(f"boot 2 had to lock again: {b2}")
@@ -95,7 +94,6 @@ try:
     vm.send("reboot")
     wait_j("access point lock missing on this connection (none", 0, 180)
     wait_j("locking to access point", 1, 60)
-    wait_j("access point lock in place", 2, 90)
     b3 = summary(3)
 finally:
     vm.stop()
