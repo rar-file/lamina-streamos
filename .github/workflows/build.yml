@@ -296,6 +296,34 @@ jobs:
           print("after the reboot:", re.search(r"backlight: bl-sim .*", t2).group(0))
           PYBL
 
+      - name: "Test boot 15: present latency at fps == refresh: the self-test's 60 fps on a 60 Hz virtual display with a real vblank (vkms), Auto: present p50/p95 latched, and not latched (as before)"
+        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',15,')
+        run: |
+          printf '#!/bin/sh\nmodprobe vkms 2>/dev/null || echo "test: no vkms"\n' > work/vkms_root.sh
+          for L in 0 2000; do
+            printf 'LAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=15\nLAMINA_LINK=off\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\nLAMINA_DRM_DRIVER=vkms\nLAMINA_SCREEN=1920x1080@60\nLAMINA_LATCH_US=%s\n' "$L" > work/override-latch.conf
+            python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 130 --res "$LAMINA_RES" --override work/override-latch.conf \
+              --tag latch$L --no-shots --root-script work/vkms_root.sh --expect "display: vkms" --expect "stats selftest mode=Auto" \
+              || echo "latch $L: no numbers"
+          done
+          python3 - <<'PYLATCH'
+          import re
+          res = {}
+          for L in ("0", "2000"):
+              t = open(f"out/test/latch{L}-markers.log", errors="replace").read()
+              d = re.search(r"display: (vkms [^,]*)", t)
+              rows = re.findall(r"stats selftest mode=Auto .*? fps=([\d.]+) .*? present=([\d.]+) .*? present_p50=([\d.]+) present_p95=([\d.]+)", t)
+              if not rows:
+                  print(f"latch {L}: no Auto window"); continue
+              fps, avg, p50, p95 = map(float, rows[-1])
+              res[L] = (p50, p95)
+              print(f"{'latched (2 ms)' if L != '0' else 'not latched (v0.7.7)'}: {d.group(1) if d else '?'}, {fps:.1f} fps: "
+                    f"present avg {avg:.1f} ms, p50 {p50:.1f} ms, p95 {p95:.1f} ms")
+          assert "2000" in res, "no numbers with latching"
+          p50, p95 = res["2000"]
+          assert p50 <= 12 and p95 <= 19.5, f"latched present p50 {p50} ms / p95 {p95} ms: more than one refresh"
+          PYLATCH
+
       - name: "Test boot 8: pairing by copying the pattern (fake Lamina Host), then the PIN fallback"
         if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',8,')
         run: |

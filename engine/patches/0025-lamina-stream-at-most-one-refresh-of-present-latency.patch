@@ -1,0 +1,222 @@
+From 4c7211ed36c5f642236f8f3a5cfbc84f25bfbcc5 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 20:04:56 +0000
+Subject: [PATCH] lamina-stream: at most one refresh of present latency at fps
+ == refresh. Vblank-paced flips are latched: made LAMINA_LATCH_US (2 ms)
+ before the next vblank with the newest frame ready then, instead of the
+ moment a frame is ready (which queued a frame behind the one already waiting
+ for the vblank: present 24 ms at 60 fps on a 60 Hz ThinkPad panel). Drivers
+ whose flips complete at once are not latched. The stats line has
+ present_p50/present_p95; LAMINA_DRM_DRIVER picks a display by its driver
+ (tests: vkms) and LAMINA_SCREEN takes WxH@R
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lm_display.c | 44 +++++++++++++++++++++++++++++++++++++----
+ src/lamina/lm_stats.c   | 29 +++++++++++++++++++++++----
+ 2 files changed, 65 insertions(+), 8 deletions(-)
+
+diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
+index 3370abf..62d1609 100644
+--- a/src/lamina/lm_display.c
++++ b/src/lamina/lm_display.c
+@@ -18,6 +18,13 @@
+  *   - started on the firmware framebuffer (simpledrm/efidrm) because the real GPU driver (i915)
+  *     came later: once it is there, start again on it (its takeover leaves our screen black);
+  *   - the screen's power (DPMS) is switched on with every modeset.
++ *
++ * Latching (v0.7.8): on vblank-paced flips, a frame is not flipped the moment it is ready but
++ * LAMINA_LATCH_US (2 ms) before the next vblank, with the newest frame ready then. Flipping at
++ * once queued a frame behind the one already waiting for the vblank whenever frames came as
++ * fast as the screen (a 60 fps stream on a 60 Hz panel: present 24 ms on a ThinkPad X13, ~1.5
++ * refreshes); latched, a frame waits for at most one refresh. Drivers whose flips complete at
++ * once (most virtual GPUs) are not latched: they have no vblank to wait for.
+  */
+ 
+ #define _GNU_SOURCE
+@@ -75,6 +82,12 @@ static bool on_simple;                 /* ... is a firmware framebuffer */
+ static int panel_mm_w, panel_mm_h;     /* the panel's size in mm (EDID), 0 = not known */
+ 
+ #define LM_EXIT_DISPLAY 6              /* lamina-start: start again at once, not a failure */
++static uint64_t last_vb;               /* the last vblank (from a flip event), 0 = none yet */
++static uint64_t vb_period = 16667;     /* the screen's refresh period, us */
++static uint64_t latch_at;              /* a flip is planned for then (0 = none) */
++static int64_t latch_us = 2000;        /* how long before the vblank the flip is made */
++static double flip_wait_avg = -1;      /* flip sent -> flip event, us (moving average) */
++static bool latch_on = true;
+ 
+ #define BG_XRGB 0x002C2D30u   /* graphite #2c2d30 */
+ 
+@@ -123,6 +136,8 @@ static bool probe_card(const char *path, const char *want, struct cand *out) {
+   if (v) drmFreeVersion(v);
+   out->simple = !strcmp(out->drv, "simpledrm") || !strcmp(out->drv, "efidrm") ||
+                 !strcmp(out->drv, "vesadrm") || !strcmp(out->drv, "ofdrm");
++  const char *only = lm_env("LAMINA_DRM_DRIVER", "");
++  if (*only && strcmp(out->drv, only)) goto fail_nores_open;
+ 
+   uint64_t dumb = 0;
+   drmModeResPtr res = NULL;
+@@ -144,10 +159,10 @@ static bool probe_card(const char *path, const char *want, struct cand *out) {
+   }
+   if (!best) goto fail;
+ 
+-  int ww = 0, wh = 0, pick = -1;
+-  if (want && sscanf(want, "%dx%d", &ww, &wh) == 2) {
++  int ww = 0, wh = 0, wr = 0, pick = -1;
++  if (want && sscanf(want, "%dx%d@%d", &ww, &wh, &wr) >= 2) {
+     for (int i = 0; i < best->count_modes; i++)
+-      if (best->modes[i].hdisplay == ww && best->modes[i].vdisplay == wh &&
++      if (best->modes[i].hdisplay == ww && best->modes[i].vdisplay == wh && (!wr || mode_hz(&best->modes[i]) == wr) &&
+           (pick < 0 || mode_hz(&best->modes[i]) > mode_hz(&best->modes[pick])))
+         pick = i;
+     if (pick < 0)
+@@ -189,6 +204,7 @@ fail:
+   if (best) drmModeFreeConnector(best);
+   if (res) drmModeFreeResources(res);
+ fail_nores:
++fail_nores_open:
+   close(out->fd);
+   out->fd = -1;
+   return false;
+@@ -315,6 +331,19 @@ static void flip_locked(int i) {
+  * also due are dropped (we are behind: catch up). Frames not yet due wait (jitter buffer). */
+ static void pick_and_flip_locked(void) {
+   if (pending >= 0) return;
++  /* latching: a vblank-paced flip goes out just before the vblank, with the newest frame then */
++  if (latch_on && !use_async && flips_work && last_vb && flip_wait_avg > 2000) {
++    uint64_t t = lm_now_us(), lead = (uint64_t)latch_us;
++    if (find_state(B_READY) >= 0) {
++      uint64_t k = (t + lead > last_vb) ? (t + lead - last_vb) / vb_period + 1 : 1;
++      uint64_t next = last_vb + k * vb_period, at = next - lead;
++      if (t + 500 < at) {                     /* not yet: the flip thread wakes at "at" */
++        latch_at = at;
++        return;
++      }
++    }
++  }
++  latch_at = 0;
+   uint64_t now = lm_now_us() + 1000;      /* a vblank is never closer than ~1 ms anyway */
+   int best = -1;
+   for (int i = 0; i < nbuf; i++)
+@@ -339,6 +368,9 @@ static void on_flip(int f, unsigned int seq, unsigned int sec, unsigned int usec
+   int i = (int)(b - bufs);
+   if (i >= 0 && i < nbuf && bufs[i].state == B_PENDING) {
+     lost_in_a_row = 0;
++    last_vb = t;
++    uint64_t waited = now > bufs[i].t_flip ? now - bufs[i].t_flip : 0;
++    flip_wait_avg = flip_wait_avg < 0 ? (double)waited : flip_wait_avg * 0.9 + waited * 0.1;
+     became_front_locked(i, t);
+     pick_and_flip_locked();
+   }
+@@ -361,6 +393,7 @@ static void *ev_main(void *arg) {
+       for (int i = 0; i < nbuf; i++)
+         if (bufs[i].state == B_READY) {
+           int64_t w = bufs[i].t_due > now ? (int64_t)(bufs[i].t_due - now) : 0;
++          if (latch_at > now && (int64_t)(latch_at - now) > w) w = (int64_t)(latch_at - now);
+           if (w < wait_us) wait_us = w;
+         }
+     }
+@@ -532,6 +565,9 @@ int disp_open(const char *want) {
+   front = 0;
+   dpms_on();
+ 
++  vb_period = (uint64_t)(1000000 / (mode_hz(&mode) > 0 ? mode_hz(&mode) : 60));
++  latch_us = lm_env_int("LAMINA_LATCH_US", 2000);
++  latch_on = latch_us > 0;
+   const char *present = lm_env("LAMINA_PRESENT", "immediate");
+   uint64_t async_cap = 0;
+   drmGetCap(fd, DRM_CAP_ASYNC_PAGE_FLIP, &async_cap);
+@@ -682,7 +718,7 @@ void disp_submit(lm_canvas *cv, const lm_tag *tag) {
+   b->state = B_READY;
+   pick_and_flip_locked();
+   pthread_mutex_unlock(&mu);
+-  if (tag->due && wake_pipe[1] >= 0 && write(wake_pipe[1], "w", 1) < 0) { /* the flip thread re-plans its timer */ }
++  if ((tag->due || latch_at) && wake_pipe[1] >= 0 && write(wake_pipe[1], "w", 1) < 0) { /* the flip thread re-plans its timer */ }
+   while (dropped-- > 0) stats_dropped();
+ }
+ 
+diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
+index 13bed84..774c71c 100644
+--- a/src/lamina/lm_stats.c
++++ b/src/lamina/lm_stats.c
+@@ -52,6 +52,8 @@ struct acc {
+ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_mutex_t rtt_mu = PTHREAD_MUTEX_INITIALIZER;
+ static struct acc win, logw;
++static uint32_t pres_log[1024];            /* this 5 s window's present times, us (p50/p95) */
++static int pres_n;
+ static char lines[LM_OVERLAY_LINES][LM_OVERLAY_CHARS];
+ static int nlines;
+ static uint64_t version;
+@@ -227,9 +229,26 @@ void stats_presented(uint64_t present_us, uint64_t pipeline_us, uint64_t buffer_
+     as[i]->buffer += buffer_us;
+     as[i]->n_present++;
+   }
++  if (pres_n < (int)(sizeof(pres_log) / sizeof(pres_log[0]))) pres_log[pres_n++] = (uint32_t)present_us;
+   pthread_mutex_unlock(&mu);
+ }
+ 
++static int cmp_u32(const void *a, const void *b) {
++  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
++  return x < y ? -1 : x > y;
++}
++
++/* mu held: the window's present p50/p95 in ms, and a new window */
++static void present_pct(double *p50, double *p95) {
++  *p50 = *p95 = 0;
++  if (pres_n > 0) {
++    qsort(pres_log, (size_t)pres_n, sizeof(pres_log[0]), cmp_u32);
++    *p50 = pres_log[pres_n / 2] / 1000.0;
++    *p95 = pres_log[(pres_n * 95) / 100 < pres_n ? (pres_n * 95) / 100 : pres_n - 1] / 1000.0;
++  }
++  pres_n = 0;
++}
++
+ void stats_dropped(void) {
+   pthread_mutex_lock(&mu);
+   win.dropped++;
+@@ -487,7 +506,7 @@ static unsigned audio_fallbacks(void) {
+ 
+ /* mu NOT held. One line to the journal/test port, the same numbers to the PC if enabled. */
+ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var, bool have_rtt,
+-                       const lm_pace_snap *ps, unsigned late) {
++                       const lm_pace_snap *ps, unsigned late, double p50, double p95) {
+   const char *kind = act == 2 ? "selftest" : "stream";
+   double total = estimate(s, have_rtt ? rtt : 0);
+   double cpu_pct, rss_mb;
+@@ -497,13 +516,13 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+           "present=%.1f client=%.1f total_est=%.1f overlay=%d gaps=%u loss_pct=%.2f fec_recovered=%u frames_lost=%u "
+           "decode_errors=%u idr_requests=%u withheld=%u rx_kbps=%.0f udp_drops=%u "
+           "cpu_pct=%.1f rss_mb=%.1f audio_ms=%.1f audio_underruns=%u audio_overflows=%u first_frame_uptime=%.2f "
+-          "audio_mode=%s audio_fallbacks=%u",
++          "audio_mode=%s audio_fallbacks=%u present_p50=%.1f present_p95=%.1f",
+           kind, pacer_mode_name(ps->mode), abr_kbps ? abr_kbps : info_kbps, abr_base_ms, s->buffer, s->fps, s->frames, s->dropped, late, ps->jitter_p95_ms,
+           ps->jitter_max_ms, have_rtt ? "" : "~", rtt, var, s->host, s->xfer, s->queue, s->decode, s->render,
+           s->wait, s->convert, s->overlay, s->present, s->pipeline, total, lm_overlay_on, ps->gaps, s->loss_pct,
+           s->fec_recovered, s->frames_lost, s->decode_errors, s->idr_requests, s->withheld, s->rx_kbps, s->udp_drops,
+           cpu_pct, rss_mb, s->audio_ms, s->audio_underruns, s->audio_overflows, first_frame_uptime,
+-          audio_mode(), audio_fallbacks());
++          audio_mode(), audio_fallbacks(), p50, p95);
+   if (!report_on) return;
+   char sess[12];
+   pthread_mutex_lock(&mu);
+@@ -565,12 +584,14 @@ void stats_flush_log(void) {
+   unsigned late = ps.late - late_log_base;
+   late_log_base = ps.late;
+   acc_reset(&logw);
++  double p50, p95;
++  present_pct(&p50, &p95);
+   pthread_mutex_unlock(&mu);
+   if (!act || !l5.any) return;
+   uint32_t rtt, var;
+   bool have;
+   read_rtt(act, &rtt, &var, &have);
+-  log_window(&l5, act, rtt, var, have, &ps, late);
++  log_window(&l5, act, rtt, var, have, &ps, late, p50, p95);
+ }
+ 
+ static void *ticker(void *arg) {
+-- 
+2.56.0.windows.3
+
