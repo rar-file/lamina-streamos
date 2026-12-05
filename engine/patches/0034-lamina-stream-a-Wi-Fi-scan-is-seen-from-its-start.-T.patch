@@ -1,0 +1,109 @@
+From b5c9c201849ef1025d04f980c13657471aff75de Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 22:54:27 +0000
+Subject: [PATCH] lamina-stream: a Wi-Fi scan is seen from its start. The round
+ trip estimate jumps at once in a pause (everything that waited is
+ acknowledged together) and decays over a second or two (ENet smooths it), so
+ 'high for at most 300 ms' never matched (CI v079-stream: a 250 ms pause both
+ ways stepped 6000 -> 4200 -> 3000 kbps). An abrupt rise (> 50 ms between two
+ looks, nothing lost) is watched for 2.5 s before it counts; back under the
+ baseline + 20 ms by then = a pause, not a clogged line, and its variance is
+ ignored for 5 s; still high = a real rise, judged from then on
+
+---
+ src/lamina/lm_kiosk.c | 47 +++++++++++++++++++++++++++++--------------
+ 1 file changed, 32 insertions(+), 15 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index ace1021..82fdd6f 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -763,7 +763,9 @@ static bool audio_probe(void) {
+  *   a remembered ceiling climbs back: +10% (at least 500 kbps) after every 30 s of clean stream,
+  *   until it is above the line's own ceiling again (no ceiling);
+  *   the rates and ceilings remembered before v0.7.9 are forgotten once. */
+-static uint64_t abr_spike_start, abr_scan_until, abr_ceil_up_at, abr_scan_said;
++static uint64_t abr_scan_until, abr_ceil_up_at, abr_scan_said;
++static uint64_t abr_pause_onset;            /* an abrupt rise of the round trip being watched (0 = none) */
++static double abr_prev_rtt = -1;
+ #define ABR_SECONDS 300
+ static struct { double rtt; uint64_t t; } abr_hist[ABR_SECONDS];
+ static int abr_head, abr_count;
+@@ -839,6 +841,8 @@ static void abr_path(char *p, size_t n) { snprintf(p, n, "/var/lib/lamina/state/
+ 
+ /* per network: start rate + ceiling (called at every stream start: the network may have changed) */
+ static void abr_load(int max_kbps) {
++  abr_pause_onset = 0;
++  abr_prev_rtt = -1;
+   abr_on = strcmp(lm_env("LAMINA_ABR", "on"), "off") != 0;
+   abr_max = max_kbps;
+   abr_floor = lm_env_int("LAMINA_ABR_FLOOR", 3000);
+@@ -895,20 +899,30 @@ static double abr_recent_min(uint64_t now, uint64_t window) {
+ }
+ 
+ static void abr_sample(double rtt, uint64_t now) {
+-  /* a short pause: high for at most 300 ms, then back, nothing lost (a Wi-Fi scan) */
+-  if (abr_base > 0 && rtt > abr_base + 20) {
+-    if (!abr_spike_start) abr_spike_start = now;
+-  } else if (abr_spike_start) {
+-    uint64_t len = now - abr_spike_start;
+-    abr_spike_start = 0;
+-    if (len <= 300000ull && abr_lossy_secs == 0 && abr_loss_last < 0.5) {
+-      abr_scan_until = now + 3000000ull;
+-      if (now - abr_scan_said >= 60000000ull) {
+-        lm_mark("bitrate: a short pause (%.0f ms, nothing lost: a Wi-Fi scan?) is not a clogged line", len / 1000.0);
+-        abr_scan_said = now;
++  /* a short pause (a Wi-Fi scan: the radio away for 100-300 ms, nothing lost): the round trip
++   * estimate jumps at once (everything that waited is acknowledged together) and then decays
++   * back over about a second (ENet smooths it). A clogging queue builds up instead. So an abrupt
++   * rise (> 50 ms from one look to the next, nothing lost) is watched for 2.5 s before it counts:
++   * back under the baseline + 20 ms by then = a pause, not a clogged line (CI v079-stream: a
++   * 250 ms pause stepped 6000 -> 4200 -> 3000 kbps when only the time above the line counted) */
++  if (abr_base > 0 && abr_prev_rtt >= 0 && rtt - abr_prev_rtt > 50 && !abr_pause_onset && abr_loss_last < 0.5)
++    abr_pause_onset = now;
++  if (abr_pause_onset) {
++    if (rtt <= abr_base + 20) {
++      uint64_t len = now - abr_pause_onset;
++      abr_pause_onset = 0;
++      if (abr_lossy_secs == 0 && abr_loss_last < 0.5) {
++        abr_scan_until = now + 5000000ull;          /* the variance it leaves behind fades meanwhile */
++        if (now - abr_scan_said >= 60000000ull) {
++          lm_mark("bitrate: a short pause (back in %.0f ms, nothing lost: a Wi-Fi scan?) is not a clogged line", len / 1000.0);
++          abr_scan_said = now;
++        }
+       }
++    } else if (now - abr_pause_onset > 2500000ull || abr_loss_last >= 0.5) {
++      abr_pause_onset = 0;                          /* it stayed: a real rise, judged from now on */
+     }
+   }
++  abr_prev_rtt = rtt;
+   abr_recent[abr_recent_i].rtt = rtt;
+   abr_recent[abr_recent_i].t = now;
+   abr_recent_i = (abr_recent_i + 1) % 32;
+@@ -975,10 +989,11 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+     lm_mark("bitrate: step down %s (round trip %.0f -> %.0f ms, video loss %.1f%%)",
+             r < abr_rtt_before - 10 ? "helped" : "kept: packets were lost (a full queue)", abr_rtt_before, r, loss);
+   }
+-  bool severe = rtt > abr_base + 100;
++  bool pausing = abr_pause_onset != 0;              /* an abrupt rise still being watched */
++  bool severe = rtt > abr_base + 100 && !pausing;
+   bool scan_after = now < abr_scan_until;           /* the variance a short pause left behind */
+-  bool bad = rtt > abr_base + 20 || (var > 15 && !scan_after);
+-  bool good = rtt <= abr_base + 8 && (var <= 8 || scan_after) && abr_lossy_secs == 0;
++  bool bad = !pausing && (rtt > abr_base + 20 || (var > 15 && !scan_after));
++  bool good = !pausing && rtt <= abr_base + 8 && (var <= 8 || scan_after) && abr_lossy_secs == 0;
+   /* a remembered ceiling climbs back after every 30 s of clean stream */
+   if (abr_ceiling <= abr_max && abr_good_since && now - abr_good_since >= 30000000ull &&
+       (!abr_ceil_up_at || now - abr_ceil_up_at >= 30000000ull)) {
+@@ -1071,6 +1086,8 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+ 
+ static void abr_changed(int nk, uint64_t now, double rtt) {
+   bool cap = !strncmp(abr_reason, "cap_", 4);          /* 4G or battery: not the line's fault */
++  abr_pause_onset = 0;                                  /* a new connection: its own round trips */
++  abr_prev_rtt = -1;
+   if (nk < abr_cur && !cap) abr_clogged(abr_cur);
+   if (abr_live && nk < abr_cur && strcmp(abr_reason, "down_rtt") && !cap) {   /* remember where it clogged */
+     abr_live_cap = abr_cur * 9 / 10;
+-- 
+2.56.0.windows.3
+

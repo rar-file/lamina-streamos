@@ -101,6 +101,7 @@ try:
     clock = lambda bx, by: 420 <= bx <= 860 and 140 <= by <= 580     # xclock at 400x400+440+160
     ref = blocks(w, h, px0, clock)
     n_hold, n_clean = vm.count("the last good picture stays until a clean key frame"), vm.count("clean key frame: the picture moves again")
+    n_loss_stats = vm.count("stats stream")
     worst, shots = 0.0, 0
     for burst in range(3):
         vm.send("loss 6 2")
@@ -121,9 +122,14 @@ try:
     holds = vm.lines_after("the last good picture stays until a clean key frame", n_hold)
     cleans = vm.lines_after("clean key frame: the picture moves again", n_clean)
     held = [float(x) for x in re.findall(r"held (\d+) ms", "\n".join(cleans))]
-    res["loss"] = {"holds": len(holds), "held_ms": held, "probe_shots": shots, "worst_changed_blocks": round(worst, 4)}
-    check("loss bursts: the last good picture held, then a clean key frame", bool(holds) and bool(cleans) and max(held or [0]) < 3000,
-          f"{len(holds)} holds, held {held} ms")
+    lost = sum(int(x) for x in re.findall(r"frames_lost=(\d+)", "\n".join(vm.lines_after("stats stream", n_loss_stats))))
+    res["loss"] = {"frames_lost": lost, "holds": len(holds), "held_ms": held, "probe_shots": shots, "worst_changed_blocks": round(worst, 4)}
+    # frames were lost; recovered either by the stream's own key frame (the next frame the decoder
+    # gets is an IDR: a PC without reference frame invalidation, like this one) or, when the PC
+    # sends on from an older frame, by holding the last good picture until a clean key frame
+    check("loss bursts: frames were lost", lost > 0, f"{lost} frames lost")
+    check("loss bursts: every hold ended with a clean key frame within 3 s", len(cleans) >= len(holds) and max(held or [0]) < 3000,
+          f"{len(holds)} holds (reference-frame recoveries), held {held} ms")
     check("loss bursts: no broken picture on screen (luma blocks outside the clock)", worst < 0.02,
           f"{shots} screenshots, at most {worst * 100:.2f} % of blocks changed")
 

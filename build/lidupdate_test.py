@@ -10,7 +10,7 @@ next version, then X, a broken one).
   3. lid closed: the RTC is set to wake it in AFTER s; with the lid still shut it restarts into G,
      reaches no PC, G is confirmed, and it sleeps again
   4. lid opened: G downloads X; lid closed: it restarts into X, X fails its check, the old G comes
-     back by itself, and it sleeps again, the lid shut all along
+     back by itself, and it sleeps again, the lid shut all along; the failed X is never planned again
 
 usage: lidupdate_test.py DISK OUTDIR OVERRIDE V G X AFTER
 Writes OUTDIR/lidupd-markers.log, -serial.log, -timeline.txt and lidupd-results.json. No screenshots
@@ -137,9 +137,18 @@ try:
     asleep(f"v{X} failed, back on v{G}")
     if vm.count(f"update: restarting into v{X}") != 1:
         fail(f"restarted into the failed v{X} more than once")
+    # the failed one is never planned again: lid opened, then closed, it just sleeps (no alarm)
     open_lid()
     need("power: the lid is open: on to the PC", 60)
-    need(f"update: v{X} skipped", 120)
+    n_plan = vm.count(f"update: v{X} is ready: waking")
+    time.sleep(5)
+    vm.send("close")
+    need("lid: going to sleep", 30)
+    asleep(f"nothing waiting after the failed v{X}")
+    if vm.count(f"update: v{X} is ready: waking") != n_plan:
+        fail(f"the failed v{X} was planned again")
+    res["steps"].append([round(vm.T(), 1), f"the failed v{X} is not planned again"])
+    open_lid()
 finally:
     vm.stop()
     json.dump(res, open(os.path.join(out, "lidupd-results.json"), "w"), indent=1)
