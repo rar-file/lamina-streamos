@@ -480,6 +480,15 @@ jobs:
           cat out/test/lidfeed.log
           grep -E "update:|layer:|lid:|power: the lid|guard:" out/test/lidupd-markers.log | tail -60
 
+      - name: "Test boot 17: the Wi-Fi access point lock over restarts (v0.7.9; simulated Wi-Fi, lamina-netd let run in the VM): set at the first join, still on the profile after the next start's autoconnect, set again at the start after it was taken off"
+        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',17,')
+        run: |
+          mkdir -p out/test
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\n' > work/override-aplock.conf
+          timeout 900 python3 build/aplock_test.py work/lamina.qcow2 out/test work/override-aplock.conf \
+            || { grep -E "lamina-netd|lamina-test|wlan0.*(Activation|state change)" out/test/aplock-journal.log | tail -60; exit 1; }
+          grep -E "lamina-netd|lamina-test" out/test/aplock-journal.log | tail -30
+
       - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"
         if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',12,')
         env:
