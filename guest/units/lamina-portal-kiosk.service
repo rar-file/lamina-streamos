@@ -1,0 +1,35 @@
+# The hotel/cafe Wi-Fi login page (started and stopped by lamina-portal, only when needed):
+# lamina-portal-window (our WPE WebKit browser, the lamina-web extra) as the user lamina-portal
+# (the extra's sysusers.d), in its own logind session on tty2 (PAM "login", from the base). While
+# it runs, nftables keeps that user away from Lamina Link, the PC and this laptop (lamina-portal),
+# and this unit hides our state from it. A unit of the Lamina layer (layer-boot links it).
+[Unit]
+Description=StreamOS: Wi-Fi login page (sandboxed)
+After=systemd-user-sessions.service systemd-logind.service
+ConditionPathExists=/usr/lib/lamina-portal/bin/lamina-portal-wpe
+
+[Service]
+Type=simple
+User=lamina-portal
+PAMName=login
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+EnvironmentFile=-/run/lamina/portal.env
+# (as in the tested image, CI runs 19-20)
+Environment=WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 XDG_SESSION_TYPE=wayland GSK_RENDERER=cairo
+Environment=WEBKIT_DISABLE_COMPOSITING_MODE=1 GTK_A11Y=none NO_AT_BRIDGE=1 HOME=/run/lamina-portal
+RuntimeDirectory=lamina-portal
+RuntimeDirectoryMode=0700
+ExecStart=/opt/lamina/libexec/lamina-portal-window
+NoNewPrivileges=yes
+PrivateTmp=yes
+# read-only system; it writes only its own runtime folder (RuntimeDirectory)
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/lamina -/etc/lamina -/var/lib/tailscale -/run/tailscale -/var/run/tailscale -/etc/NetworkManager/system-connections -/run/NetworkManager/system-connections
+Restart=no

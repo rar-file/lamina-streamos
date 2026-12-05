@@ -4,6 +4,7 @@
 #
 #   build_extras.sh OUTDIR NAME "PKG ..." [UNIT ...]
 #     OUTDIR/NAME.raw        squashfs: usr/ of PKG and those of its dependencies the base lacks
+#     OUTDIR/NAME.packages   the Debian packages in it, one per line
 #     OUTDIR/extras.list     + "NAME SHA256 SIZE UNIT..." (UNITs are started when the extra is in use)
 #   Extra files: build/extras/NAME/ is copied in on top (e.g. usr/lib/systemd/system/*.service).
 #   BASE_PACKAGES (optional): the base's package list (one name per line); none of those is put
@@ -26,6 +27,7 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   want=$(apt-get install --simulate --no-install-recommends $PKGS | awk "/^Inst /{print \$2}")
   if [ -n "$HAVE_BASE" ]; then want=$(printf "%s\n" $want | grep -vxF -f /base-packages.txt || true); fi
   echo "packages in $NAME: $want"
+  echo $want | xargs -n1 > "/out/$NAME.packages"     # one per line, for the checks after
   mkdir -p /w/debs /w/root && cd /w/debs
   apt-get -o Acquire::Retries=3 download $want >/dev/null
   for d in *.deb; do dpkg-deb -x "$d" /w/root; done
@@ -34,9 +36,20 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   for d in bin sbin lib lib64 lib32; do
     if [ -d "$d" ] && [ ! -L "$d" ]; then mkdir -p "usr/$d"; cp -a "$d/." "usr/$d/"; rm -rf "$d"; fi
   done
+  # a sysext covers /usr only: the /etc files of an extra are kept under usr/share/lamina-extras/NAME/etc
+  # for whoever needs them (e.g. fontconfig for the login page: FONTCONFIG_PATH)
+  if [ -d etc ]; then mkdir -p "usr/share/lamina-extras/$NAME" && cp -a etc "usr/share/lamina-extras/$NAME/"; fi
   find . -mindepth 1 -maxdepth 1 ! -name usr -exec rm -rf {} +
   rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian
   [ ! -d "/add/$NAME" ] || cp -a "/add/$NAME/." /w/root/
+  # what dpkg triggers would have done on a real install (none run here): GSettings schemas are
+  # read only in compiled form (without it glib-networking aborts: "No GSettings schemas are
+  # installed on the system", client CI 4 Dec)
+  if ls usr/share/glib-2.0/schemas/*.xml >/dev/null 2>&1; then
+    apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends libglib2.0-bin >/dev/null
+    glib-compile-schemas usr/share/glib-2.0/schemas
+    echo "$NAME: GSettings schemas compiled"
+  fi
   mkdir -p usr/lib/extension-release.d
   printf "ID=_any\nSYSEXT_LEVEL=1\n" > "usr/lib/extension-release.d/extension-release.$NAME"
   rm -f "/out/$NAME.raw"

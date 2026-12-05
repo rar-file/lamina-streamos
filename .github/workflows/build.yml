@@ -79,18 +79,49 @@ jobs:
             | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
           wc -l work/extras/base-packages.txt
           rm -rf work/v070base
-          # each line: NAME | Debian packages | units to start | (optional) a wpe.yml run whose artifact goes in
+          # ... and only what today's base has too: a new image gets today's base, which is not a
+          # superset of v0.7.0's (modemmanager and libsoup were in v0.7.0's only)
+          bash build/current_base.sh > work/extras/current-base.txt
+          comm -12 work/extras/base-packages.txt work/extras/current-base.txt > work/extras/base-both.txt
+          wc -l work/extras/current-base.txt work/extras/base-both.txt
+          # each line: NAME | Debian packages | units to start | (optional) RUN[:ARTIFACT] ... whose trees go in
           grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
             name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
             if [ -n "$wpe" ]; then
-              rm -rf "build/extras/$name/usr/lib/lamina-portal" work/wpe-art && mkdir -p "build/extras/$name" work/wpe-art
-              gh run download "$wpe" -R "${{ github.repository }}" -D work/wpe-art
-              tar -xJf "$(ls work/wpe-art/*/*.tar.xz | head -1)" -C "build/extras/$name"
+              # trees to put in (usr/... tar.xz artifacts of other runs): RUN or RUN:ARTIFACT, several
+              # allowed (the browser from wpe.yml, its minimal Mesa from its own run); each one's
+              # runtime-packages.txt (the Debian packages it links to) goes into the package list
+              rm -rf "build/extras/$name/usr/lib/lamina-portal" && mkdir -p "build/extras/$name"
+              for item in $wpe; do
+                run=${item%%:*}; art=${item#*:}; [ "$art" != "$item" ] || art=lamina-portal-wpe-amd64
+                rm -rf work/wpe-art && mkdir -p work/wpe-art
+                gh run download "$run" -R "${{ github.repository }}" -n "$art" -D work/wpe-art
+                tarf=$(find work/wpe-art -name '*.tar.xz' | head -1)
+                # a tree of usr/... goes in as it is; one relative to its prefix (./lib/..., e.g. the
+                # minimal Mesa) goes under usr/lib/lamina-portal, the prefix it was built for
+                tar -tJf "$tarf" > work/wpe-art.list
+                dest="build/extras/$name"
+                grep -qE '^(\./)?usr/' work/wpe-art.list || dest="build/extras/$name/usr/lib/lamina-portal"
+                mkdir -p "$dest" && tar -xJf "$tarf" -C "$dest"
+                rp=$(find work/wpe-art -name runtime-packages.txt | head -1)
+                [ -z "$rp" ] || pkgs="$pkgs $(xargs < "$rp")"
+                echo "$name: $art from run $run into ${dest#build/extras/$name}/"
+              done
+              # with its own (minimal) Mesa beside it, Debian's Mesa stays out (libgbm1 alone would
+              # pull mesa-libgallium and libllvm19: 85 MB)
+              if [ -e "build/extras/$name/usr/lib/lamina-portal/lib/libgbm.so.1" ]; then
+                pkgs=$(printf '%s ' $pkgs | tr ' ' '\n' | grep -vxE 'libgbm1|libegl1|libegl-mesa0|libgl1-mesa-dri|mesa-libgallium' | xargs)
+              fi
             fi
-            BASE_PACKAGES=work/extras/base-packages.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            # never Debian's full Mesa in an extra (libllvm19 alone is 124 MB): the browser brings its own
+            if grep -E '^(libllvm[0-9]*|mesa-libgallium)$' "work/extras/$name.packages"; then
+              echo "::error::extra $name carries Debian's Mesa (above): the browser's own minimal Mesa must be in its tree"; exit 1
+            fi
           done
           cat work/extras/extras.list
           ls -la work/extras
+          awk '{printf "extra %s: %.1f MB (download per device, once)\n", $1, $3 / 1048576}' work/extras/extras.list
 
       - name: Build image (virt-customize) and the Lamina layer package
         env:

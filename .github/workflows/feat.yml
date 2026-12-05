@@ -1,7 +1,8 @@
 name: features
 
-# The client features on v0.7 (v0.7.4: lid, switched off, line check, battery saver; the features
-# agent's branch feat/client-v07). Started by a push to that branch only.
+# The client features on v0.7 (v0.7.4: lid, switched off, line check, battery saver; v0.7.5: the
+# extras for 4G and the hotel login page). The features agent's branches feat/client-v07 and
+# feat/client-v075; started by a push to them only.
 #   image                the StreamOS disk built from this branch (build.sh) WITHOUT any Lamina Link
 #                        key; kept in the Actions cache (never uploaded), rebuilt only when the
 #                        OS, engine or link sources change
@@ -17,10 +18,11 @@ name: features
 #                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
 on:
   push:
-    branches: [feat/client-v07]
+    branches: [feat/client-v07, feat/client-v075]
 
 permissions:
   contents: read
+  actions: read        # the extras: the delivered v0.7.0's package list and the WPE build (other runs' artifacts)
 
 jobs:
   image:
@@ -31,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=featimg-v07-${{ hashFiles('guest/**', 'engine/**', 'link/**', 'hostlink/**', 'build/build.sh', 'build/build_me.sh', 'build/build_link.sh', 'build/build_layer.sh', 'build/fetch_debs.sh', 'build/build_extras.sh', 'build/current_base.sh', 'build/extras/**') }}-x3-${{ hashFiles('.github/workflows/feat.yml') }}" >> "$GITHUB_OUTPUT"
       - id: have
         uses: actions/cache/restore@v4
         with:
@@ -63,6 +65,62 @@ jobs:
           path: dl/gocache
           key: gocache-${{ hashFiles('hostlink/go.sum') }}-${{ github.sha }}
           restore-keys: gocache-${{ hashFiles('hostlink/go.sum') }}-
+      - name: "Extras (guest/extras.conf), as the release build makes them: minus the delivered v0.7.0's packages"
+        if: steps.have.outputs.cache-hit != 'true' && hashFiles('guest/extras.conf') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V070_RUN: "47323132278"   # the oldest base in the field: nothing it has goes into an extra
+        run: |
+          set -euo pipefail
+          mkdir -p work/extras work/v070base
+          gh run download "$V070_RUN" -R "${{ github.repository }}" -n usb -D work/v070base
+          xz -d -T0 work/v070base/*.img.xz
+          sudo virt-cat -a work/v070base/*.img /var/lib/dpkg/status \
+            | awk '/^Package: /{p=$2} /^Status: install ok installed/{print p}' | sort -u > work/extras/base-packages.txt
+          wc -l work/extras/base-packages.txt
+          rm -rf work/v070base
+          # ... and only what today's base has too: a new image gets today's base (guest/packages.txt),
+          # which is not a superset of v0.7.0's (client CI: modemmanager, libsoup were in v0.7.0 only)
+          bash build/current_base.sh > work/extras/current-base.txt
+          comm -12 work/extras/base-packages.txt work/extras/current-base.txt > work/extras/base-both.txt
+          wc -l work/extras/current-base.txt work/extras/base-both.txt
+          grep -v '^\s*#' guest/extras.conf | grep -v '^\s*$' | while IFS='|' read -r name pkgs units wpe; do
+            name=$(echo $name); pkgs=$(echo $pkgs); units=$(echo $units); wpe=$(echo ${wpe:-})
+            if [ -n "$wpe" ]; then
+              # trees to put in (usr/... tar.xz artifacts of other runs): RUN or RUN:ARTIFACT, several
+              # allowed (the browser from wpe.yml, its minimal Mesa from its own run); each one's
+              # runtime-packages.txt (the Debian packages it links to) goes into the package list
+              rm -rf "build/extras/$name/usr/lib/lamina-portal" && mkdir -p "build/extras/$name"
+              for item in $wpe; do
+                run=${item%%:*}; art=${item#*:}; [ "$art" != "$item" ] || art=lamina-portal-wpe-amd64
+                rm -rf work/wpe-art && mkdir -p work/wpe-art
+                gh run download "$run" -R "${{ github.repository }}" -n "$art" -D work/wpe-art
+                tarf=$(find work/wpe-art -name '*.tar.xz' | head -1)
+                # a tree of usr/... goes in as it is; one relative to its prefix (./lib/..., e.g. the
+                # minimal Mesa) goes under usr/lib/lamina-portal, the prefix it was built for
+                tar -tJf "$tarf" > work/wpe-art.list
+                dest="build/extras/$name"
+                grep -qE '^(\./)?usr/' work/wpe-art.list || dest="build/extras/$name/usr/lib/lamina-portal"
+                mkdir -p "$dest" && tar -xJf "$tarf" -C "$dest"
+                rp=$(find work/wpe-art -name runtime-packages.txt | head -1)
+                [ -z "$rp" ] || pkgs="$pkgs $(xargs < "$rp")"
+                echo "$name: $art from run $run into ${dest#build/extras/$name}/"
+              done
+              # with its own (minimal) Mesa beside it, Debian's Mesa stays out (libgbm1 alone would
+              # pull mesa-libgallium and libllvm19: 85 MB)
+              if [ -e "build/extras/$name/usr/lib/lamina-portal/lib/libgbm.so.1" ]; then
+                pkgs=$(printf '%s ' $pkgs | tr ' ' '\n' | grep -vxE 'libgbm1|libegl1|libegl-mesa0|libgl1-mesa-dri|mesa-libgallium' | xargs)
+              fi
+            fi
+            BASE_PACKAGES=work/extras/base-both.txt bash build/build_extras.sh work/extras "$name" "$pkgs" $units
+            # never Debian's full Mesa in an extra (libllvm19 alone is 124 MB): the browser brings its own
+            if grep -E '^(libllvm[0-9]*|mesa-libgallium)$' "work/extras/$name.packages"; then
+              echo "::error::extra $name carries Debian's Mesa (above): the browser's own minimal Mesa must be in its tree"; exit 1
+            fi
+          done
+          cat work/extras/extras.list
+          ls -la work/extras
+          awk '{printf "extra %s: %.1f MB (download per device, once)\n", $1, $3 / 1048576}' work/extras/extras.list
       - name: Build the image (no Lamina Link key inside)
         if: steps.have.outputs.cache-hit != 'true'
         env:
@@ -74,9 +132,13 @@ jobs:
           GO_CACHE: dl/gocache
         run: |
           bash build/build.sh
-          grep -E "WARN" work/provision.log | head -20 || true
+          grep -E "WARN|^extra " work/provision.log | head -20 || true
           ls -la work/lamina.qcow2 work/link/out/
           python3 build/no_secrets.py work/lamina.qcow2 work/link/out work/provision.log   # the cache holds no key either
+          # what a delivered image weighs: the release build's .img.xz (raw image, xz -6), measured only
+          qemu-img convert -O raw work/lamina.qcow2 work/measure.img
+          echo "image .img.xz: $(xz -T0 -6 -c work/measure.img | wc -c | awk '{printf "%.1f MB", $1 / 1048576}')"
+          rm -f work/measure.img
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -213,6 +275,9 @@ jobs:
           (bash build/ci_sunshine.sh pin 4242 1200 > out/feat/acceptpin-net.log 2>&1 &)
           (umask 077; { cat build/override-net.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-net.conf)
           sudo python3 build/feattest_net.py work/lamina.qcow2 out/feat --override work/override-net.conf --pcap work/ctl.pcap
+      - name: "Feature test: the extras merged, the 4G profile, and the hotel Wi-Fi login page (simulated Wi-Fi with a captive portal)"
+        if: (success() || failure()) && hashFiles('guest/extras.conf') != ''
+        run: sudo python3 build/feattest_portal.py work/lamina.qcow2 out/feat
       - name: Logs
         if: always()
         run: |

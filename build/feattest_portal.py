@@ -28,6 +28,23 @@ def check(name, ok, detail=""):
         bad.append(name)
 
 
+def brightness(vm, name):
+    """mean brightness 0-255 of what is on the screen now (QEMU's raw PPM screendump, sampled)"""
+    path = vm.p(name + ".ppm")
+    vm.qmp("screendump", filename=path)
+    for _ in range(20):
+        if os.path.exists(path) and os.path.getsize(path) > 100:
+            break
+        time.sleep(0.1)
+    try:
+        data = open(path, "rb").read().split(b"\n", 3)[3]      # P6, w h, max, pixels
+        os.remove(path)
+    except (OSError, IndexError):
+        return -1
+    sample = data[::101]
+    return round(sum(sample) / max(1, len(sample)), 1)
+
+
 def press(vm, k, shift=False):
     vm.qmp("send-key", keys=([{"type": "qcode", "data": "shift"}] if shift else []) + [{"type": "qcode", "data": k}], **{"hold-time": 60})
     time.sleep(0.15)
@@ -35,6 +52,15 @@ def press(vm, k, shift=False):
 
 vm = VM(disk, out, "portal", conf, "build/portal_test_root.sh", nics=[])
 try:
+    # v0.7.5: the browser and ModemManager come as extras (systemd-sysext on /usr), merged at boot
+    inuse = vm.wait("extras: in use:", 0, 90)
+    line = vm.last("extras: in use:")
+    check("extras merged at boot: lamina-web and lamina-modem", inuse is not None and "lamina-web" in line and "lamina-modem" in line,
+          line.split("extras: ", 1)[-1] if line else "")
+    g4 = vm.wait("4g: the Lamina 4G profile is in place", 0, 60)
+    check("4G: the Lamina 4G profile is in NetworkManager, ModemManager running",
+          g4 is not None and "(1 in NetworkManager; ModemManager active)" in vm.last("4g: the Lamina 4G profile"),
+          vm.last("4g: ").split("4g: ", 1)[-1])
     shown = vm.wait("wifi screen shown (no network)", 0, 120)
     check("no network: the Wi-Fi screen came up", shown is not None)
     t = time.monotonic()
@@ -61,6 +87,8 @@ try:
           f"{(served - found):.1f} s after it was found" if served and found else "")
     res["found_to_page_s"] = round(served - found, 1) if served and found else None
     time.sleep(6); vm.shot("page")
+    lum = brightness(vm, "page")                           # the page drawn, not a black screen (CI 47445526481)
+    check("the login page is on the screen (not black)", lum > 60, f"mean brightness {lum}")
     t_key = time.monotonic()
     press(vm, "ret")                                       # Connect has the focus
     online = vm.wait("portal-sim: Connect pressed", 0, 20)
