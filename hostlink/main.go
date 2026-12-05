@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,7 +76,8 @@ func main() {
 	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
 	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
 	zoomCmd := flag.String("zoom-cmd", "", "how this PC zooms its screen for a Lamina's panel: \"prog args\" + get|set N (default on Windows: the virtual display's own DPI scale; elsewhere -mode-cmd's program + \"zoom\")")
-	zoomOff := flag.Bool("zoom-off", false, "never change this PC's zoom for a Lamina's panel")
+	// Lamina Host 0.2.2: off on Windows until the zoom is shown not to slow the stream (installer CI)
+	zoomOff := flag.Bool("zoom-off", runtime.GOOS == "windows", "never change this PC's zoom for a Lamina's panel")
 	hostFeed := flag.String("host-update", "link", "Lamina Host's own updates: \"link\" (the update feed on Lamina Link), an http:// URL of a channel folder (tests), or \"off\"")
 	hostChannel := flag.String("host-channel", "host-stable", "the channel of Lamina Host updates")
 	hostEvery := flag.Duration("host-update-every", 4*time.Hour, "how often to look for a Lamina Host update")
