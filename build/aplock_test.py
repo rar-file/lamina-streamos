@@ -78,7 +78,7 @@ try:
     # boot 1: join, lock, reconnect once
     wait_j("lamina-netd[", 0, 150)
     wait_j("locking to access point", 0, 150)
-    wait_j("access point lock in place", 0, 60)
+    wait_j("access point lock in place", 0, 90)
     b1 = summary(1)
     # boot 2: the lock is kept, nothing to redo
     time.sleep(3)
@@ -95,7 +95,7 @@ try:
     vm.send("reboot")
     wait_j("access point lock missing on this connection (none", 0, 180)
     wait_j("locking to access point", 1, 60)
-    wait_j("access point lock in place", 2, 60)
+    wait_j("access point lock in place", 2, 90)
     b3 = summary(3)
 finally:
     vm.stop()

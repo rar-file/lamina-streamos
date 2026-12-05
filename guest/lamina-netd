@@ -109,6 +109,6 @@ while true; do
         log "locking to access point $bssid (no background scans), reconnecting once"
         said_conn="$uuid $bssid"
         nmcli connection up uuid "$uuid" >/dev/null 2>&1 || log "reconnect failed; NetworkManager will retry"
-        settled=1
+        settled=0          # look again in 2 s: the reconnect is quick enough to leave no trace in sysfs
     fi
 done
