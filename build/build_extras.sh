@@ -40,7 +40,13 @@ docker run --rm -e NAME="$NAME" -e PKGS="$PKGS" -e HAVE_BASE="${BASE:+1}" \
   # for whoever needs them (e.g. fontconfig for the login page: FONTCONFIG_PATH)
   if [ -d etc ]; then mkdir -p "usr/share/lamina-extras/$NAME" && cp -a etc "usr/share/lamina-extras/$NAME/"; fi
   find . -mindepth 1 -maxdepth 1 ! -name usr -exec rm -rf {} +
-  rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian
+  # documentation goes, but every package keeps its copyright file (the licence notices Debian
+  # ships with it, which go wherever its files go)
+  if [ -d usr/share/doc ]; then
+    find usr/share/doc -mindepth 1 \( -type f -o -type l \) ! -name copyright -delete
+    find usr/share/doc -mindepth 1 -depth -type d -empty -delete
+  fi
+  rm -rf usr/share/man usr/share/info usr/share/lintian
   [ ! -d "/add/$NAME" ] || cp -a "/add/$NAME/." /w/root/
   # what dpkg triggers would have done on a real install (none run here): GSettings schemas are
   # read only in compiled form (without it glib-networking aborts: "No GSettings schemas are
