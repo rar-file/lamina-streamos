@@ -506,10 +506,12 @@ jobs:
           & openssl req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\pk.pem" -out "$env:RUNNER_TEMP\pc.pem" -days 2 -subj '/CN=ci-paired-lamina' 2>$null
           Remove-Item -Force "$env:RUNNER_TEMP\pk.pem"
           $j = Get-Content $st -Raw | ConvertFrom-Json
-          if (-not $j.root.uniqueid) { $j.root | Add-Member -Force uniqueid ([guid]::NewGuid().ToString().ToUpper()) }
+          # until something is paired, Sunshine's state file holds only its web login (no "root")
+          if (-not $j.root) { $j | Add-Member -NotePropertyName root -NotePropertyValue ([pscustomobject]@{}) }
+          if (-not $j.root.uniqueid) { $j.root | Add-Member -Force -NotePropertyName uniqueid -NotePropertyValue ([guid]::NewGuid().ToString().ToUpper()) }
           $uuid = [guid]::NewGuid().ToString().ToUpper()
           $pair = [pscustomobject]@{ name = 'ci-paired-lamina'; cert = (Get-Content "$env:RUNNER_TEMP\pc.pem" -Raw).Replace("`r`n", "`n"); uuid = $uuid; enabled = $true }
-          $j.root | Add-Member -Force named_devices @($pair)
+          $j.root | Add-Member -Force -NotePropertyName named_devices -NotePropertyValue @($pair)
           $j | ConvertTo-Json -Depth 8 | Set-Content -Encoding ascii $st
           Start-Service LaminaHost
           $c = @{}; Get-Content "$Data\sunshine-creds.txt" | ForEach-Object { $k, $v = $_ -split '=', 2; $c[$k] = $v }
