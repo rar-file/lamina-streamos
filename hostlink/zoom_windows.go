@@ -92,3 +92,18 @@ func runInSession(sid uint32, args ...string) (string, error) {
 		return "", fmt.Errorf("%s: no answer", args[0])
 	}
 }
+
+// screenAfresh: restart the virtual display (its PnP instance), as after a new mode; nil without one
+func screenAfresh(instance string) func() (time.Duration, error) {
+	if instance == "" {
+		return nil
+	}
+	return func() (time.Duration, error) {
+		t := time.Now()
+		out, err := exec.Command("pnputil.exe", "/restart-device", instance).CombinedOutput()
+		if err != nil {
+			return 0, fmt.Errorf("pnputil /restart-device: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return time.Since(t), nil
+	}
+}

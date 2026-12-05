@@ -170,6 +170,7 @@ func main() {
 		if !*zoomOff {
 			if run := zoomRunner(*zoomCmd, *modeCmd); run != nil {
 				zoom = newZoomer(run)
+				zoom.refresh = screenAfresh(*vddInstance)
 				pres.onStart = zoom.started
 				pres.onGone = zoom.gone
 			}

@@ -73,6 +73,11 @@ type zoomer struct {
 	prev   int                                     // the zoom before ours (0 = not known)
 	retry  time.Duration
 	tries  int
+	// refresh: after the zoom changed, the screen is started afresh (Windows: the virtual display
+	// restarted). Installer CI 47575859964: after a live zoom change the virtual display's pointer
+	// was drawn into the picture (every frame changed everywhere: the Lamina converted whole frames,
+	// 27-36 fps where 55 before), and stayed so for the next Lamina too
+	refresh func() (time.Duration, error)
 }
 
 func newZoomer(run func(args ...string) (dpiResult, error)) *zoomer {
@@ -140,6 +145,9 @@ func (z *zoomer) started(ip string) {
 		}
 		log.Printf("zoom: %s: panel %dx%d mm, %d ppi: %s %d%% (was %d%%, recommended %d%%), now %d%%",
 			w.node, w.mmW, w.mmH, w.ppi, r.Name, w.scale, prev, r.Rec, now)
+		if r.Cur != w.scale {
+			z.afresh()
+		}
 	}()
 }
 
@@ -162,6 +170,22 @@ func (z *zoomer) gone(ip string) {
 		return
 	}
 	log.Printf("zoom: %s has gone: %s back to %d%% (restored), now %d%%", w.node, s.Name, prev, s.Now)
+	if s.Now != 0 && w.scale != prev {
+		z.afresh()
+	}
+}
+
+// afresh: the screen started afresh after a zoom change (its pointer as before the change)
+func (z *zoomer) afresh() {
+	if z.refresh == nil {
+		return
+	}
+	d, err := z.refresh()
+	if err != nil {
+		log.Printf("zoom: the screen could not be started afresh after the zoom change: %v", err)
+		return
+	}
+	log.Printf("zoom: the screen started afresh after the zoom change (%d ms)", d.Milliseconds())
 }
 
 func parseDpiResult(out string) (dpiResult, error) {
