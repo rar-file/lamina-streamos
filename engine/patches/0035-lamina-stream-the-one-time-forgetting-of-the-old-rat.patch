@@ -1,0 +1,43 @@
+From 370d6cfef62f50dc8f3ac78fddbb1b0807d92996 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 22:58:29 +0000
+Subject: [PATCH] lamina-stream: the one-time forgetting of the old rates keeps
+ this start's own (the line check of this start has just written its rate and
+ ceiling: CI v079 features, the stream started at 10000 kbps where the line
+ check said 4026); only files from before this start are forgotten
+
+---
+ src/lamina/lm_kiosk.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 82fdd6f..e932130 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -856,15 +856,21 @@ static void abr_load(int max_kbps) {
+   abr_cur = abr_max;
+   abr_ceiling = abr_max + 1;
+   if (access("/var/lib/lamina/state/abr-reset-v079", F_OK) != 0) {
+-    /* the rates and ceilings learned with background scans counted as clogs: forget them once */
++    /* the rates and ceilings learned with background scans counted as clogs: forget them once;
++     * only those from before this start (the line check of this start has just written its own:
++     * CI v079 feat run, the stream started at 10000 kbps where the line check said 4026) */
+     int n = 0;
++    struct timespec up;
++    clock_gettime(CLOCK_BOOTTIME, &up);
++    time_t booted = time(NULL) - up.tv_sec;
+     DIR *d = opendir("/var/lib/lamina/state");
+     struct dirent *e;
+     while (d && (e = readdir(d))) {
+       if (!strncmp(e->d_name, "abr-", 4) && strcmp(e->d_name, "abr-reset-v079")) {
+         char fp[300];
++        struct stat st;
+         snprintf(fp, sizeof(fp), "/var/lib/lamina/state/%s", e->d_name);
+-        if (unlink(fp) == 0) n++;
++        if (stat(fp, &st) == 0 && st.st_mtime < booted && unlink(fp) == 0) n++;
+       }
+     }
+     if (d) closedir(d);
+-- 
+2.56.0.windows.3
+
