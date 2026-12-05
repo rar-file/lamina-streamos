@@ -1,6 +1,8 @@
 #!/bin/bash
 # lamina-update (root; part of the Lamina layer): looks for a newer Lamina layer on our update
-# feed shortly after each start and then every few hours. A newer version is downloaded into
+# feed shortly after each start, then every few hours, and after a wake from sleep when the last
+# check was more than 30 min before (0.7.9: a laptop that sleeps between uses would otherwise
+# wait for hours of time awake). A newer version is downloaded into
 # /var/lib/lamina/layers/<version> and tried at the NEXT start (lamina-layer + lamina-guard in
 # the base keep it only if it works, else they go back by themselves). Nothing changes while
 # the laptop is in use.
@@ -22,6 +24,7 @@ BASE=$(cat /usr/share/lamina-base/BASE_VERSION 2>/dev/null || echo 0)
 CHANNEL=${LAMINA_UPDATE_CHANNEL:-stable}
 EVERY=${LAMINA_UPDATE_EVERY:-14400}
 RETRY=${LAMINA_UPDATE_RETRY:-600}
+WAKE_AFTER=${LAMINA_UPDATE_WAKE_AFTER:-1800}
 NODE=${LAMINA_UPDATE_NODE:-update-feed}
 mkdir -p "$U" "$L" /run/lamina/update
 
@@ -187,6 +190,29 @@ extras_here() {
     return 0
 }
 
+# lamina-power's wakes: /run/lamina/power is "<state> <seq> <us>", seq counts every sleep and wake
+wakes() { awk '{print $2}' /run/lamina/power 2>/dev/null || echo 0; }
+last_check=$(date +%s) seen_wake=$(wakes) woke=0
+# nap SECONDS: by the wall clock (time asleep counts, unlike sleep's), in 10 s steps; it ends at a
+# wake from sleep when the last check was WAKE_AFTER or more before
+nap() {
+    local until w
+    until=$(( $(date +%s) + $1 ))
+    while [ "$(date +%s)" -lt "$until" ]; do
+        sleep 10
+        w=$(wakes)
+        [ "$w" = "$seen_wake" ] && continue
+        seen_wake=$w
+        if grep -qs '^awake' /run/lamina/power && [ $(( $(date +%s) - last_check )) -ge "$WAKE_AFTER" ]; then
+            mark "update: awake again, last check $(( ($(date +%s) - last_check) / 60 )) min ago: checking the feed"
+            woke=1
+            # the network and Lamina Link come back first (up to 60 s)
+            for _ in $(seq 12); do [ -n "$(feed_url)" ] && break; sleep 5; done
+            return 0
+        fi
+    done
+}
+
 # While a new version is on trial, lamina-guard decides first.
 while [ -n "$(get TRY)" ] && [ "$(get TRY)" = "$cur" ]; do sleep 5; done
 sleep "${LAMINA_UPDATE_FIRST_DELAY:-30}"
@@ -195,10 +221,15 @@ while true; do
     find "$U" -maxdepth 1 -name '.check.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
     find "$L" -maxdepth 1 -name '.new-*' -mmin +60 -exec rm -rf {} + 2>/dev/null
     xok=0; extras_here || xok=1
+    last_check=$(date +%s)
     if check && [ "$xok" = 0 ]; then
+        woke=0
         /opt/lamina/libexec/lamina-extras gc 2>/dev/null
-        sleep $(( EVERY + RANDOM % 600 ))
+        nap $(( EVERY + RANDOM % 600 ))
+    elif [ "$woke" = 1 ]; then
+        woke=0
+        nap 60                                  # just awake: once more soon, the network may be slow
     else
-        sleep "$RETRY"
+        nap "$RETRY"
     fi
 done
