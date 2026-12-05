@@ -102,7 +102,7 @@ while true; do
         log "access point lock missing on this connection (${have:-none}, joined $bssid): setting it again"
     fi
     if [ "${fp##*|}" = streaming ]; then settled=1; continue; fi      # never interrupt a running stream
-    bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print $3; exit}')
+    bssid=$(iw dev "$dev" link 2>/dev/null | awk '/^Connected to/ {print toupper($3); exit}')
     [ -n "$bssid" ] || continue
     if nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "$bssid"; then
         echo "$uuid" >> "$LOCKS"
