@@ -142,14 +142,23 @@ jobs:
   # across the real PCs. PROBE ONLY (LAMINA_PROBE_ONLY=1): it reaches each PC, never pairs, never
   # streams. No screenshots at all; nothing of a PC's name or address leaves the runner (the
   # markers stay here; only a summary in numbers and node names is printed and uploaded).
+  # Two starting points, at the same time: the delivered v0.7.0 (no extras), and the v0.7.5 USB
+  # image the owner's ThinkPad X13 runs (extras inside; build 47456222800).
   update-switch:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        start:
+          - { name: "v0.7.0 (delivered)", tag: v070, run: "47323132278" }
+          - { name: "v0.7.5 (the ThinkPad's USB image)", tag: v075, run: "47456222800" }
+    name: "update-switch from ${{ matrix.start.name }}"
     env:
-      V07_RUN: "47323132278"          # build-streamos run of the delivered v0.7 (.ova / .img.xz)
+      V07_RUN: ${{ matrix.start.run }}   # the build-streamos run whose USB image this robot starts from
     steps:
       - uses: actions/checkout@v4
         with:
@@ -175,6 +184,7 @@ jobs:
       - name: "The owner's v0.7 on production Lamina Link: the newest update from the real feed, restart, confirmed; then Ctrl+Alt+Shift+N across the real PCs (probe only)"
         env:
           LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          START_NAME: ${{ matrix.start.name }}
         run: |
           mkdir -p work out/robot-update
           ls -la dl
@@ -187,7 +197,7 @@ jobs:
             > work/robot-vmtest.log 2>&1 || true
           rm -f work/override-robot.conf
           python3 - <<'PYSUM'
-          import json, re
+          import json, os, re
           m = open("work/robot/upd-markers.log", errors="replace").read()
           lines = m.splitlines()
           def t(pat):
@@ -197,7 +207,7 @@ jobs:
               return None
           new = re.findall(r"update: v([0-9.]+) ready", m)
           V = new[-1] if new else None
-          s = {"started_on": "v0.7 (delivered build)", "update_found": V,
+          s = {"started_on": os.environ.get("START_NAME", "?"), "update_found": V,
                "ready_at_s": t(r"update: v[0-9.]+ ready"),
                "trying_new_layer": bool(V and f"layer: trying v{V}" in m),
                "confirmed": bool(V and re.search(r"update: v" + re.escape(V) + r" confirmed", m)),
@@ -249,6 +259,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.nosecrets.outcome == 'success'
         with:
-          name: robot-update
+          name: robot-update-${{ matrix.start.tag }}
           path: out/robot-update/summary.json
           retention-days: 14
