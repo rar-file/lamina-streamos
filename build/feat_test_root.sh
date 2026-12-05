@@ -52,7 +52,7 @@ fi
 
 modprobe uinput
 cat > /run/lamina-test/ctl.py <<'EOF'
-import fcntl, os, struct, sys, time
+import fcntl, glob, os, struct, sys, time
 UI_SET_EVBIT, UI_SET_SWBIT, UI_DEV_SETUP, UI_DEV_CREATE = 0x40045564, 0x4004556D, 0x405C5503, 0x5501
 EV_SYN, EV_SW, SW_LID = 0, 5, 0
 fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
@@ -78,6 +78,78 @@ try:
 except OSError:
     pass
 
+# v0.7.9: a touchscreen (multitouch, INPUT_PROP_DIRECT, like the ThinkPad X13's), only when the test
+# asks for it (LAMINA_TEST_TOUCH=1): "tap X Y" (0..1 of the screen) touches and lifts one finger
+tfd = None
+TW, TH = 1919, 1079
+if os.environ.get("LAMINA_TEST_TOUCH") == "1":
+    UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_PROPBIT, UI_ABS_SETUP = 0x40045565, 0x40045567, 0x4004556E, 0x401C5504
+    EV_KEY, EV_ABS, BTN_TOUCH = 1, 3, 0x14A
+    ABS_X, ABS_Y, MT_SLOT, MT_X, MT_Y, MT_ID = 0x00, 0x01, 0x2F, 0x35, 0x36, 0x39
+    tfd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(tfd, UI_SET_EVBIT, EV_KEY)
+    fcntl.ioctl(tfd, UI_SET_KEYBIT, BTN_TOUCH)
+    fcntl.ioctl(tfd, UI_SET_EVBIT, EV_ABS)
+    fcntl.ioctl(tfd, UI_SET_PROPBIT, 1)                       # INPUT_PROP_DIRECT
+    for code, mx in ((ABS_X, TW), (ABS_Y, TH), (MT_SLOT, 9), (MT_X, TW), (MT_Y, TH), (MT_ID, 65535)):
+        fcntl.ioctl(tfd, UI_SET_ABSBIT, code)
+        fcntl.ioctl(tfd, UI_ABS_SETUP, struct.pack("HHiiiiii", code, 0, 0, 0, mx, 0, 0, 10))
+    fcntl.ioctl(tfd, UI_DEV_SETUP, struct.pack("HHHH80sI", 0x18, 0x2386, 0x4B26, 1, b"Lamina test touchscreen", 0))
+    fcntl.ioctl(tfd, UI_DEV_CREATE)
+    print("test-ctl: touchscreen made", flush=True)
+tid = 0
+
+def ev(f, t, c, v):
+    os.write(f, struct.pack("qqHHi", 0, 0, t, c, v))
+
+def tap(x, y, hold=0.08):
+    global tid
+    tid += 1
+    px, py = int(x * TW), int(y * TH)
+    for t, c, v in ((EV_ABS, MT_SLOT, 0), (EV_ABS, MT_ID, tid), (EV_ABS, MT_X, px), (EV_ABS, MT_Y, py),
+                    (EV_KEY, BTN_TOUCH, 1), (EV_ABS, ABS_X, px), (EV_ABS, ABS_Y, py), (EV_SYN, 0, 0)):
+        ev(tfd, t, c, v)
+    time.sleep(hold)
+    for t, c, v in ((EV_ABS, MT_SLOT, 0), (EV_ABS, MT_ID, -1), (EV_KEY, BTN_TOUCH, 0), (EV_SYN, 0, 0)):
+        ev(tfd, t, c, v)
+
+# v0.7.9: the line on the first ("Wi-Fi") card: "pause MS" holds what this Lamina sends for MS ms
+# (a Wi-Fi scan: the round trip jumps, nothing is lost); "loss PCT SECONDS" loses PCT % of what
+# comes in for SECONDS (a burst)
+import subprocess, threading
+def wifi_if():
+    for a in glob.glob("/sys/class/net/*/address"):
+        if open(a).read().strip() == "52:54:00:57:00:01":
+            return a.split("/")[4]
+    return ""
+ifb_ready = False
+def sh(cmd):
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    print("test-ctl: $", cmd, r.returncode, r.stderr.strip()[:120], flush=True)
+def ifb():
+    global ifb_ready
+    i = wifi_if()
+    if not ifb_ready:
+        sh("modprobe ifb numifbs=1; modprobe sch_netem; ip link set ifb0 up")
+        sh(f"tc qdisc add dev {i} handle ffff: ingress")
+        sh(f"tc filter add dev {i} parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0")
+        ifb_ready = True
+    return i
+def pause(ms):
+    # both ways, as when the radio leaves its channel to scan: what is sent and what arrives waits
+    i = ifb()
+    sh(f"tc qdisc replace dev {i} root netem delay {int(ms)}ms limit 10000")
+    sh(f"tc qdisc replace dev ifb0 root netem delay {int(ms)}ms limit 10000")
+    time.sleep(0.25)
+    # back to no delay with the same qdisc (deleting it would drop what waits in it: a scan loses nothing)
+    sh(f"tc qdisc change dev {i} root netem delay 0ms limit 10000")
+    sh("tc qdisc change dev ifb0 root netem delay 0ms limit 10000")
+def loss(pct, secs):
+    ifb()
+    sh(f"tc qdisc replace dev ifb0 root netem loss {float(pct)}% limit 10000")
+    time.sleep(float(secs))
+    sh("tc qdisc change dev ifb0 root netem loss 0% limit 10000")
+
 port = "/dev/virtio-ports/lamina.ctl"
 while True:
     while not os.path.exists(port):
@@ -100,10 +172,16 @@ while True:
                         lid(0)
                     elif w[:1] == ["battery"] and len(w) == 3:
                         open("/run/lamina-test/battery", "w").write(f"{int(w[1])} {w[2]}\n")
+                    elif w[:1] == ["tap"] and len(w) == 3 and tfd is not None:
+                        tap(float(w[1]), float(w[2]))
+                    elif w[:1] == ["pause"] and len(w) == 2:
+                        threading.Thread(target=pause, args=(int(w[1]),), daemon=True).start()
+                    elif w[:1] == ["loss"] and len(w) == 3:
+                        threading.Thread(target=loss, args=(w[1], w[2]), daemon=True).start()
                     print("test-ctl:", w, flush=True)
     except OSError as e:
         print("test-ctl:", e, flush=True)
         time.sleep(0.5)
 EOF
-setsid -f python3 -u /run/lamina-test/ctl.py > /run/lamina-test/ctl.log 2>&1
+LAMINA_TEST_TOUCH="${LAMINA_TEST_TOUCH:-}" setsid -f python3 -u /run/lamina-test/ctl.py > /run/lamina-test/ctl.log 2>&1
 true

@@ -18,7 +18,8 @@ name: features
 #                        made by cloudpc/lamina-cloudpc, streamed by a StreamOS VM over Lamina Link
 on:
   push:
-    branches: [feat/client-v07, feat/client-v075]
+    branches: [feat/client-v07, feat/client-v075, v079]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -325,3 +326,78 @@ jobs:
           path: out/feat/
           retention-days: 14
 
+  v079-stream:
+    needs: [image, lamina-host]
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.lamina-host.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # v0.7.9 on a real stream (Lamina Host for Linux on the runner, a throwaway Lamina Link): Wi-Fi
+    # scan pauses (the bitrate holds), loss bursts (the last good picture held, nothing broken on
+    # screen), a touchscreen (the PC gets each tap where it was)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            dl/lamina-host.deb
+            dl/lamina-host-sunshine
+          key: ${{ needs.lamina-host.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/link/out/lamina-hostlink
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils && break
+            sleep 5
+          done
+      - name: Throwaway Lamina Link (Headscale, production version)
+        run: bash build/ci_headscale.sh start
+      - name: The PC (Lamina Host for Linux, lamina-hostlink)
+        run: |
+          SUN_HOST=lamina bash build/ci_sunshine.sh install
+          P=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
+          echo "::add-mask::$P"
+          echo "SUN_PASS=$P" >> "$GITHUB_ENV"
+          export SUN_PASS=$P
+          SUN_SOUND=pulse bash build/ci_sunshine.sh start
+          mkdir -p out/feat work/hl
+          printf 'LAMINA_LINK_HOST_KEY=%s\n' "$(bash build/ci_headscale.sh key)" > work/hl/key
+          nohup work/link/out/lamina-hostlink -dir work/hl/state -hostname lamina-host-ci -login-server http://127.0.0.1:8080 \
+            -authkey-file work/hl/key -stats "" -target 127.0.0.1 -log "$PWD/out/feat/hostlink.log" > out/feat/hostlink.stderr 2>&1 &
+          for i in $(seq 60); do grep -q "on Lamina Link as" out/feat/hostlink.log 2>/dev/null && break; sleep 1; done
+          (bash build/ci_sunshine.sh pin 4242 1500 > out/feat/acceptpin.log 2>&1 &)
+      - name: "Feature test: Wi-Fi scan pauses, loss bursts, touch (v0.7.9)"
+        run: |
+          (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_TEST_TOUCH=1"; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-v079.conf)
+          sudo python3 build/feattest_v079.py work/lamina.qcow2 out/feat --override work/override-v079.conf
+      - name: Logs
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" out || true
+          rm -f out/feat/*.sock out/feat/*.ppm
+          cp work/sunshine/*.log out/feat/ 2>/dev/null || true
+          sed -i -E '/ (salt|clientchallenge|serverchallengeresp|clientpairingsecret|clientcert|serverchallenge|pairingsecret|rikey|rikeyid) -- /d; /BEGIN CERTIFICATE/,/END CERTIFICATE/d' out/feat/sunshine.log 2>/dev/null || true
+          grep -E "bitrate:|video: |touch: |streaming|stats stream" out/feat/v079-markers.log | tail -60 || true
+      - name: "No secrets in anything that is uploaded (public repo)"
+        id: nosecrets
+        if: always()
+        env:
+          NO_SECRETS_VARS: SUN_PASS
+        run: python3 build/no_secrets.py out/feat
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.nosecrets.outcome == 'success'
+        with:
+          name: feat-v079
+          path: out/feat/
+          retention-days: 14
