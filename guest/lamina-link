@@ -86,10 +86,14 @@ fi
 for _ in $(seq 60); do tailscale status --json >/dev/null 2>&1 && break; sleep 1; done
 join() {
     # netfilter off: the VM's fallback path (the host's own Tailscale, 100.x via NAT) must not be
-    # dropped by tailscale's "100.64/10 only via tailscale0" rule
+    # dropped by tailscale's "100.64/10 only via tailscale0" rule. 20 s: only tried with a network
+    # (net_up), and tried again 5 s later (v0.7.6 waited 60 s, then 30 more: a ThinkPad found its
+    # PCs 54 s after its Wi-Fi came up)
     tailscale up --login-server "${LAMINA_LINK_SERVER}" --auth-key "file:$KEY" --hostname "$NAME" \
-        --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=60s
+        --accept-dns=false --accept-routes=false --netfilter-mode=off --timeout=20s
 }
+# a network to join with: a default route (Wi-Fi, a cable, 4G)
+net_up() { ip -4 route show default 2>/dev/null | grep -q . || ip -6 route show default 2>/dev/null | grep -q .; }
 # ------------------------------------------------------------------ lost or stolen: switched off
 # The owner switches a Lamina off on Lamina Link (lamina-link-admin off <name>: its node is
 # expired, and so is the key it joined with). From then on Lamina Link lets it reach no PC. The
@@ -160,6 +164,7 @@ last_every=""
 tries=0
 next_try=0
 suspect=0
+said_nonet=0
 while true; do
     look_now
     # switched off by its owner? (checked before any join: the image's key must not let it back in)
@@ -171,27 +176,25 @@ while true; do
         sleep 10; continue
     fi
     suspect=0
-    # not joined yet (no network at boot, e.g. Wi-Fi still to be set up): try again every 30 s
-    if [ "$state" != Running ] && [ "$(date +%s)" -ge "$next_try" ]; then
-        tries=$((tries + 1))
-        [ "$tries" -le 1 ] && mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
-        if join; then
-            mark "link: joined (attempt $tries)"
-        else
-            [ "$tries" -le 1 ] && mark "link: could not join yet (no network, or key expired); using LAMINA_HOST, retrying every 30 s"
-            next_try=$(( $(date +%s) + 30 ))
+    # not joined yet (no network at boot, e.g. Wi-Fi still to be set up): the moment there is a
+    # network, join; then again every 5 s until it is up (tailscaled itself keeps trying too)
+    if [ "$state" != Running ]; then
+        if ! net_up; then
+            [ "$said_nonet" = 1 ] || { mark "link: waiting for a network to join with"; said_nonet=1; }
+            next_try=0
+        elif [ "$(date +%s)" -ge "$next_try" ]; then
+            tries=$((tries + 1))
+            [ "$tries" -le 1 ] && mark "link: joining ${LAMINA_LINK_SERVER} as $NAME"
+            if join; then
+                mark "link: joined (attempt $tries)"
+            else
+                [ "$tries" -le 1 ] && mark "link: could not join yet (key expired, or no way to the server); using LAMINA_HOST, trying again every 5 s"
+                next_try=$(( $(date +%s) + 5 ))
+            fi
         fi
         look_now
     fi
     ip=${host%% *}
-    # the line check: once per network, before the first stream on it (never during a stream;
-    # lamina-stream waits while /run/lamina/linecheck is there)
-    if [ -n "$ip" ] && [ "${LAMINA_LINECHECK:-on}" != off ] && ! grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session \
-       && /usr/lib/lamina/lamina-linecheck --due; then
-        echo running > /run/lamina/linecheck
-        grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session || timeout 40 /usr/lib/lamina/lamina-linecheck "$ip" || true
-        rm -f /run/lamina/linecheck
-    fi
     if [ -n "$ip" ] && [ "$host" != "$last" ]; then
         printf '%s
 ' "$ip" > "$OUT.tmp" && chmod 0644 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT"
@@ -206,7 +209,20 @@ while true; do
         mark "link: PCs online: $(printf '%s' "$every" | tr ';' ',' )"
         last_every=$every
     fi
-    # every 10 s while looking for the PC or just after a change; every 30 s while all is steady
-    if [ -n "$ip" ] && [ "$host|$every" = "$prev" ]; then sleep 30; else sleep 10; fi
+    # (after the PCs are published: lamina-stream already shows them, and waits for this to end
+    # before it starts a stream)
+    # the line check: once per network, before the first stream on it (never during a stream;
+    # lamina-stream waits while /run/lamina/linecheck is there)
+    if [ -n "$ip" ] && [ "${LAMINA_LINECHECK:-on}" != off ] && ! grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session \
+       && /usr/lib/lamina/lamina-linecheck --due; then
+        echo running > /run/lamina/linecheck
+        grep -qsx streaming /run/lamina-kiosk/lamina/session /run/user/*/lamina/session || timeout 40 /usr/lib/lamina/lamina-linecheck "$ip" || true
+        rm -f /run/lamina/linecheck
+    fi
+    # every 2 s until Lamina Link is up and a PC is online (the first 5 min of a start); every 10 s
+    # while looking after that or just after a change; every 30 s while all is steady
+    if { [ "$state" != Running ] || [ -z "$ip" ]; } && [ "$(cut -d. -f1 /proc/uptime)" -lt 300 ]; then sleep 2
+    elif [ -z "$ip" ]; then sleep 10
+    elif [ "$host|$every" = "$prev" ]; then sleep 30; else sleep 10; fi
     prev="$host|$every"
 done

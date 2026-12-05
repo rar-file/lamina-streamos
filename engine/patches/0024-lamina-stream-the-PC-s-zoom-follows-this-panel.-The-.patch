@@ -1,0 +1,143 @@
+From 9d95bd54098ac407cce52c5e1c720d00af74ceb6 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 20:02:28 +0000
+Subject: [PATCH] lamina-stream: the PC's zoom follows this panel. The panel's
+ size in mm from its connector (EDID; LAMINA_PANEL_MM stands in), and with the
+ mode request (/v1/mode) its size, pixel density and the zoom to use, like
+ Windows' own recommendation (pixel density over 110 to the nearest 25 %,
+ 100-250 %: a 13.3-inch 1080p panel = 166 ppi = 150 %); one mark when it
+ changes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lamina.h     |  3 ++-
+ src/lamina/lm_display.c | 20 ++++++++++++++++++++
+ src/lamina/lm_kiosk.c   | 29 +++++++++++++++++++++++++++--
+ 3 files changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 1dcf47c..99307c9 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -58,7 +58,8 @@ lm_canvas *disp_acquire(void);                  /* NULL = no free buffer right n
+ void disp_submit(lm_canvas *c, const lm_tag *tag);
+ void disp_cancel(lm_canvas *c);
+ void disp_allow_async(bool on);                 /* tearing flips allowed (Fast pacing) */
+-void disp_on_stall(void (*cb)(void));           /* nothing reached the screen for 2 s: draw the status afresh */
++void disp_on_stall(void (*cb)(void));
++bool disp_panel_mm(int *w, int *h);              /* the panel's size in mm (EDID, or LAMINA_PANEL_MM) */           /* nothing reached the screen for 2 s: draw the status afresh */
+ 
+ /* ------------------------------------------------------------------ lm_text.c */
+ int  text_init(void);
+diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
+index 5287033..3370abf 100644
+--- a/src/lamina/lm_display.c
++++ b/src/lamina/lm_display.c
+@@ -72,6 +72,7 @@ static uint32_t dpms_prop;             /* the connector's DPMS property (0 = non
+ static void (*stall_cb)(void);         /* the kiosk draws its status screen afresh */
+ static char card_path[32];             /* the card we drive */
+ static bool on_simple;                 /* ... is a firmware framebuffer */
++static int panel_mm_w, panel_mm_h;     /* the panel's size in mm (EDID), 0 = not known */
+ 
+ #define LM_EXIT_DISPLAY 6              /* lamina-start: start again at once, not a failure */
+ 
+@@ -105,6 +106,7 @@ struct cand {
+   char path[32];
+   bool simple;          /* firmware framebuffer driver (replaced once the real GPU driver loads) */
+   uint32_t crtc, conn, conn_type;
++  uint32_t mm_w, mm_h;  /* the panel's size in mm (EDID; 0 = not known) */
+   drmModeModeInfo mode;
+   char drv[32];
+ };
+@@ -163,6 +165,8 @@ static bool probe_card(const char *path, const char *want, struct cand *out) {
+   out->mode = best->modes[pick];
+   out->conn = best->connector_id;
+   out->conn_type = best->connector_type;
++  out->mm_w = best->mmWidth;
++  out->mm_h = best->mmHeight;
+ 
+   /* CRTC: the one already driving this connector, else the first one it can use */
+   if (best->encoder_id) {
+@@ -492,6 +496,8 @@ int disp_open(const char *want) {
+   mode = c.mode;
+   snprintf(card_path, sizeof(card_path), "%s", c.path);
+   on_simple = c.simple;
++  panel_mm_w = (int)c.mm_w;
++  panel_mm_h = (int)c.mm_h;
+   {
+     drmModeConnectorPtr cn = drmModeGetConnector(fd, conn_id);
+     for (int i = 0; cn && i < cn->count_props; i++) {
+@@ -546,6 +552,20 @@ int disp_open(const char *want) {
+ 
+ void disp_on_stall(void (*cb)(void)) { stall_cb = cb; }
+ 
++/* Lamina: the panel's physical size in mm (LAMINA_PANEL_MM=WxH stands in: tests, or a panel whose
++ * EDID says nothing); false if not known */
++bool disp_panel_mm(int *w, int *h) {
++  int ow = 0, oh = 0;
++  if (sscanf(lm_env("LAMINA_PANEL_MM", ""), "%dx%d", &ow, &oh) == 2 && ow > 0 && oh > 0) {
++    *w = ow;
++    *h = oh;
++    return true;
++  }
++  *w = panel_mm_w;
++  *h = panel_mm_h;
++  return panel_mm_w >= 50 && panel_mm_h >= 30;      /* projectors and VMs say 0, or nonsense */
++}
++
+ /* Lamina: the screen's own (preferred) mode now, after a full probe of the connector in use; true
+  * if it differs from the mode we run (a screen hot-plugged, a VM's display resized). A fixed
+  * LAMINA_SCREEN mode never follows. */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 47e5fed..03999af 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -34,6 +34,7 @@
+ #include <arpa/inet.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <math.h>
+ #include <linux/kd.h>
+ #include <pthread.h>
+ #include <signal.h>
+@@ -101,10 +102,34 @@ static size_t mode_reply(void *p, size_t s, size_t n, void *u) {
+   return k;
+ }
+ 
++/* The zoom the PC should use for this panel, like Windows' own recommendation: the pixel density
++ * over 110 (a laptop is seen from closer than a desk monitor's 96), to the nearest 25 %, 100-250 %:
++ * 13.3" 1920x1080 = 166 ppi -> 150 %, 15.6" 1080p -> 125 %, 13.3" 2560x1600 -> 200 %, 24" 1080p -> 100 %. */
++static int zoom_for(int w, int h, int mm_w, int mm_h, double *ppi) {
++  double diag_in = sqrt((double)mm_w * mm_w + (double)mm_h * mm_h) / 25.4;
++  *ppi = diag_in > 0 ? sqrt((double)w * w + (double)h * h) / diag_in : 96;
++  int z = (int)lround(*ppi / 110.0 * 4.0) * 25;
++  return z < 100 ? 100 : z > 250 ? 250 : z;
++}
++
+ static void tell_pc_mode(const char *at, int w, int h, int fps) {
+-  char url[160], body[96];
++  char url[160], body[160];
+   snprintf(url, sizeof(url), "http://%s:47903/v1/mode", at);
+-  snprintf(body, sizeof(body), "{\"w\":%d,\"h\":%d,\"fps\":%d}", w, h, fps);
++  int mw = 0, mh = 0;
++  if (disp_panel_mm(&mw, &mh)) {
++    double ppi;
++    int z = zoom_for(disp_width(), disp_height(), mw, mh, &ppi);
++    snprintf(body, sizeof(body), "{\"w\":%d,\"h\":%d,\"fps\":%d,\"mm_w\":%d,\"mm_h\":%d,\"ppi\":%d,\"scale\":%d}",
++             w, h, fps, mw, mh, (int)lround(ppi), z);
++    static int said;
++    if (said != z) {
++      lm_mark("zoom: panel %dx%d mm (%.1f\"), %.0f ppi: asking the PC for %d%%", mw, mh,
++              sqrt((double)mw * mw + (double)mh * mh) / 25.4, ppi, z);
++      said = z;
++    }
++  } else {
++    snprintf(body, sizeof(body), "{\"w\":%d,\"h\":%d,\"fps\":%d}", w, h, fps);
++  }
+   struct { char b[256]; size_t len; } r = { "", 0 };
+   CURL *c = curl_easy_init();
+   if (!c) return;
+-- 
+2.56.0.windows.3
+

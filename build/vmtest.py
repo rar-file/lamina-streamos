@@ -15,6 +15,8 @@ usage: vmtest.py DISK OUTDIR [--seconds 150] [--override FILE] [--res 1920x1080]
                     again -> it must be gone; then Ctrl+Alt+Shift+S -> the pacing label must
                     show top centre, and be gone two seconds later
   --no-net          no network card at all (a laptop with only Wi-Fi)
+  --net-late S      the network cable is in only S seconds after the start (a laptop whose Wi-Fi
+                    comes up later)
   --root-script F   pass F as fw_cfg opt/lamina/test-root.sh (run as root early in the guest)
   --wifi-test       the Wi-Fi screen with build/wifi_test_root.sh's simulated Wi-Fi: it must show
                     by itself, list "Lamina Test", refuse a wrong password, join with the right
@@ -67,6 +69,7 @@ ap.add_argument("--no-shots", action="store_true", help="never take a screenshot
 # the pointer test: 3 s into the stream, the tablet is moved to FX,FY (fractions of the screen) and
 # left there, so the PC's pointer sits still on that spot
 ap.add_argument("--mouse-park", default=None)
+ap.add_argument("--net-late", type=float, default=0)
 ap.add_argument("--persist", action="store_true", help="keep what the guest writes (no -snapshot): several boots in a row")
 a = ap.parse_args()
 if a.secureboot:
@@ -97,7 +100,7 @@ if a.usb:
             "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,removable=on"]
 else:
     cmd += ["-drive", f"file={a.disk},if=virtio,format={fmt}"] + ([] if a.persist else ["-snapshot"])
-cmd += ["-nic", "none"] if a.no_net else ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+cmd += ["-nic", "none"] if a.no_net else ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0,id=nic0"]
 cmd += ["-vga", "none", "-device", f"VGA,xres={xres},yres={yres},vgamem_mb=64",
         "-audiodev", "none,id=snd0", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
         "-display", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
@@ -347,6 +350,14 @@ taken = set()
 in_selftest, selftest_grace, selftest_shot_due = False, 0.0, None
 meter_shots = []
 pending = []       # [due, what]: what = ("shot", name) | ("key",) ; postponed while the self-test plays
+if a.net_late:
+    print(f"[{time.monotonic()-t0:6.1f}s] network cable out: {qcmd({'execute': 'set_link', 'arguments': {'name': 'nic0', 'up': False}})}", flush=True)
+
+    def net_in():
+        r = qcmd({"execute": "set_link", "arguments": {"name": "nic0", "up": True}})
+        print(f"[{time.monotonic()-t0:6.1f}s] network cable in {r.get('error', '')}", flush=True)
+
+    pending.append([a.net_late, net_in])
 
 
 def meter_on_shot():

@@ -504,6 +504,8 @@ jobs:
 
       - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off; LAMINA_HOST only when no PC is on Lamina Link; one identity throughout"
         if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',11,')
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           pkill -f build/fakehost.py || true
           mkdir -p out/test work/sw
@@ -535,6 +537,39 @@ jobs:
             "$(bash build/ci_headscale.sh key)" > work/override-switch.conf)
           # one disk for the three starts (what the Lamina remembers must survive a restart)
           qemu-img create -q -f qcow2 -b "$PWD/work/lamina.qcow2" -F qcow2 work/switch.qcow2
+          # 0. finding the PCs when the network comes late (a fresh Lamina whose Wi-Fi comes up after
+          #    boot): from "network is up" to "pc: N online", this build and the release before it
+          #    (v0.7.6, whose ThinkPad X13 took 54 s), on the same throwaway Lamina Link
+          qemu-img create -q -f qcow2 -b "$PWD/work/lamina.qcow2" -F qcow2 work/disc.qcow2
+          python3 build/vmtest.py work/disc.qcow2 out/test --persist --seconds 120 --res "$LAMINA_RES" --no-shots \
+            --override work/override-switch.conf --tag disc --net-late 25 --expect "wifi: network is up" --expect "pc: 2 online"
+          rm -f work/disc.qcow2
+          mkdir -p work/prev && gh run download 47552209069 -R "${{ github.repository }}" -n usb -D work/prev \
+            && xz -dc work/prev/*.img.xz > work/prev/prev.img && rm -f work/prev/*.img.xz \
+            && python3 build/vmtest.py work/prev/prev.img out/test --seconds 150 --res "$LAMINA_RES" --no-shots \
+                 --override work/override-switch.conf --tag discprev --net-late 25 --expect "wifi: network is up" --expect "pc: 2 online" \
+            || echo "v0.7.6 (before): no number"
+          rm -rf work/prev
+          python3 - <<'PYDISC'
+          import re
+          def took(tag):
+              try:
+                  t = open(f"out/test/{tag}-markers.log", errors="replace").read()
+              except OSError:
+                  return None, None
+              net = re.search(r"LAMINA ([\d.]+) wifi: network is up", t)
+              pc = re.search(r"LAMINA ([\d.]+) pc: \d+ online", t)
+              link = re.search(r"LAMINA ([\d.]+) link: up as", t)
+              if not (net and pc):
+                  return None, None
+              return float(pc.group(1)) - float(net.group(1)), (float(link.group(1)) - float(net.group(1))) if link else None
+          now, now_link = took("disc")
+          before, before_link = took("discprev")
+          fmt = lambda v: "no number" if v is None else f"{v:.1f} s"
+          print(f"network up -> PCs found: this build {fmt(now)} (Lamina Link up after {fmt(now_link)}); "
+                f"v0.7.6 {fmt(before)} (Lamina Link up after {fmt(before_link)})")
+          assert now is not None and now <= 10, f"finding the PCs took {now} s after the network came up"
+          PYDISC
           # 1. both PCs online, nothing remembered: the first one by name; then N three times
           python3 build/vmtest.py work/switch.qcow2 out/test --persist --seconds 180 --res "$LAMINA_RES" \
             --override work/override-switch.conf --tag s1 --switch-test steps \
