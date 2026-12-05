@@ -5,6 +5,30 @@
 # default back. A mode the screen does not have yet is added (reduced-blanking timings). The desktop (Cinnamon) lays
 # itself out again by itself on the size change: panel at the bottom edge, wallpaper scaled.
 export DISPLAY=${DISPLAY:-:0}
+# "zoom get" / "zoom set N" (lamina-hostlink, v0.7.8): the desktop's zoom for the Lamina's panel, as
+# one JSON line. Cinnamon's text scaling (GTK apps and the panel draw their text and widgets that
+# much larger, sharp: no image scaling), the X resources' Xft.dpi (other toolkits) and the pointer's
+# size; hostlink gives the zoom from before back when the Lamina has gone.
+if [ "${1:-}" = zoom ]; then
+    pid=$(pgrep -u mint -x cinnamon | head -1)
+    # (read as mint: root in the container may not read another user's environment)
+    bus=$(runuser -u mint -- cat "/proc/${pid:-0}/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+    as_mint() { runuser -u mint -- env DISPLAY=:0 XAUTHORITY=/home/mint/.Xauthority DBUS_SESSION_BUS_ADDRESS="$bus" "$@"; }
+    now() { as_mint gsettings get org.cinnamon.desktop.interface text-scaling-factor 2>/dev/null | awk '{printf "%d", $1 * 100 + 0.5}'; }
+    [ -n "$bus" ] || { echo '{"found":false,"err":"no Cinnamon session"}'; exit 0; }
+    cur=$(now); [ -n "$cur" ] || cur=100
+    if [ "${2:-get}" = set ] && [ -n "${3:-}" ]; then
+        f=$(awk -v p="$3" 'BEGIN { printf "%.2f", p / 100 }')
+        as_mint gsettings set org.cinnamon.desktop.interface text-scaling-factor "$f" 2>/dev/null
+        as_mint gsettings set org.cinnamon.desktop.interface cursor-size "$(awk -v p="$3" 'BEGIN { printf "%d", 24 * p / 100 + 0.5 }')" 2>/dev/null
+        printf 'Xft.dpi: %d\n' "$(awk -v p="$3" 'BEGIN { printf "%d", 96 * p / 100 + 0.5 }')" | as_mint xrdb -merge 2>/dev/null
+        echo "[$(date '+%F %T')] res: zoom: $cur% -> $3%" >> /tmp/res.log 2>/dev/null
+        echo "{\"found\":true,\"name\":\"the cloud PC's screen\",\"cur\":$cur,\"rec\":100,\"now\":$(now)}"
+    else
+        echo "{\"found\":true,\"name\":\"the cloud PC's screen\",\"cur\":$cur,\"rec\":100}"
+    fi
+    exit 0
+fi
 log() { echo "[$(date '+%F %T')] res: $*" >> /tmp/res.log 2>/dev/null; chmod 666 /tmp/res.log 2>/dev/null; true; }
 W=${SUNSHINE_CLIENT_WIDTH:-1920}; H=${SUNSHINE_CLIENT_HEIGHT:-1200}; F=${SUNSHINE_CLIENT_FPS:-60}
 # "mode W H F": lamina-hostlink's -mode-cmd (a Lamina's POST /v1/mode before it starts a stream):
