@@ -15,7 +15,7 @@ What it serves at /ci-test/manifest.json, by the version the laptop says it runs
 Extras (/ci-test/extras/<sha256>.raw, from DIR/extras/): the first one asked for is sent with one
 byte changed (the laptop must drop it), then as it is.
 """
-import hashlib, http.server, json, os, sys, threading
+import re, hashlib, http.server, json, os, sys, threading
 
 port, log_path, d071, d072 = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 link_key = open(sys.argv[5], "rb").read() if len(sys.argv) > 5 else None
@@ -88,6 +88,20 @@ class H(http.server.BaseHTTPRequestHandler):
                     return self.send(data)
         log(f"404 {path} (laptop v{ver})")
         self.send(b"", 404)
+
+    def do_POST(self):
+        # lamina-diag (v0.7.6): this boot's logs, kept beside the feed's log as diag-<boot8>.log
+        ver = self.headers.get("X-Lamina-Version", "?")
+        boot = self.headers.get("X-Lamina-Boot", "")
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        if self.path.split("?")[0] != "/diag" or not re.fullmatch(r"[0-9a-f]{32}", boot) or n > 2 << 20:
+            log(f"diag -> laptop v{ver}: refused ({self.path}, boot {boot[:8]!r}, {n} bytes)")
+            return self.send(b"no\n", 400)
+        body = self.rfile.read(n)
+        with open(os.path.join(os.path.dirname(os.path.abspath(log_path)), f"diag-{boot[:8]}.log"), "wb") as f:
+            f.write(body)
+        log(f"diag <- laptop v{ver}: boot {boot[:8]}, {len(body)} bytes")
+        return self.send(b"", 204)
 
     def log_message(self, *a):
         pass

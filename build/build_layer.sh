@@ -102,7 +102,7 @@ install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
 install -m 0755 guest/lamina-start guest/lamina-link \
     guest/lamina-netd guest/lamina-update guest/lamina-extras guest/layer-boot \
     guest/lamina-power guest/lamina-linecheck guest/lamina-portal guest/lamina-portal-window \
-    guest/lamina-4g "$T/libexec/"
+    guest/lamina-4g guest/lamina-diag "$T/libexec/"
 python3 -m py_compile "$T/libexec/lamina-power" "$T/libexec/lamina-linecheck" "$T/libexec/lamina-portal" \
     && rm -rf "$T/libexec/__pycache__"
 # the layer's own systemd units (layer-boot links them into /run/systemd/system at every start)

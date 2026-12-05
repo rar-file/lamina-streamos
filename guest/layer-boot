@@ -1,11 +1,30 @@
 #!/bin/sh
 # layer-boot (root): the base's lamina-layer runs this right after it has checked the layer and
-# mounted it at /opt/lamina, before sysinit.target. Only volatile setup (under /run), so a layer
-# that goes back takes all of it with it.
+# mounted it at /opt/lamina, before sysinit.target. Volatile setup (under /run), so a layer
+# that goes back takes it with it; the one exception is the small journal below (0.7.6).
 #   1. the layer's signed extras (systemd-sysext images on /usr): see lamina-extras
 #   2. the layer's own systemd units: /opt/lamina/units/*.{service,timer,path,socket} are linked
 #      into /run/systemd/system for this start; the ones named in units/start.list are started
 #      (--no-block: they run when their own dependencies are ready)
+# A small journal kept on disk: the last boots survive a pulled stick or a black screen
+# (16 MB at most, written out every 30 s). The one setting that outlives this layer (/etc): a
+# layer that goes back still keeps the journal small. journald reads its settings when it starts,
+# so the first time it is started again, here, before anything of ours runs (it keeps the
+# services' log streams); new images have it from the start (provision.sh).
+J=/etc/systemd/journald.conf.d/lamina.conf
+JC='[Journal]
+Storage=persistent
+SystemMaxUse=16M
+SystemMaxFileSize=4M
+RuntimeMaxUse=16M
+SyncIntervalSec=30s'
+if [ "$(cat "$J" 2>/dev/null)" != "$JC" ]; then
+    mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+    printf '%s\n' "$JC" > "$J.tmp" && mv -f "$J.tmp" "$J"
+    systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1
+    timeout 15 systemctl restart systemd-journald 2>/dev/null && timeout 15 journalctl --flush 2>/dev/null
+    logger -t layer-boot "journal: kept on disk from now on (/var/log/journal, 16 MB at most)"
+fi
 /opt/lamina/libexec/lamina-extras boot || true
 U=/opt/lamina/units
 if [ -d "$U" ]; then

@@ -1,0 +1,468 @@
+From 83ff54b2364813af41b0cb7c2504aba982eaa0ed Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 17:41:42 +0000
+Subject: [PATCH 21/22] lamina-stream: input devices that cannot be opened yet
+ at start (a real laptop's built-in keyboard and touchpad while udev is still
+ giving /dev/input/eventN to group input): the udev monitor listens before the
+ first enumeration; add and change both open a device not open yet (by dev_t);
+ a node that failed is tried again every 250 ms for 30 s and on any udev
+ event; /dev/input/event* is scanned again every 2 s for 30 s; one mark per
+ device (name, event node, bus, keyboard/touchpad/mouse, opened and grabbed,
+ or the exact errno with its mode and owner)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/input/evdev.c |  82 ++++++++++++++---
+ src/input/evdev.h |   8 +-
+ src/input/udev.c  | 223 ++++++++++++++++++++++++++++++++++++++++++----
+ 3 files changed, 279 insertions(+), 34 deletions(-)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index 274e511..ef65483 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -44,6 +44,8 @@
+ #include <sys/endian.h>
+ #endif
+ #include <math.h>
++#include <sys/stat.h>
++#include "../lamina/lamina.h"
+ 
+ #if __BYTE_ORDER == __LITTLE_ENDIAN
+ #define int16_to_le(val) val
+@@ -64,6 +66,8 @@ struct input_device {
+   bool is_mouse;
+   bool is_touchscreen;
+   bool is_tablet;          // Lamina: absolute pointer (VirtualBox/QEMU USB tablet, pen tablets)
++  char lm_desc[192];       // Lamina: "name (event3, i8042: keyboard)" for the mark about it
++  bool lm_marked;          // Lamina: its mark is out (opened + grabbed, or why not)
+   int absX, absY, absMinX, absMinY, absRangeX, absRangeY;
+   bool absMoved;
+   int rotate;
+@@ -822,12 +826,51 @@ static int evdev_handle(int fd) {
+   return LOOP_OK;
+ }
+ 
+-void evdev_create(const char* device, struct mapping* mappings, bool verbose, int rotate) {
++/* Lamina: the bus a device sits on, as a word for the logs */
++static const char *bus_name(int b) {
++  switch (b) {
++  case BUS_I8042: return "i8042";
++  case BUS_USB: return "usb";
++  case BUS_I2C: return "i2c";
++  case BUS_RMI: return "smbus/rmi";
++  case BUS_BLUETOOTH: return "bluetooth";
++  case BUS_HOST: return "host";
++  case BUS_VIRTUAL: return "virtual";
++  case BUS_PCI: return "pci";
++  case BUS_SPI: return "spi";
++  case BUS_ISA: return "isa";
++  default: return "other";
++  }
++}
++
++bool evdev_has_rdev(dev_t rdev) {
++  struct stat st;
++  for (int i = 0; i < numDevices; i++)
++    if (fstat(devices[i].fd, &st) == 0 && st.st_rdev == rdev) return true;
++  return false;
++}
++
++/* Lamina: grab a keyboard/pointer for the kiosk, and say once what the device is and how it went */
++static void lm_take(struct input_device *d) {
++  bool ours = d->is_keyboard || d->is_mouse || d->is_touchscreen;
++  if (!ours) {
++    lm_mark("input: %s: opened (not a keyboard or pointer: not grabbed)", d->lm_desc);
++  } else if (ioctl(d->fd, EVIOCGRAB, 1) < 0) {
++    int e = errno;
++    lm_mark("input: %s: opened, grab FAILED: %s (%s)", d->lm_desc, strerror(e), e == EBUSY ? "EBUSY" : "?");
++  } else {
++    lm_mark("input: %s: opened and grabbed", d->lm_desc);
++  }
++  d->lm_marked = true;
++}
++
++int evdev_create(const char* device, struct mapping* mappings, bool verbose, int rotate) {
+   int fd = open(device, O_RDWR|O_NONBLOCK);
+-  if (fd <= 0) {
++  if (fd < 0) {
++    int e = errno ? errno : EIO;
+     fprintf(stderr, "Failed to open device %s\n", device);
+     fflush(stderr);
+-    return;
++    return e;
+   }
+ 
+   struct libevdev *evdev = libevdev_new();
+@@ -902,9 +945,11 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+   if (is_accelerometer) {
+     if (verbose)
+       printf("Ignoring accelerometer: %s\n", name);
++    lm_mark("input: %s (%s, %s): an accelerometer, not used", name, strrchr(device, '/') ? strrchr(device, '/') + 1 : device,
++            bus_name(libevdev_get_id_bustype(evdev)));
+     libevdev_free(evdev);
+     close(fd);
+-    return;
++    return -1;
+   }
+ 
+   if (is_gamepad) {
+@@ -956,6 +1001,20 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+     printf("Absolute pointer: %s\n", name);
+   }
+   devices[dev].rotate = rotate;
++  {
++    /* a touchpad and a touchscreen both say BTN_TOUCH; a touchpad is a pointer, not "direct" */
++    bool pad = is_touchscreen && libevdev_has_property(evdev, INPUT_PROP_POINTER);
++    char what[96] = "";
++    if (is_keyboard) strcat(what, "keyboard ");
++    if (pad) strcat(what, "touchpad ");
++    else if (is_touchscreen) strcat(what, "touchscreen ");
++    if (is_mouse && !pad && !is_touchscreen) strcat(what, devices[dev].is_tablet ? "tablet " : "mouse ");
++    if (is_gamepad) strcat(what, "gamepad ");
++    if (!what[0]) strcat(what, "other ");
++    what[strlen(what) - 1] = 0;
++    snprintf(devices[dev].lm_desc, sizeof(devices[dev].lm_desc), "%s (%s, %s: %s)", name,
++             strrchr(device, '/') ? strrchr(device, '/') + 1 : device, bus_name(libevdev_get_id_bustype(evdev)), what);
++  }
+   devices[dev].touchDownX = TOUCH_UP;
+   devices[dev].touchDownY = TOUCH_UP;
+ 
+@@ -997,13 +1056,11 @@ void evdev_create(const char* device, struct mapping* mappings, bool verbose, in
+       fprintf(stderr, "Mapping for %s (%s) on %s is incorrect\n", name, str_guid, device);
+   }
+ 
+-  if (grabbingDevices && (is_keyboard || is_mouse || is_touchscreen)) {
+-    if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+-      fprintf(stderr, "EVIOCGRAB failed with error %d\n", errno);
+-    }
+-  }
++  if (grabbingDevices)
++    lm_take(&devices[dev]);    /* after start: grab now, and say so */
+ 
+   loop_add_fd(devices[dev].fd, &evdev_handle, POLLIN);
++  return 0;
+ }
+ 
+ static void evdev_map_key(char* keyName, short* key) {
+@@ -1123,11 +1180,8 @@ void evdev_start() {
+   // code looks for. For this reason, we wait to grab until
+   // we're ready to take input events. Ctrl+C works up until
+   // this point.
+-  for (int i = 0; i < numDevices; i++) {
+-    if ((devices[i].is_keyboard || devices[i].is_mouse || devices[i].is_touchscreen) && ioctl(devices[i].fd, EVIOCGRAB, 1) < 0) {
+-      fprintf(stderr, "EVIOCGRAB failed with error %d\n", errno);
+-    }
+-  }
++  for (int i = 0; i < numDevices; i++)
++    if (!devices[i].lm_marked) lm_take(&devices[i]);
+ 
+   // Any new input devices detected after this point will be grabbed immediately
+   grabbingDevices = true;
+diff --git a/src/input/evdev.h b/src/input/evdev.h
+index 1239fb0..e3f9730 100644
+--- a/src/input/evdev.h
++++ b/src/input/evdev.h
+@@ -21,7 +21,13 @@
+ 
+ extern int evdev_gamepads;
+ 
+-void evdev_create(const char* device, struct mapping* mappings, bool verbose, int rotate);
++#include <stdbool.h>
++#include <sys/types.h>
++
++/* Lamina: 0 = opened and ours, -1 = looked at and not used (e.g. an accelerometer), else the errno
++ * of the failed open (the caller may try again) */
++int evdev_create(const char* device, struct mapping* mappings, bool verbose, int rotate);
++bool evdev_has_rdev(dev_t rdev);   /* Lamina: this device node is already open here */
+ void evdev_loop();
+ 
+ void evdev_init(bool mouse_emulation_enabled);
+diff --git a/src/input/udev.c b/src/input/udev.c
+index 6541ff1..105eab3 100644
+--- a/src/input/udev.c
++++ b/src/input/udev.c
+@@ -17,19 +17,45 @@
+  * along with Moonlight; if not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++/*
++ * Lamina: input devices that are there at start but cannot be opened yet. On a fast real laptop
++ * the kiosk starts while udev is still applying GROUP=input to the built-in keyboard and touchpad
++ * (their /dev/input/eventN are root:root 0600 for a moment): the open fails with EACCES, and the
++ * udev "add" for them may come before anyone listens. So:
++ *   - the udev monitor exists BEFORE the first enumeration (no event is lost in between);
++ *   - "add" and "change" both open a device that is not open yet (matched by its dev_t);
++ *   - a node that failed to open is tried again every 250 ms for the first 30 s, and on any
++ *     udev event after that;
++ *   - /dev/input/event* is scanned again every 2 s for the first 30 s;
++ *   - one mark per device: what it is and whether it is ours (evdev.c), or the exact error.
++ */
++
++#define _GNU_SOURCE
+ #include "../loop.h"
+ 
+ #include "udev.h"
+ #include "evdev.h"
++#include "../lamina/lamina.h"
+ 
+ #include <libudev.h>
+ 
++#include <dirent.h>
++#include <errno.h>
+ #include <stdbool.h>
+ #include <stddef.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+ #include <poll.h>
++#include <sys/stat.h>
++#include <sys/timerfd.h>
++#include <time.h>
++#include <unistd.h>
++
++#define RETRY_MS 250
++#define RESCAN_EVERY 8            /* x 250 ms = 2 s */
++#define EAGER_SECONDS 30
+ 
+ static bool autoadd, debug;
+ static struct mapping* defaultMappings;
+@@ -38,19 +64,164 @@ static struct udev *udev;
+ static struct udev_monitor *udev_mon;
+ static int inputRotate;
+ 
++/* event nodes that failed to open, and those we looked at and do not use */
++struct pend { char node[64]; int err, tries; uint64_t t_first; };
++static struct pend pend[48];
++static int npend;
++static dev_t ignored[64];
++static int nignored;
++static uint64_t t_start;
++static int tfd = -1, ticks;
++
++static uint64_t now_us(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000;
++}
++
++static const char *err_name(int e) {
++#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 32))
++  const char *n = strerrorname_np(e);
++  return n ? n : "?";
++#else
++  return e == EACCES ? "EACCES" : e == ENOENT ? "ENOENT" : e == EBUSY ? "EBUSY" : e == EPERM ? "EPERM" : "?";
++#endif
++}
++
++/* the device's name from sysfs (readable without opening the node) */
++static void sys_name(const char *node, char *out, size_t n) {
++  const char *base = strrchr(node, '/');
++  char p[160];
++  snprintf(p, sizeof(p), "/sys/class/input/%s/device/name", base ? base + 1 : node);
++  out[0] = 0;
++  FILE *f = fopen(p, "r");
++  if (f) {
++    if (fgets(out, (int)n, f)) out[strcspn(out, "\r\n")] = 0;
++    fclose(f);
++  }
++  if (!out[0]) snprintf(out, n, "?");
++}
++
++static bool is_event_node(const char *node) {
++  int id;
++  char rest;
++  return node && sscanf(node, "/dev/input/event%d%c", &id, &rest) == 1;
++}
++
++static int find_pend(const char *node) {
++  for (int i = 0; i < npend; i++)
++    if (!strcmp(pend[i].node, node)) return i;
++  return -1;
++}
++
++static void drop_pend(int i) {
++  if (i < 0) return;
++  pend[i] = pend[--npend];
++}
++
++static bool is_ignored(dev_t r) {
++  for (int i = 0; i < nignored; i++)
++    if (ignored[i] == r) return true;
++  return false;
++}
++
++/* open one event node if it is not ours yet; remember it if that fails */
++static void try_node(const char *node, const char *why) {
++  if (!is_event_node(node)) return;
++  int pi = find_pend(node);
++  struct stat st;
++  if (stat(node, &st) || !S_ISCHR(st.st_mode)) {        /* gone (unplugged) */
++    drop_pend(pi);
++    return;
++  }
++  if (evdev_has_rdev(st.st_rdev) || is_ignored(st.st_rdev)) {
++    drop_pend(pi);
++    return;
++  }
++  int r = evdev_create(node, defaultMappings, debug, inputRotate);
++  if (r <= 0) {                                          /* opened (0), or looked at and not used (-1) */
++    if (r < 0 && nignored < (int)(sizeof(ignored) / sizeof(ignored[0]))) ignored[nignored++] = st.st_rdev;
++    if (pi >= 0) {
++      char name[96];
++      sys_name(node, name, sizeof(name));
++      lm_mark("input: %s (%s) opened at try %d, %.1f s after it first failed (%s)", name, node + 11,
++              pend[pi].tries + 1, (now_us() - pend[pi].t_first) / 1e6, why);
++      drop_pend(pi);
++    }
++    return;
++  }
++  if (pi < 0) {
++    if (npend >= (int)(sizeof(pend) / sizeof(pend[0]))) return;
++    pi = npend++;
++    snprintf(pend[pi].node, sizeof(pend[pi].node), "%s", node);
++    pend[pi].tries = 0;
++    pend[pi].t_first = now_us();
++    pend[pi].err = 0;
++  }
++  pend[pi].tries++;
++  if (pend[pi].err != r) {                              /* the first failure, or a different one */
++    char name[96];
++    sys_name(node, name, sizeof(name));
++    lm_mark("input: %s (%s) could not be opened: %s (%s, mode %03o uid %u gid %u); trying again", name,
++            node + 11, strerror(r), err_name(r), (unsigned)(st.st_mode & 0777), (unsigned)st.st_uid, (unsigned)st.st_gid);
++    pend[pi].err = r;
++  }
++}
++
++static void retry_pending(const char *why) {
++  char nodes[48][64];
++  int n = npend;
++  for (int i = 0; i < n; i++) snprintf(nodes[i], sizeof(nodes[i]), "%s", pend[i].node);
++  for (int i = 0; i < n; i++) try_node(nodes[i], why);
++}
++
++static void scan_dev_input(const char *why) {
++  DIR *d = opendir("/dev/input");
++  if (!d) return;
++  struct dirent *e;
++  while ((e = readdir(d))) {
++    if (strncmp(e->d_name, "event", 5)) continue;
++    char node[64];
++    snprintf(node, sizeof(node), "/dev/input/%s", e->d_name);
++    try_node(node, why);
++  }
++  closedir(d);
++}
++
++static int timer_handle(int fd) {
++  uint64_t n;
++  if (read(fd, &n, sizeof(n)) < 0) { /* spurious */ }
++  ticks++;
++  retry_pending("retry");
++  if (ticks % RESCAN_EVERY == 0) scan_dev_input("rescan");
++  if (now_us() - t_start >= EAGER_SECONDS * 1000000ull) {
++    for (int i = 0; i < npend; i++) {
++      char name[96];
++      sys_name(pend[i].node, name, sizeof(name));
++      lm_mark("input: %s (%s) still not opened after %d s: %s (%s); trying again on udev events only", name,
++              pend[i].node + 11, EAGER_SECONDS, strerror(pend[i].err), err_name(pend[i].err));
++    }
++    loop_remove_fd(tfd);
++    close(tfd);
++    tfd = -1;
++  }
++  return LOOP_OK;
++}
++
+ static int udev_handle(int fd) {
+   struct udev_device *dev = udev_monitor_receive_device(udev_mon);
++  if (!dev) return LOOP_OK;
+   const char *action = udev_device_get_action(dev);
+-  if (action != NULL) {
+-    if (autoadd && strcmp("add", action) == 0) {
+-      const char *devnode = udev_device_get_devnode(dev);
+-      int id;
+-      if (devnode != NULL && sscanf(devnode, "/dev/input/event%d", &id) == 1) {
+-        evdev_create(devnode, defaultMappings, debug, inputRotate);
+-      }
++  if (action != NULL && autoadd) {
++    const char *devnode = udev_device_get_devnode(dev);
++    if (!strcmp("add", action) || !strcmp("change", action)) {
++      if (devnode) try_node(devnode, action);
++    } else if (!strcmp("remove", action) && devnode) {
++      drop_pend(find_pend(devnode));
+     }
+-    udev_device_unref(dev);
++    retry_pending("udev event");
+   }
++  udev_device_unref(dev);
+   return LOOP_OK;
+ }
+ 
+@@ -63,6 +234,15 @@ void udev_init(bool autoload, struct mapping* mappings, bool verbose, int rotate
+   }
+ 
+   autoadd = autoload;
++  defaultMappings = mappings;
++  inputRotate = rotate;
++  t_start = now_us();
++
++  /* listen first: an "add" that comes while we enumerate is not lost */
++  udev_mon = udev_monitor_new_from_netlink(udev, "udev");
++  udev_monitor_filter_add_match_subsystem_devtype(udev_mon, "input", NULL);
++  udev_monitor_enable_receiving(udev_mon);
++
+   if (autoload) {
+     struct udev_enumerate *enumerate = udev_enumerate_new(udev);
+     udev_enumerate_add_match_subsystem(enumerate, "input");
+@@ -73,28 +253,33 @@ void udev_init(bool autoload, struct mapping* mappings, bool verbose, int rotate
+     udev_list_entry_foreach(dev_list_entry, devices) {
+       const char *path = udev_list_entry_get_name(dev_list_entry);
+       struct udev_device *dev = udev_device_new_from_syspath(udev, path);
++      if (!dev) continue;
+       const char *devnode = udev_device_get_devnode(dev);
+-      int id;
+-      if (devnode != NULL && sscanf(devnode, "/dev/input/event%d", &id) == 1) {
+-        evdev_create(devnode, mappings, verbose, rotate);
+-      }
++      if (devnode) try_node(devnode, "start");
+       udev_device_unref(dev);
+     }
+ 
+     udev_enumerate_unref(enumerate);
+-  }
+-
+-  udev_mon = udev_monitor_new_from_netlink(udev, "udev");
+-  udev_monitor_filter_add_match_subsystem_devtype(udev_mon, "input", NULL);
+-  udev_monitor_enable_receiving(udev_mon);
++    /* nodes udev has not announced yet (devtmpfs makes them first) */
++    scan_dev_input("start");
+ 
+-  defaultMappings = mappings;
+-  inputRotate = rotate;
++    tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
++    if (tfd >= 0) {
++      struct itimerspec it = { .it_interval = { 0, RETRY_MS * 1000000L }, .it_value = { 0, RETRY_MS * 1000000L } };
++      timerfd_settime(tfd, 0, &it, NULL);
++      loop_add_fd(tfd, &timer_handle, POLLIN);
++    }
++  }
+ 
+   loop_add_fd(udev_monitor_get_fd(udev_mon), &udev_handle, POLLIN);
+ }
+ 
+ void udev_destroy() {
++  if (tfd >= 0) {
++    loop_remove_fd(tfd);
++    close(tfd);
++    tfd = -1;
++  }
+   loop_remove_fd(udev_monitor_get_fd(udev_mon));
+   udev_monitor_unref(udev_mon);
+   udev_unref(udev);
+-- 
+2.56.0.windows.3
+

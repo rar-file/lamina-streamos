@@ -1,0 +1,123 @@
+#!/bin/bash
+# lamina-diag (root): this boot's diagnostics to our own feed node over Lamina Link (LAMINA_DIAG).
+#   lamina-diag run     every 60 s for the first 15 min of the boot: send if anything changed
+#   lamina-diag final   once more at shutdown (the unit's stop), if the feed answers within 10 s
+# What is sent (one text, at most 2 MB, the newest part kept): this boot's lines of the lamina-*
+# units, the kernel's lines about input, i915/DRM, backlight, suspend and the lid, and a
+# NetworkManager summary. Wi-Fi network names and access-point addresses are masked (as in our own
+# logs on a real Lamina), and nothing secret is ever in it: Lamina Link keys, passwords, PINs,
+# codes and identity keys are cut out before it leaves, and a line that still looks like one is
+# dropped. The feed (update-feed on Lamina Link, or LAMINA_UPDATE_FEED in tests) keeps it per
+# node and boot. LAMINA_DIAG=off: nothing is collected or sent.
+set -u
+. /usr/lib/lamina/lamina-conf.sh
+NODE=${LAMINA_UPDATE_NODE:-update-feed}
+MAX=$((2 * 1024 * 1024))
+W=/run/lamina/diag
+mkdir -p "$W" && chmod 0700 "$W"
+
+mark() {
+    logger -t lamina-diag -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+
+boot=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
+cur=$(cat /opt/lamina/VERSION 2>/dev/null || echo 0)
+
+feed_url() {
+    case "${LAMINA_UPDATE_FEED:-link}" in
+        http://*|https://*) echo "${LAMINA_UPDATE_FEED%/}" ;;
+        link)
+            tailscale status --json 2>/dev/null | NODE="$NODE" python3 -c '
+import json, os, sys
+s = json.load(sys.stdin)
+for p in (s.get("Peer") or {}).values():
+    if p.get("HostName") == os.environ["NODE"] and p.get("Online"):
+        v4 = [a for a in (p.get("TailscaleIPs") or []) if ":" not in a]
+        if v4:
+            print("http://" + v4[0]); break' 2>/dev/null ;;
+    esac
+}
+
+# everything that leaves goes through here: secrets cut out, access-point MACs masked
+scrub() {
+    sed -E \
+        -e 's/(hskey|tskey)-[A-Za-z0-9_-]+/\1-***/g' \
+        -e 's/(LAMINA_[A-Z_]*(KEY|PIN|PASS|SECRET|IDENTITY)[A-Z_0-9]*=)[^[:space:]]*/\1***/g' \
+        -e 's/(^|[^A-Za-z])(pin|PIN|Pin)([ :=]+)[0-9]{4,8}/\1\2\3****/g' \
+        -e 's/(password|passwd|passphrase|psk|secret|token|authkey|auth_key|private[_ -]?key)([=: ]+)[^[:space:],;]+/\1\2***/gI' \
+        -e 's/(code to switch it back on: ).*/\1***/' \
+        -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/xx:xx:xx:xx:xx:xx/g'
+}
+
+# NetworkManager names Wi-Fi networks in quotes: masked, as our own logs do on a real Lamina
+mask_names() {
+    sed -E -e "s/'[^']*'/'*'/g" -e 's/"[^"]*"/"*"/g' -e 's/((SSID|ssid|Ssid)[=: ]+)[^[:space:],)]+/\1*/g'
+}
+
+# the last guard: a line that still carries a key, or the Link key itself, is dropped
+guard() {
+    local key=""
+    [ -s /run/lamina/link.key ] && key=$(head -c 200 /run/lamina/link.key)
+    grep -v -e 'hskey-auth-' -e 'PRIVATE KEY' | if [ -n "$key" ]; then grep -v -F -- "$key"; else cat; fi
+}
+
+collect() {
+    {
+        echo "== lamina-diag v$cur boot $boot uptime $(cut -d' ' -f1 /proc/uptime) s"
+        echo "== machine: $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_version 2>/dev/null) ($(cat /sys/class/dmi/id/product_name 2>/dev/null)), kernel $(uname -r), $(systemd-detect-virt 2>/dev/null || echo none)"
+        echo "== base $(cat /usr/share/lamina-base/BASE_VERSION 2>/dev/null), layer $cur, extras in use: $(ls /run/extensions 2>/dev/null | xargs)"
+        echo "== journal: $(journalctl --disk-usage 2>/dev/null); kept on disk: $(ls -d /var/log/journal/*/ >/dev/null 2>&1 && echo yes || echo no)"
+        echo "== lamina units (and systemd about them, sleep and targets)"
+        journalctl -b -o short-monotonic --no-pager -q 2>/dev/null \
+            | grep -E '^\[[ 0-9.]+\] [^ ]+ (lamina[^ :]*|layer-boot|moonlight)(\[[0-9]+\])?: |systemd(-logind)?\[[0-9]+\]: .*(lamina|[Ss]uspend|[Ss]leep|Reached target|Lid|Power key)' \
+            | tail -n 6000
+        echo "== kernel: input, display, backlight, suspend, lid"
+        journalctl -b -k -o short-monotonic --no-pager -q 2>/dev/null \
+            | grep -iE 'input|i8042|serio|psmouse|synaptics|rmi4|elan|hid|keyboard|touchpad|trackpoint|i915|drm|backlight|edp|panel|suspend|resume|PM: |s2idle|deep|ACPI: (button|lid)|lid|thinkpad|firmware' \
+            | tail -n 3000
+        echo "== network"
+        { nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null
+          journalctl -b -o short-monotonic --no-pager -q -u NetworkManager 2>/dev/null \
+              | grep -E 'state change|Activation|connectivity|dhcp4|supplicant|disconnect|reason' | tail -n 400; } | mask_names
+        echo "== end"
+    } | scrub | guard | tail -c "$MAX"
+}
+
+send() {   # send [MAXSECONDS]
+    local url
+    url=$(feed_url)
+    [ -n "$url" ] || return 2
+    curl -fsS --max-time "${1:-30}" -X POST -H "X-Lamina-Boot: $boot" -H "X-Lamina-Version: $cur" \
+         -H "Content-Type: text/plain; charset=utf-8" --data-binary @"$W/now.txt" -o /dev/null "$url/diag" 2>/dev/null
+}
+
+[ "${LAMINA_DIAG:-on}" = on ] || { [ "${1:-run}" = run ] && { mark "diag: off (LAMINA_DIAG=off)"; exec sleep infinity; }; exit 0; }
+
+case "${1:-run}" in
+    final)
+        collect > "$W/now.txt"
+        send 10 && mark "diag: sent at shutdown ($(( $(stat -c %s "$W/now.txt") / 1024 )) KB)"
+        exit 0 ;;
+    run) ;;
+    *) echo "usage: lamina-diag run|final" >&2; exit 2 ;;
+esac
+
+mark "diag: on: this boot's logs to the feed every 60 s for 15 min (and at shutdown); LAMINA_DIAG=off stops it"
+last="" sent=0 told_wait=0
+while [ "$(cut -d. -f1 /proc/uptime)" -lt 900 ]; do
+    collect > "$W/now.txt"
+    sum=$(sha256sum "$W/now.txt" | cut -c1-16)
+    if [ "$sum" != "$last" ]; then
+        if send 30; then
+            last=$sum; sent=$((sent + 1))
+            [ "$sent" -le 2 ] && mark "diag: sent $(( $(stat -c %s "$W/now.txt") / 1024 )) KB to the feed (boot ${boot:0:8}, upload $sent)"
+        elif [ "$told_wait" = 0 ]; then
+            told_wait=1; mark "diag: the feed is not reachable yet; trying every 60 s"
+        fi
+    fi
+    sleep 60
+done
+mark "diag: 15 min of this boot sent ($sent uploads); next at shutdown"
+exec sleep infinity

@@ -305,6 +305,25 @@ Signing: `build/build_layer.sh` signs with the private key from the Actions secr
 layer means copying `layer-<v>.tar.xz`, `manifest.json` and `manifest.json.sig` (the `layer`
 artifact) into the feed's `stable/` folder.
 
+## Diagnostics (v0.7.6; `LAMINA_DIAG`)
+
+> **The owner must decide this before any customer device.** `LAMINA_DIAG=on` is the default
+> only while the owner's own test Laminas are the only ones. For customers it should be off by
+> default (or asked for, with a clear sentence on screen), and what is collected reviewed again.
+
+- **On the Lamina:** a small journal kept on disk (`/var/log/journal`, 16 MB at most, written out
+  every 30 s), so a pulled stick or a black screen keeps the last boots.
+- **To our feed:** `lamina-diag` sends this boot's logs to the `update-feed` node on Lamina Link
+  every 60 s for the first 15 min of each boot, and once more at shutdown:
+  - our programs' lines and systemd's about them;
+  - the kernel's lines about input, i915/DRM, backlight, suspend and the lid;
+  - a NetworkManager summary.
+- **Never sent:** Wi-Fi network names and access-point addresses are masked, and Lamina Link keys,
+  passwords, PINs and switch-on codes are cut out. A line that still carries a key is dropped.
+- **On the feed:** `/var/lib/lamina-feed/diag/<node>/<boot>.log`, at most 2 MB per boot and
+  200 MB in all (the oldest go first). The node name comes from Lamina Link itself (`WhoIs`), not
+  from what the Lamina says.
+
 ## Settings (`/opt/lamina/etc/defaults.conf` + this laptop's `/etc/lamina/stream.conf`)
 
 `defaults.conf` comes with the layer, so updates can bring new settings. `stream.conf` holds

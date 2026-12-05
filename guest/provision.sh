@@ -278,6 +278,9 @@ if ! grep -rqs '^MODULES=most' /etc/initramfs-tools/initramfs.conf /etc/initramf
     update-initramfs -u -k all
 fi
 
+echo "== a small journal kept on disk (the last boots survive a pulled stick; 16 MB at most)"
+mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=16M\nSystemMaxFileSize=4M\nRuntimeMaxUse=16M\nSyncIntervalSec=30s\n' > /etc/systemd/journald.conf.d/lamina.conf
 echo "== GRUB: no menu, quiet boot, editing locked"
 cat > /etc/default/grub.d/90-lamina.cfg <<EOF
 GRUB_TIMEOUT=0

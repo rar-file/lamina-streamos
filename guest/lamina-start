@@ -58,6 +58,12 @@ if [ "$rc" = 4 ]; then
     while [ -e /run/lamina/portal ]; do sleep 0.3; done
     exit 0
 fi
+if [ "$rc" = 6 ]; then
+    # the display changed under us (the real GPU driver arrived after the firmware framebuffer,
+    # or nothing could be shown any more): start again at once; its last "display:" line says why
+    mark "lamina-stream: starting again for the display"
+    exit 0
+fi
 if [ "$rc" = 3 ]; then
     # No KMS display on this machine (lamina-stream drives the screen itself; there is no other
     # way to show a picture). Say so in plain text on the console, then try again.

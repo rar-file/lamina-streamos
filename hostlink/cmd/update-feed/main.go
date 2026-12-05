@@ -8,6 +8,9 @@
 // No directory listings, no dot-files, GET/HEAD only. Every request is logged with the asking
 // node's name and the version it says it runs (X-Lamina-Version).
 //
+// One exception (v0.7.6): POST /diag, a Lamina's diagnostics for this boot (see diag.go), kept
+// under -diag (default <state>/diag), named by the node Lamina Link says it is.
+//
 //	update-feed -dir /opt/lamina-feed/www -state /var/lib/lamina-feed -control http://127.0.0.1:8085
 //
 // The first start needs a pre-auth key in TS_AUTHKEY (single use is enough; the node then stays
@@ -33,7 +36,15 @@ func main() {
 	state := flag.String("state", "/var/lib/lamina-feed", "tsnet state folder (the node's identity)")
 	name := flag.String("hostname", "update-feed", "node name on Lamina Link")
 	control := flag.String("control", "https://lamina-link.rar.md", "Lamina Link control server")
+	diagDir := flag.String("diag", "", "where Laminas' diagnostics are kept (default <state>/diag; \"off\": not taken)")
 	flag.Parse()
+	if *diagDir == "" {
+		*diagDir = filepath.Join(*state, "diag")
+	}
+	var diags *diagStore
+	if *diagDir != "off" {
+		diags = newDiagStore(*diagDir)
+	}
 	if strings.HasPrefix(*control, "https://lamina-link.") {
 		os.Setenv("TS_CONTROL_WEBSOCKET", "1") // behind Cloudflare: control over a WebSocket
 	}
@@ -75,6 +86,25 @@ func main() {
 			ver = ver[:20]
 		}
 		clean := path.Clean("/" + r.URL.Path)
+		if r.Method == http.MethodPost && clean == "/diag" && diags != nil {
+			node := ""
+			if wi, err := lc.WhoIs(r.Context(), r.RemoteAddr); err == nil && wi.Node != nil {
+				node = strings.SplitN(wi.Node.ComputedName, ".", 2)[0]
+			}
+			boot := r.Header.Get("X-Lamina-Boot")
+			code, msg := diags.put(node, boot, r.Body)
+			b8 := boot
+			if len(b8) > 8 {
+				b8 = b8[:8]
+			}
+			log.Printf("%s (v%s) POST /diag boot %s -> %d %s", who, ver, b8, code, msg)
+			if code >= 300 {
+				http.Error(w, msg, code)
+			} else {
+				w.WriteHeader(code)
+			}
+			return
+		}
 		bad := r.Method != http.MethodGet && r.Method != http.MethodHead
 		for _, part := range strings.Split(clean, "/") {
 			if strings.HasPrefix(part, ".") {

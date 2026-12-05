@@ -1,0 +1,13 @@
+# This boot's diagnostics to our own feed node over Lamina Link (lamina-diag; LAMINA_DIAG in
+# stream.conf). Every 60 s for the first 15 min, and once more when the Lamina shuts down.
+# A unit of the Lamina layer: layer-boot links it into /run/systemd/system and starts it.
+[Unit]
+Description=StreamOS: diagnostics to the feed (LAMINA_DIAG)
+After=lamina-override.service network.target
+
+[Service]
+ExecStart=/opt/lamina/libexec/lamina-diag run
+ExecStop=/opt/lamina/libexec/lamina-diag final
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=30

@@ -1,0 +1,295 @@
+From aa1bdc7cbbc8a77a21b8e547429f85c40cc205fb Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 17:42:47 +0000
+Subject: [PATCH 22/22] lamina-stream: never a screen that stays black. Nothing
+ reached the screen for 2 s while frames wait (a flip that never completes,
+ flips refused as busy, flip events lost three times in a row): present by
+ modeset from then on with a freshly drawn status screen and say why; a
+ modeset that fails too, or the GPU gone, starts the kiosk again (exit 6).
+ Started on the firmware framebuffer because the real GPU driver (i915) came
+ later: once it has a screen, start again on it (its takeover leaves the
+ firmware one dark). The screen's power (DPMS) is switched on with every
+ modeset
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/lamina/lamina.h     |   1 +
+ src/lamina/lm_display.c | 140 +++++++++++++++++++++++++++++++++++++++-
+ src/lamina/lm_kiosk.c   |   1 +
+ 3 files changed, 139 insertions(+), 3 deletions(-)
+
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 80d7559..1dcf47c 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -58,6 +58,7 @@ lm_canvas *disp_acquire(void);                  /* NULL = no free buffer right n
+ void disp_submit(lm_canvas *c, const lm_tag *tag);
+ void disp_cancel(lm_canvas *c);
+ void disp_allow_async(bool on);                 /* tearing flips allowed (Fast pacing) */
++void disp_on_stall(void (*cb)(void));           /* nothing reached the screen for 2 s: draw the status afresh */
+ 
+ /* ------------------------------------------------------------------ lm_text.c */
+ int  text_init(void);
+diff --git a/src/lamina/lm_display.c b/src/lamina/lm_display.c
+index b4aa97e..d356bef 100644
+--- a/src/lamina/lm_display.c
++++ b/src/lamina/lm_display.c
+@@ -10,6 +10,14 @@
+  *               older READY one (stale frames are dropped, never queued)
+  * There are never more than one pending + one ready frame, so no 2-3 frame vsync queue.
+  * The page-flip event gives the real time the frame reached the screen (for the lag meter).
++ *
++ * Never a black screen that stays (real laptops, 5 Dec):
++ *   - nothing reached the screen for 2 s although frames wait (a flip that never completes, flips
++ *     refused as busy, lost flip events): present by modeset from then on, with a freshly drawn
++ *     status screen, and say why; if even the modeset fails, start again (exit 6);
++ *   - started on the firmware framebuffer (simpledrm/efidrm) because the real GPU driver (i915)
++ *     came later: once it is there, start again on it (its takeover leaves our screen black);
++ *   - the screen's power (DPMS) is switched on with every modeset.
+  */
+ 
+ #define _GNU_SOURCE
+@@ -57,6 +65,15 @@ static int wake_pipe[2] = { -1, -1 };
+ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_t ev_tid;
+ static char desc[200];
++static uint64_t t_fail_since;          /* the first failed present since the last good one (0 = none) */
++static char fail_why[96];
++static int lost_in_a_row;              /* flip events lost one after another */
++static uint32_t dpms_prop;             /* the connector's DPMS property (0 = none) */
++static void (*stall_cb)(void);         /* the kiosk draws its status screen afresh */
++static char card_path[32];             /* the card we drive */
++static bool on_simple;                 /* ... is a firmware framebuffer */
++
++#define LM_EXIT_DISPLAY 6              /* lamina-start: start again at once, not a failure */
+ 
+ #define BG_XRGB 0x002C2D30u   /* graphite #2c2d30 */
+ 
+@@ -85,6 +102,7 @@ static int mode_hz(const drmModeModeInfo *m) {
+ 
+ struct cand {
+   int fd;
++  char path[32];
+   bool simple;          /* firmware framebuffer driver (replaced once the real GPU driver loads) */
+   uint32_t crtc, conn, conn_type;
+   drmModeModeInfo mode;
+@@ -94,6 +112,7 @@ struct cand {
+ /* Pick connector, mode and CRTC on one card. */
+ static bool probe_card(const char *path, const char *want, struct cand *out) {
+   memset(out, 0, sizeof(*out));
++  snprintf(out->path, sizeof(out->path), "%s", path);
+   out->fd = open(path, O_RDWR | O_CLOEXEC);
+   if (out->fd < 0) return false;
+   int f = out->fd;
+@@ -228,6 +247,7 @@ static void became_front_locked(int i, uint64_t t_shown) {
+   bufs[i].state = B_FRONT;
+   front = i;
+   if (pending == i) pending = -1;
++  t_fail_since = 0;
+   if (bufs[i].tag.video) {
+     uint64_t from = bufs[i].t_due > bufs[i].t_ready ? bufs[i].t_due : bufs[i].t_ready;
+     stats_presented(t_shown > from ? t_shown - from : 0,
+@@ -236,12 +256,26 @@ static void became_front_locked(int i, uint64_t t_shown) {
+   }
+ }
+ 
++static void dpms_on(void) {
++  if (dpms_prop) drmModeConnectorSetProperty(fd, conn_id, dpms_prop, DRM_MODE_DPMS_ON);
++}
++
+ static void modeset_locked(int i) {
+   if (drmModeSetCrtc(fd, crtc_id, bufs[i].fb, 0, 0, &conn_id, 1, &mode)) {
+-    lm_mark("display: modeset failed: %s", strerror(errno));
++    int e = errno;
++    if (!t_fail_since) {
++      t_fail_since = lm_now_us();
++      lm_mark("display: modeset failed: %s", strerror(e));
++    }
++    snprintf(fail_why, sizeof(fail_why), "modeset: %s", strerror(e));
+     bufs[i].state = B_FREE;
++    if (e == ENODEV) {
++      lm_mark("display: the GPU went away (modeset: %s): starting again", strerror(e));
++      _exit(LM_EXIT_DISPLAY);
++    }
+     return;
+   }
++  dpms_on();
+   became_front_locked(i, lm_now_us());
+ }
+ 
+@@ -260,10 +294,13 @@ static void flip_locked(int i) {
+     pending = i;
+     return;
+   }
+-  if (r == -EBUSY) return;   /* stays READY; the pending flip's completion picks it up */
++  if (r == -EBUSY) {         /* stays READY; the pending flip's completion picks it up */
++    snprintf(fail_why, sizeof(fail_why), "page flips refused as busy");
++    return;
++  }
+   if (r == -ENODEV) {
+     lm_mark("display: GPU went away, restarting");
+-    _exit(4);
++    _exit(LM_EXIT_DISPLAY);
+   }
+   lm_mark("display: page flip failed (%s), presenting by modeset", strerror(-r));
+   flips_work = false;
+@@ -297,6 +334,7 @@ static void on_flip(int f, unsigned int seq, unsigned int sec, unsigned int usec
+   pthread_mutex_lock(&mu);
+   int i = (int)(b - bufs);
+   if (i >= 0 && i < nbuf && bufs[i].state == B_PENDING) {
++    lost_in_a_row = 0;
+     became_front_locked(i, t);
+     pick_and_flip_locked();
+   }
+@@ -336,8 +374,49 @@ static void *ev_main(void *arg) {
+     if (pending >= 0 && lm_now_us() - bufs[pending].t_flip > 500000) {
+       lm_mark("display: flip event lost, continuing");
+       became_front_locked(pending, lm_now_us());
++      if (++lost_in_a_row >= 3 && flips_work) {
++        lm_mark("display: flip events keep getting lost (%d in a row): presenting by modeset from now on", lost_in_a_row);
++        flips_work = false;
++      }
+     }
+     pick_and_flip_locked();
++    /* nothing reached the screen for 2 s while frames wait, or presenting keeps failing */
++    uint64_t now = lm_now_us(), oldest = 0;
++    for (int i = 0; i < nbuf; i++)
++      if ((bufs[i].state == B_READY && bufs[i].t_due <= now) || bufs[i].state == B_PENDING) {
++        uint64_t t = bufs[i].state == B_PENDING ? bufs[i].t_flip : (bufs[i].t_due > bufs[i].t_ready ? bufs[i].t_due : bufs[i].t_ready);
++        if (!oldest || t < oldest) oldest = t;
++      }
++    if (t_fail_since && (!oldest || t_fail_since < oldest)) oldest = t_fail_since;
++    if (oldest && now - oldest > 2000000) {
++      int pick = -1;
++      for (int i = 0; i < nbuf; i++)
++        if ((bufs[i].state == B_READY || bufs[i].state == B_PENDING) && (pick < 0 || bufs[i].t_ready > bufs[pick].t_ready)) pick = i;
++      if (pick < 0) pick = front;
++      const char *why = pending >= 0 ? "a page flip never completed" : fail_why[0] ? fail_why : "frames waited, none was shown";
++      lm_mark("display: nothing reached the screen for %.1f s (%s): presenting by modeset from now on, status screen redrawn",
++              (now - oldest) / 1e6, why);
++      flips_work = false;
++      pending = -1;
++      for (int i = 0; i < nbuf; i++)
++        if (i != pick && (bufs[i].state == B_READY || bufs[i].state == B_PENDING)) bufs[i].state = B_FREE;
++      if (pick >= 0) {
++        if (drmModeSetCrtc(fd, crtc_id, bufs[pick].fb, 0, 0, &conn_id, 1, &mode)) {
++          int e = errno;
++          lm_mark("display: the modeset failed too (%s): starting again", strerror(e));
++          _exit(LM_EXIT_DISPLAY);
++        }
++        dpms_on();
++        became_front_locked(pick, now);
++      }
++      t_fail_since = 0;
++      fail_why[0] = 0;
++      if (stall_cb) {
++        pthread_mutex_unlock(&mu);
++        stall_cb();
++        pthread_mutex_lock(&mu);
++      }
++    }
+     pthread_mutex_unlock(&mu);
+   }
+   return NULL;
+@@ -345,6 +424,40 @@ static void *ev_main(void *arg) {
+ 
+ static char want_saved[32];
+ 
++/* Lamina: we drive a firmware framebuffer because no real GPU driver was there in time. When one
++ * (i915, amdgpu, ...) has a screen, start again on it: its takeover blanks the firmware one. */
++static void *gpu_watch_main(void *arg) {
++  (void)arg;
++  uint64_t t0 = lm_now_us();
++  for (;;) {
++    bool early = lm_now_us() - t0 < 60000000ull;
++    usleep(early ? 500000 : 5000000);
++    drmModeResPtr r = drmModeGetResources(fd);
++    if (!r) {
++      lm_mark("display: the firmware framebuffer (%s) went away (%s): starting again", card_path, strerror(errno));
++      _exit(LM_EXIT_DISPLAY);
++    }
++    drmModeFreeResources(r);
++    for (int n = 0; n < 8; n++) {
++      char path[32];
++      snprintf(path, sizeof(path), "/dev/dri/card%d", n);
++      if (!strcmp(path, card_path) || access(path, F_OK)) continue;
++      struct cand c;
++      if (!probe_card(path, want_saved[0] ? want_saved : NULL, &c)) continue;
++      bool real = !c.simple;
++      char drv[32];
++      snprintf(drv, sizeof(drv), "%s", c.drv);
++      close(c.fd);
++      if (real) {
++        lm_mark("display: %s (%s) is ready %.1f s after we started on the firmware framebuffer: starting again on it",
++                drv, path, (lm_now_us() - t0) / 1e6);
++        _exit(LM_EXIT_DISPLAY);
++      }
++    }
++  }
++  return NULL;
++}
++
+ int disp_open(const char *want) {
+   snprintf(want_saved, sizeof(want_saved), "%s", want ? want : "");
+   struct cand c, simple;
+@@ -377,6 +490,20 @@ int disp_open(const char *want) {
+   crtc_id = c.crtc;
+   conn_id = c.conn;
+   mode = c.mode;
++  snprintf(card_path, sizeof(card_path), "%s", c.path);
++  on_simple = c.simple;
++  {
++    drmModeConnectorPtr cn = drmModeGetConnector(fd, conn_id);
++    for (int i = 0; cn && i < cn->count_props; i++) {
++      drmModePropertyPtr pr = drmModeGetProperty(fd, cn->props[i]);
++      if (pr && !strcmp(pr->name, "DPMS")) {
++        dpms_prop = pr->prop_id;
++        if (cn->prop_values[i] != DRM_MODE_DPMS_ON) lm_mark("display: the screen's power was off (DPMS %llu): switching it on", (unsigned long long)cn->prop_values[i]);
++      }
++      if (pr) drmModeFreeProperty(pr);
++    }
++    if (cn) drmModeFreeConnector(cn);
++  }
+   int w = mode.hdisplay, h = mode.vdisplay;
+   int want_n = lm_env_int("LAMINA_BUFFERS", 5);   /* front + in flight + up to 2 waiting + 1 being drawn */
+   if (want_n < 2) want_n = 2;
+@@ -397,6 +524,7 @@ int disp_open(const char *want) {
+   }
+   bufs[0].state = B_FRONT;
+   front = 0;
++  dpms_on();
+ 
+   const char *present = lm_env("LAMINA_PRESENT", "immediate");
+   uint64_t async_cap = 0;
+@@ -409,9 +537,15 @@ int disp_open(const char *want) {
+            async_cap_ok ? "on vblank or at once (async flips in Fast)" : "on vblank (no async flips here)",
+            c.simple ? ", firmware framebuffer" : "");
+   pthread_create(&ev_tid, NULL, ev_main, NULL);
++  if (on_simple) {
++    pthread_t gw;
++    if (pthread_create(&gw, NULL, gpu_watch_main, NULL) == 0) pthread_detach(gw);
++  }
+   return 0;
+ }
+ 
++void disp_on_stall(void (*cb)(void)) { stall_cb = cb; }
++
+ /* Lamina: the screen's own (preferred) mode now, after a full probe of the connector in use; true
+  * if it differs from the mode we run (a screen hot-plugged, a VM's display resized). A fixed
+  * LAMINA_SCREEN mode never follows. */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 469d965..f498efe 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1368,6 +1368,7 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   }
+   lm_mark("display: %s", disp_describe());
+   disp_watch_mode(screen_mode_changed);
++  disp_on_stall(lamina_ui_kick);          /* a stalled screen gets a freshly drawn status screen */
+   text_init();
+   update_note_init();
+   stats_start();
+-- 
+2.56.0.windows.3
+

@@ -222,6 +222,34 @@ jobs:
             --expect "wifi screen closed (connected)" --expect "wifi screen shown (hotkey)" \
             --expect "Lamina Test (connected" --expect "wifi screen closed (Esc)"
 
+      - name: "Test boot 13: a keyboard that cannot be opened yet at start (a real laptop's built-in keyboard while udev is still giving it to group input): lamina-stream opens it once it can, with no udev event, and its keys reach the Wi-Fi screen"
+        run: |
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\n' > work/override-race.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --tag race --no-shots \
+            --override work/override-race.conf --root-script build/input_race_root.sh \
+            --expect "race: lamina-stream is running" \
+            --expect "input: Lamina race keyboard (event" --expect "could not be opened: Permission denied (EACCES, mode 600" \
+            --expect "race: typed Ctrl+Alt+Shift+W" --expect "wifi screen shown (hotkey)" --expect "wifi screen closed (Esc)" \
+            --expect "input: AT Translated Set 2 keyboard"
+          python3 - <<'PYRACE'
+          # in this order: unreadable at start, opened by a retry (no udev event), grabbed, then its keys
+          import re
+          t = open("out/test/race-markers.log", errors="replace").read()
+          steps = ["could not be opened: Permission denied (EACCES", "now group input, 0660 (no udev event)", "opened at try",
+                   "virtual: keyboard): opened and grabbed", "race: typed Ctrl+Alt+Shift+W",
+                   "wifi screen shown (hotkey)", "race: typed Esc", "wifi screen closed (Esc)"]
+          pos = 0
+          for st in steps:
+              i = t.find(st, pos)
+              assert i >= 0, f"out of order or missing: {st!r}"
+              pos = i + len(st)
+          m = re.search(r"Lamina race keyboard \(event\d+\) opened at try (\d+), ([\d.]+) s after it first failed \((\w[^)]*)\)", t)
+          print(f"race keyboard: opened at try {m.group(1)}, {m.group(2)} s after it first failed ({m.group(3)})")
+          for l in t.splitlines():
+              if "input: " in l:
+                  print(" ".join(l.split()[2:])[:150])
+          PYRACE
+
       - name: "Test boot 8: pairing by copying the pattern (fake Lamina Host), then the PIN fallback"
         run: |
           mkdir -p out/test/pair
@@ -310,6 +338,25 @@ jobs:
           assert "downloading" not in "".join(l for l in text.splitlines(True) if "extras:" in l), "an extra was fetched again"
           print("extras: kept over the update and the rollback, nothing fetched again")
           PYORDER
+          # diagnostics (lamina-diag): every boot of this test sent its logs to the test feed
+          ls -la out/test/diag-*.log
+          V=$V python3 - <<'PYDIAG'
+          import glob, os, re
+          files = sorted(glob.glob("out/test/diag-*.log"))
+          assert len(files) >= 2, f"diagnostics from {len(files)} boots (want every boot of the test: 2 or more)"
+          seen_input = False
+          for f in files:
+              t = open(f, errors="replace").read()
+              for part in ("== lamina-diag v", "== lamina units", "== kernel:", "== network", "== end", "kept on disk: yes"):
+                  assert part in t, f"{f}: no {part!r}"
+              assert re.search(r"lamina-stream\[\d+\]: ", t), f"{f}: none of the kiosk's lines"
+              seen_input |= bool(re.search(r"input: .* opened and grabbed", t))
+              assert not re.search(r"(?i)\bpin[ :=]+[0-9]{4}", t), f"{f}: a PIN"
+              assert "hskey-auth-" not in t and "PRIVATE KEY" not in t, f"{f}: a key"
+              print(f"{os.path.basename(f)}: {len(t)} bytes, {t.count(chr(10))} lines, nothing secret")
+          assert seen_input, "no boot's diagnostics have the input lines"
+          PYDIAG
+          NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/diag-*.log
 
       - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"
         env:

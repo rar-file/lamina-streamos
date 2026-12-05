@@ -1,3 +1,4 @@
 lamina-power.service
 lamina-portal.service
 lamina-4g.service
+lamina-diag.service
