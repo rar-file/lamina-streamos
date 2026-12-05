@@ -1,0 +1,36 @@
+#!/bin/sh
+# lamina-audio-pick [play|mic]: the ALSA device for the Lamina's sound (play) or microphone (mic),
+# when stream.conf names none. ALSA's default is simply the first card, and on real laptops that
+# is often the HDMI/DisplayPort output of the graphics chip (ThinkPad X13 Gen 1, 5 Dec: card 0 =
+# amdgpu HDMI, "audio: none"). Prefer, in this order: a USB sound device, the laptop's own codec
+# (analog: speakers, headphones), anything else, and HDMI/DisplayPort last; never a loopback card.
+# Prints "DEVICE CARD_ID (PCM name)" (sysdefault:CARD=... for the card's first PCM, so mixing
+# still works; plughw:CARD=...,DEV=n for another one), or nothing.
+want=${1:-play}
+best="" best_score=0
+for c in /proc/asound/card[0-9]*; do
+    [ -d "$c" ] || continue
+    id=$(cat "$c/id" 2>/dev/null) || continue
+    case "$id" in Loopback*|Dummy*) continue ;; esac
+    usb=0; [ -e "$c/usbid" ] && usb=1
+    for p in "$c"/pcm*"$([ "$want" = mic ] && echo c || echo p)"; do
+        [ -f "$p/info" ] || continue
+        dev=$(sed -n 's/^device: //p' "$p/info")
+        name=$(sed -n 's/^name: //p' "$p/info")
+        pid=$(sed -n 's/^id: //p' "$p/info")
+        all="$id $name $pid"
+        score=2
+        case "$all" in
+            *HDMI*|*hdmi*|*DisplayPort*|*" DP"*) score=1 ;;
+            *DMIC*|*"Digital Mic"*|*acp*) [ "$want" = mic ] && score=4 || score=3 ;;   # built-in mics
+            *Analog*|*ALC*|*CX[0-9]*|*Speaker*|*Headphone*) score=3 ;;
+        esac
+        [ "$usb" = 1 ] && score=5
+        if [ "$score" -gt "$best_score" ]; then
+            best_score=$score
+            if [ "$dev" = 0 ]; then best="sysdefault:CARD=$id $id ($name)"; else best="plughw:CARD=$id,DEV=$dev $id ($name)"; fi
+        fi
+    done
+done
+[ -n "$best" ] && echo "$best"
+exit 0

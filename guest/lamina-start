@@ -31,10 +31,29 @@ fi
 LAMINA_VIRT=${virt:-none}          # "oracle" = VirtualBox, "none" = a real laptop (for the stats report)
 export LAMINA_RES LAMINA_SCREEN LAMINA_VIRT
 
-# Sound is plain ALSA (no sound server in the way): make sure the usual controls are up. In the
-# background: five amixer runs would otherwise hold up the first screen (sound starts much later).
+# Sound is plain ALSA (no sound server in the way). ALSA's default is the first card, which on
+# real laptops is often the graphics chip's HDMI output (ThinkPad X13: no sound at all): unless
+# stream.conf names a device, the laptop's own speakers/headphones are picked (lamina-audio-pick),
+# and the microphone likewise. Then the usual controls up on that card, in the background (five
+# amixer runs would otherwise hold up the first screen; sound starts much later).
+CARD=""
+if [ -z "${LAMINA_AUDIO_DEVICE:-}" ]; then
+    pick=$(/opt/lamina/libexec/lamina-audio-pick play 2>/dev/null)
+    if [ -n "$pick" ]; then
+        LAMINA_AUDIO_DEVICE=${pick%% *}; CARD=$(echo "$pick" | cut -d' ' -f2)
+        export LAMINA_AUDIO_DEVICE
+        mark "audio: sound on ${pick#* } as $LAMINA_AUDIO_DEVICE (picked; cards: $(cat /proc/asound/card*/id 2>/dev/null | xargs))"
+    fi
+fi
+if [ "${LAMINA_MIC_DEVICE:-sysdefault}" = sysdefault ]; then
+    mpick=$(/opt/lamina/libexec/lamina-audio-pick mic 2>/dev/null)
+    if [ -n "$mpick" ]; then
+        LAMINA_MIC_DEVICE=${mpick%% *}; export LAMINA_MIC_DEVICE
+        mark "audio: microphone on ${mpick#* } as $LAMINA_MIC_DEVICE (picked)"
+    fi
+fi
 (for c in Master PCM Front Speaker Headphone; do
-    amixer -q sset "$c" 90% unmute >/dev/null 2>&1 || true
+    amixer ${CARD:+-c "$CARD"} -q sset "$c" 90% unmute >/dev/null 2>&1 || true
 done) &
 
 # the Lamina's mic and camera for calls on the PC: they send only while a stream runs and the PC asks

@@ -27,8 +27,17 @@ And the battery (battery saver):
     LAMINA_DIM_LEVEL percent (30) of its brightness; the next key or mouse brings it straight back.
   - A VM has no battery: LAMINA_BATTERY_SIM=<file with "<percent> <status>"> and
     LAMINA_BACKLIGHT_SIM=<folder with brightness, max_brightness> stand in for them (tests).
+
+And the screen's brightness (v0.7.7):
+  - lamina-stream sends "+" / "-" on /run/lamina/backlight.ctl (the brightness keys from any device,
+    and Ctrl+Alt+Shift+Up/Down); we change the backlight one step (10 points on a squared, i.e.
+    perceptual, curve; never below 10 %, so never black) and say the level in /run/lamina/backlight.
+  - The backlight is the kernel's preferred one (firmware > platform > raw), checked by reading
+    it back; the kernel's own handling of the keys is switched off so a key is one step.
+  - The level is remembered across boots and lid sleep (/var/lib/lamina/backlight). At the first
+    boot a firmware level under 50 % starts at 70 %. Dimming when idle is relative to it.
 """
-import fcntl, glob, json, os, re, select, socket, struct, subprocess, threading, time, urllib.request
+import fcntl, glob, grp, json, os, re, select, socket, struct, subprocess, threading, time, urllib.request
 
 RUN = "/run/lamina"
 POWER = os.environ.get("LAMINA_POWER_FILE", RUN + "/power")
@@ -269,6 +278,8 @@ def sleep_now():
         ok = f"could not sleep ({e})"
     renew_link()
     say("awake")
+    if BL is not None:
+        BL.reapply("after the sleep")
     nudge_link()
     mark(f"lid: awake ({ok} {time.clock_gettime(time.CLOCK_BOOTTIME) - t1:.1f} s; "
          f"mem_sleep {open('/sys/power/mem_sleep').read().strip() if os.path.exists('/sys/power/mem_sleep') else '?'})")
@@ -293,10 +304,194 @@ def battery_now(c):
     return None
 
 
-def backlight(c):
-    sim = c.get("LAMINA_BACKLIGHT_SIM", "")
-    found = [sim] if sim else sorted(glob.glob("/sys/class/backlight/*"))
-    return found[0] if found and os.path.exists(found[0] + "/brightness") else ""
+BL_STATE = "/var/lib/lamina/backlight"       # the level the user chose, in percent (across boots)
+BL_NOW = RUN + "/backlight"                  # the level now, for lamina-stream's bar
+BL_CTL = RUN + "/backlight.ctl"              # "+" / "-" from lamina-stream
+BL_FLOOR, BL_STEP, BL_FIRST = 10, 10, 70
+
+
+class Backlight:
+    """the screen's brightness in percent of a perceptual (squared) curve: raw = max * (p/100)^2"""
+
+    def __init__(self, c):
+        sim = c.get("LAMINA_BACKLIGHT_SIM", "")
+        self.devs = [sim] if sim else self.candidates()
+        self.dev = self.devs[0] if self.devs else ""
+        self.lock = threading.Lock()
+        self.level = None                        # the user's level
+        self.dimmed = None                       # the level while dimmed when idle (None = not)
+
+    @staticmethod
+    def candidates():
+        """the kernel's backlights, the one it prefers first: firmware > platform > raw"""
+        rank = {"firmware": 0, "platform": 1, "raw": 2}
+        found = []
+        for d in glob.glob("/sys/class/backlight/*"):
+            try:
+                t = open(d + "/type").read().strip()
+            except OSError:
+                t = "raw"
+            if os.path.exists(d + "/brightness") and os.path.exists(d + "/max_brightness"):
+                found.append((rank.get(t, 3), d))
+        return [d for _, d in sorted(found)]
+
+    @staticmethod
+    def kind(d):
+        try:
+            return open(d + "/type").read().strip()
+        except OSError:
+            return "simulated" if not d.startswith("/sys/") else "?"
+
+    @staticmethod
+    def raw_now(d):
+        for f in ("actual_brightness", "brightness"):
+            try:
+                return int(open(f"{d}/{f}").read())
+            except (OSError, ValueError):
+                continue
+        return -1
+
+    @staticmethod
+    def to_raw(pct, mx):
+        return max(1, round(mx * (pct / 100.0) ** 2))      # 1 at least: never black
+
+    @staticmethod
+    def to_pct(raw, mx):
+        return round(100 * (max(raw, 0) / mx) ** 0.5) if mx > 0 else 0
+
+    def write(self, pct):
+        """the panel to pct, on the backlight that really takes it; (raw, max) or None"""
+        for d in [self.dev] + [x for x in self.devs if x != self.dev]:
+            try:
+                mx = int(open(d + "/max_brightness").read())
+                raw = self.to_raw(pct, mx)
+                with open(d + "/brightness", "w") as f:
+                    f.write(str(raw))
+                got = self.raw_now(d)
+                if got < 0 or abs(got - raw) <= max(1, mx // 100):
+                    if d != self.dev:
+                        mark(f"backlight: {os.path.basename(d)} is the one that takes it")
+                        self.dev = d
+                    return raw, mx
+                mark(f"backlight: {os.path.basename(d)} was set to {raw} but reads {got}; trying the next one")
+            except (OSError, ValueError) as e:
+                mark(f"backlight: {os.path.basename(d)}: {e}")
+        return None
+
+    def show(self, pct):
+        tmp = BL_NOW + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(f"{pct}\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, BL_NOW)
+
+    def save(self):
+        try:
+            tmp = BL_STATE + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(f"{self.level}\n")
+            os.replace(tmp, BL_STATE)
+        except OSError as e:
+            mark(f"backlight: could not remember the level ({e})")
+
+    def start(self):
+        if not self.dev:
+            mark("backlight: none on this machine (/sys/class/backlight is empty)")
+            return False
+        try:                                     # the kernel's own key handling off: one key, one step
+            with open("/sys/module/video/parameters/brightness_switch_enabled", "w") as f:
+                f.write("0")
+        except OSError:
+            pass
+        try:
+            mx = int(open(self.dev + "/max_brightness").read())
+        except (OSError, ValueError):
+            mx = 0
+        fw = self.to_pct(self.raw_now(self.dev), mx)
+        try:
+            saved = int(open(BL_STATE).read().split()[0])
+        except (OSError, ValueError, IndexError):
+            saved = None
+        if saved is not None:
+            level, how = saved, "remembered"
+        elif fw < 50:
+            level, how = BL_FIRST, f"first start: the firmware left it at {fw}%"
+        else:
+            level, how = fw, "first start: as the firmware left it"
+        with self.lock:
+            self.level = max(BL_FLOOR, min(100, level))
+            r = self.write(self.level)
+            self.save()
+            self.show(self.level)
+        mark(f"backlight: {os.path.basename(self.dev)} ({self.kind(self.dev)}, {len(self.devs)} found): "
+             f"{self.level}% ({how}; raw {r[0] if r else '?'}/{r[1] if r else '?'})")
+        return True
+
+    def step(self, d):
+        with self.lock:
+            if self.level is None:
+                return
+            old = self.level
+            new = min(100, (old // BL_STEP + 1) * BL_STEP) if d > 0 else max(BL_FLOOR, ((old + BL_STEP - 1) // BL_STEP - 1) * BL_STEP)
+            self.level, self.dimmed = new, None
+            r = self.write(new)
+            self.save()
+            self.show(new)
+        mark(f"backlight: {old}% -> {new}% ({'up' if d > 0 else 'down'}; raw {r[0] if r else '?'}/{r[1] if r else '?'})")
+
+    def dim(self, frac_pct):
+        """idle on battery: frac_pct percent of the user's level (never below the floor)"""
+        with self.lock:
+            if self.level is None or self.dimmed is not None:
+                return None
+            self.dimmed = max(BL_FLOOR, round(self.level * frac_pct / 100))
+            if self.dimmed >= self.level:
+                self.dimmed = None
+                return None
+            self.write(self.dimmed)
+            return self.level, self.dimmed
+
+    def undim(self):
+        with self.lock:
+            if self.dimmed is None:
+                return None
+            self.dimmed = None
+            self.write(self.level)
+            return self.level
+
+    def reapply(self, why):
+        """after a sleep the firmware may have put its own level back"""
+        with self.lock:
+            if self.level is None:
+                return
+            r = self.write(self.dimmed if self.dimmed is not None else self.level)
+        mark(f"backlight: {self.level}% again ({why}; raw {r[0] if r else '?'})")
+
+
+BL = None
+
+
+def backlight_ctl():
+    """lamina-stream's requests, one line each: "+" or "-" """
+    try:
+        os.unlink(BL_CTL)
+    except FileNotFoundError:
+        pass
+    os.mkfifo(BL_CTL, 0o600)
+    try:
+        os.chown(BL_CTL, 0, grp.getgrnam("lamina").gr_gid)
+        os.chmod(BL_CTL, 0o620)
+    except (KeyError, OSError):
+        os.chmod(BL_CTL, 0o622)
+    fd = os.open(BL_CTL, os.O_RDWR)            # a reader (and writer) for good: never an end of file
+    buf = b""
+    while True:
+        buf += os.read(fd, 64)
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            cmd = line.strip()
+            if cmd in (b"+", b"-"):
+                BL.step(1 if cmd == b"+" else -1)
 
 
 def last_input_us():
@@ -315,8 +510,7 @@ def battery_loop():
     at = int(c.get("LAMINA_SAVER_AT", "20") or 20)
     dim_after = int(c.get("LAMINA_DIM_AFTER", "60") or 60)
     dim_level = int(c.get("LAMINA_DIM_LEVEL", "30") or 30)
-    saver, said, dimmed_from, warned = False, "", None, set()
-    bl = backlight(c)
+    saver, said, warned = False, "", set()
     while True:
         b = battery_now(c)
         on_battery = b is not None and b[1] == "Discharging"
@@ -345,26 +539,21 @@ def battery_loop():
                     mark(f"battery: {lvl}% or less")
         else:
             warned.clear()
-        # dim when idle on battery; any key or mouse brings it back at once
-        if bl:
+        # dim when idle on battery (to LAMINA_DIM_LEVEL percent of the user's level); any key or
+        # mouse brings the user's level straight back
+        dimmed = BL is not None and BL.dimmed is not None
+        if BL is not None and BL.level is not None:
             idle = last_input_us()
             idle_s = (time.monotonic_ns() // 1000 - idle) / 1e6 if idle else 0
-            try:
-                if dimmed_from is None and on_battery and idle and idle_s >= dim_after:
-                    cur = int(open(bl + "/brightness").read())
-                    mx = int(open(bl + "/max_brightness").read())
-                    low = max(1, mx * dim_level // 100)
-                    if cur > low:
-                        open(bl + "/brightness", "w").write(str(low))
-                        dimmed_from = cur
-                        mark(f"battery: dimmed after {idle_s:.0f} s idle ({cur} -> {low})")
-                elif dimmed_from is not None and (not on_battery or idle_s < dim_after):
-                    open(bl + "/brightness", "w").write(str(dimmed_from))
-                    mark(f"battery: brightness back ({dimmed_from})")
-                    dimmed_from = None
-            except (OSError, ValueError):
-                pass
-        time.sleep(0.5 if dimmed_from is not None else 2)
+            if not dimmed and on_battery and idle and idle_s >= dim_after:
+                d = BL.dim(dim_level)
+                if d:
+                    mark(f"battery: dimmed after {idle_s:.0f} s idle ({d[0]}% -> {d[1]}%)")
+            elif dimmed and (not on_battery or idle_s < dim_after):
+                back = BL.undim()
+                if back is not None:
+                    mark(f"battery: brightness back ({back}%)")
+        time.sleep(0.5 if dimmed else 2)
 
 
 def battery_guard():
@@ -390,6 +579,12 @@ def hold_lid():
 
 
 def main():
+    global BL
+    BL = Backlight(conf())
+    if BL.start():
+        threading.Thread(target=backlight_ctl, daemon=True).start()
+    else:
+        BL = None
     threading.Thread(target=battery_guard, daemon=True).start()
     if conf().get("LAMINA_LID_SLEEP", "on") == "off":
         mark("lid: sleeping on lid close is off")

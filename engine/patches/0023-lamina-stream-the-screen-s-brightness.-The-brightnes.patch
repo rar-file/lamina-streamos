@@ -1,0 +1,147 @@
+From 0e709b174e57fd3734b0fb356cc57f0c0d963e60 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 19:54:51 +0000
+Subject: [PATCH] lamina-stream: the screen's brightness. The brightness keys
+ from any device (a laptop's keyboard or its Video Bus) and
+ Ctrl+Alt+Shift+Up/Down are ours, never the PC's: a step up or down through
+ lamina-power (/run/lamina/backlight.ctl; root owns the backlight), held keys
+ at most every 120 ms; the new level as a thin bar of ten pixel squares on the
+ label's plate for 1.5 s, over the status screens and the stream
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/input/evdev.c     | 13 +++++++++++
+ src/lamina/lm_kiosk.c | 51 +++++++++++++++++++++++++++++++++++++++++--
+ src/lamina/lm_text.c  | 14 ++++++++++++
+ 3 files changed, 76 insertions(+), 2 deletions(-)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index ef65483..78e96bd 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -403,6 +403,13 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+   case EV_KEY:
+     if (ev->code > KEY_MAX)
+       return true;
++    // Lamina: the screen's brightness keys, from any device (a laptop sends them from its keyboard
++    // or from its "Video Bus"): ours, never the PC's. Pressed or held (auto-repeat).
++    if (ev->code == KEY_BRIGHTNESSUP || ev->code == KEY_BRIGHTNESSDOWN) {
++      if (ev->value != 0 && evdev_hotkey_handler)
++        evdev_hotkey_handler(ev->code == KEY_BRIGHTNESSUP ? '+' : '-');
++      return true;
++    }
+     if (ev->code < sizeof(keyCodes)/sizeof(keyCodes[0])) {
+       char modifier = 0;
+       switch (ev->code) {
+@@ -430,6 +437,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+           dev->modifiers &= ~modifier;
+       }
+ 
++      // Lamina: Ctrl+Alt+Shift+Up/Down, the brightness for keyboards without brightness keys
++      if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS && (ev->code == KEY_UP || ev->code == KEY_DOWN)) {
++        if (ev->value != 0 && evdev_hotkey_handler)
++          evdev_hotkey_handler(ev->code == KEY_UP ? '+' : '-');
++        return true;
++      }
+       // Lamina hotkeys (never sent to the PC): Ctrl+Alt+Shift+L lag meter, +S frame pacing mode,
+       // +W the Wi-Fi screen
+       if ((dev->modifiers & ACTION_MODIFIERS) == ACTION_MODIFIERS &&
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index f498efe..47e5fed 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -448,7 +448,13 @@ static void *ui_main(void *arg) {
+     if (note && !wv && !pv && drawn_note != 1) lm_mark("update note shown: %s", update_note);
+     drawn_note = note;
+     if (label >= 0 && label != drawn_label)
+-      lm_mark("label shown: %s (status screen redrawn in %.0f ms)", lm_label_text(), (lm_now_us() - t_draw) / 1000.0);
++    {
++      const char *lt = lm_label_text();
++      if (lt[0] == '\x01')
++        lm_mark("label shown: brightness %s%% (status screen redrawn in %.0f ms)", lt + 1, (lm_now_us() - t_draw) / 1000.0);
++      else
++        lm_mark("label shown: %s (status screen redrawn in %.0f ms)", lt, (lm_now_us() - t_draw) / 1000.0);
++    }
+     drawn_label = label;
+     if (wv && strcmp(wview.title, drawn_wtitle)) {
+       lm_mark("wifi drawn: %s", wview.title);
+@@ -484,8 +490,49 @@ static void vt_graphics(bool on) {
+ }
+ 
+ /* ------------------------------------------------------------------ input */
++/* The screen's brightness: one step up or down. lamina-power (root) owns the backlight: it takes
++ * "+"/"-" on /run/lamina/backlight.ctl and says the level (percent) in /run/lamina/backlight; we
++ * show it as a thin bar for 1.5 s. Held keys repeat at most every 120 ms. */
++static int read_backlight(void) {
++  FILE *f = fopen("/run/lamina/backlight", "r");
++  int v = -1;
++  if (f) {
++    if (fscanf(f, "%d", &v) != 1) v = -1;
++    fclose(f);
++  }
++  return v;
++}
++
++static void brightness_step(int dir) {
++  static uint64_t last;
++  static int warned;
++  uint64_t now = lm_now_us();
++  if (now - last < 120000) return;
++  last = now;
++  int before = read_backlight();
++  int fd = open("/run/lamina/backlight.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++  if (fd < 0 || write(fd, dir > 0 ? "+\n" : "-\n", 2) != 2) {
++    if (!warned++) lm_mark("brightness: no backlight control here (%s)", strerror(errno));
++    if (fd >= 0) close(fd);
++    return;
++  }
++  close(fd);
++  int after = before;
++  for (int i = 0; i < 30 && after == before; i++) {     /* lamina-power answers in a few ms */
++    usleep(10000);
++    after = read_backlight();
++  }
++  if (after < 0) return;
++  char lab[16];
++  snprintf(lab, sizeof(lab), "\x01%d", after);
++  lm_show_label(lab, 1500);
++  lamina_ui_kick();
++}
++
+ static void hotkey(int key) {
+-  if (key == 'L') {
++  if (key == '+' || key == '-') {
++    brightness_step(key == '+' ? 1 : -1);
++  } else if (key == 'L') {
+     lm_toggle_overlay();
+     lamina_ui_kick();
+   } else if (key == 'S') {
+diff --git a/src/lamina/lm_text.c b/src/lamina/lm_text.c
+index bef1e73..f5fb85d 100644
+--- a/src/lamina/lm_text.c
++++ b/src/lamina/lm_text.c
+@@ -149,6 +149,20 @@ int text_label(lm_canvas *c, const char *word) {
+   pthread_mutex_lock(&mu);
+   char wbuf[64];
+   snprintf(wbuf, sizeof(wbuf), "%s", word ? word : lm_label_text());
++  if (wbuf[0] == '\x01') {
++    /* the brightness: ten pixel squares on the label's graphite plate, lit up to the level */
++    int pct = atoi(wbuf + 1), lit = (pct + 5) / 10;
++    if (lit < 1) lit = 1;
++    if (lit > 10) lit = 10;
++    int sq = text_px * 6 / 10, gap = sq / 2;
++    int w = 10 * sq + 9 * gap + 2 * padh, h = sq + 2 * padv;
++    int x = (c->w - w) / 2, y = (int)(c->h * 0.06);
++    fill(c, x, y, w, h, C_BG);
++    for (int i = 0; i < 10; i++)
++      fill(c, x + padh + i * (sq + gap), y + padv, sq, sq, i < lit ? C_FG : 0x4A4B50u);
++    pthread_mutex_unlock(&mu);
++    return y + h;
++  }
+   int tw = (int)width_of(f_text, text_px, wbuf);
+   int w = tw + 2 * padh, h = text_px + 2 * padv;
+   int x = (c->w - w) / 2, y = (int)(c->h * 0.06);
+-- 
+2.56.0.windows.3
+
