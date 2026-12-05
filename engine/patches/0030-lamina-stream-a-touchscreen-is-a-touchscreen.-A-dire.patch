@@ -1,0 +1,142 @@
+From b7bcd227c04d7c5a583617c9d612afcbc5a1e759 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sat, 5 Dec 2026 21:04:28 +0000
+Subject: [PATCH] lamina-stream: a touchscreen is a touchscreen. A direct touch
+ device (INPUT_PROP_DIRECT, e.g. the ThinkPad X13's Raydium screen) sends its
+ fingers where they are (multitouch slots, the panel's rotation) as real touch
+ when the PC takes it (Sunshine's touch passthrough: the PC's own tap, drag,
+ scroll and pinch), else finger 0 as an absolute mouse with touching = the
+ left button; touchpads stay relative
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01M9dfXMjPiaicBDMVcw7pUP
+---
+ src/input/evdev.c | 77 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index 78e96bd..d14cb6e 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -67,6 +67,9 @@ struct input_device {
+   bool is_touchscreen;
+   bool is_tablet;          // Lamina: absolute pointer (VirtualBox/QEMU USB tablet, pen tablets)
+   char lm_desc[192];       // Lamina: "name (event3, i8042: keyboard)" for the mark about it
++  bool is_direct;          // Lamina: a touchscreen (INPUT_PROP_DIRECT): real touch, where the finger is
++  int mt_slot, tMinX, tMinY, tRangeX, tRangeY;
++  struct { int id, x, y; bool down, moved, up; } mt[10];
+   bool lm_marked;          // Lamina: its mark is out (opened + grabbed, or why not)
+   int absX, absY, absMinX, absMinY, absRangeX, absRangeY;
+   bool absMoved;
+@@ -336,6 +339,40 @@ static void send_controller_arrival(struct input_device *dev) {
+                                supportedButtonFlags, capabilities);
+ }
+ 
++/* Lamina: a touchscreen's fingers to the PC, where they are on the screen (v0.7.9). Real touch
++ * when the PC takes it (Sunshine's touch passthrough: tap, drag, two-finger scroll, pinch are the
++ * PC's own gestures then); otherwise finger 0 as an absolute mouse, touching = the left button. */
++static void lm_touch_report(struct input_device *d) {
++  static int said = -1;
++  bool real = (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) != 0;
++  if (said != (int)real) {
++    lm_mark("touch: %s (%s)", real ? "real touch to the PC" : "the PC takes no touch: an absolute mouse", d->lm_desc);
++    said = real;
++  }
++  for (int i = 0; i < 10; i++) {
++    __typeof__(d->mt[0]) *f = &d->mt[i];
++    if (!f->down && !f->moved && !f->up) continue;
++    float x = (float)(f->x - d->tMinX) / (float)d->tRangeX, y = (float)(f->y - d->tMinY) / (float)d->tRangeY;
++    if (d->rotate == 90) { float t = x; x = 1.0f - y; y = t; }
++    else if (d->rotate == 180) { x = 1.0f - x; y = 1.0f - y; }
++    else if (d->rotate == 270) { float t = x; x = y; y = 1.0f - t; }
++    if (x < 0) x = 0;
++    if (x > 1) x = 1;
++    if (y < 0) y = 0;
++    if (y > 1) y = 1;
++    if (real) {
++      uint8_t type = f->up ? LI_TOUCH_EVENT_UP : f->down ? LI_TOUCH_EVENT_DOWN : LI_TOUCH_EVENT_MOVE;
++      LiSendTouchEvent(type, (uint32_t)(f->id < 0 ? i : f->id), x, y, 1.0f, 0.0f, 0.0f, LI_ROT_UNKNOWN);
++    } else if (i == 0) {
++      LiSendMousePositionEvent((short)(x * 32767), (short)(y * 32767), 32767, 32767);
++      if (f->down) LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
++      if (f->up) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
++    }
++    if (f->up) f->id = -1;
++    f->down = f->moved = f->up = false;
++  }
++}
++
+ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev) {
+   bool gamepadModified = false;
+ 
+@@ -347,6 +384,7 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+ 
+   switch (ev->type) {
+   case EV_SYN:
++    if (dev->is_direct) lm_touch_report(dev);
+     if (dev->is_tablet && dev->absMoved) {
+       LiSendMousePositionEvent(dev->absX - dev->absMinX, dev->absY - dev->absMinY, dev->absRangeX, dev->absRangeY);
+       dev->absMoved = false;
+@@ -488,6 +526,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+         mouseCode = BUTTON_X2;
+         break;
+       case BTN_TOUCH:
++        if (dev->is_direct) {
++          if (!libevdev_has_event_code(dev->dev, EV_ABS, ABS_MT_TRACKING_ID)) {
++            if (ev->value) { dev->mt[0].id = 0; dev->mt[0].down = true; } else dev->mt[0].up = true;
++          }
++          break;
++        }
+         if (ev->value == 1) {
+           dev->touchDownTime.tv_sec = ev->input_event_sec;
+           dev->touchDownTime.tv_usec = ev->input_event_usec;
+@@ -643,6 +687,27 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+   case EV_ABS:
+     if (ev->code > ABS_MAX)
+       return true;
++    if (dev->is_direct) {
++      int sl = dev->mt_slot < 0 || dev->mt_slot >= 10 ? 0 : dev->mt_slot;
++      switch (ev->code) {
++      case ABS_MT_SLOT:
++        dev->mt_slot = ev->value;
++        break;
++      case ABS_MT_TRACKING_ID:
++        if (ev->value < 0) dev->mt[sl].up = true;
++        else { dev->mt[sl].id = ev->value; dev->mt[sl].down = true; }
++        break;
++      case ABS_MT_POSITION_X: case ABS_X:
++        if (ev->code == ABS_X && libevdev_has_event_code(dev->dev, EV_ABS, ABS_MT_POSITION_X)) break;
++        dev->mt[sl].x = ev->value; dev->mt[sl].moved = true;
++        break;
++      case ABS_MT_POSITION_Y: case ABS_Y:
++        if (ev->code == ABS_Y && libevdev_has_event_code(dev->dev, EV_ABS, ABS_MT_POSITION_Y)) break;
++        dev->mt[sl].y = ev->value; dev->mt[sl].moved = true;
++        break;
++      }
++      break;
++    }
+     if (dev->is_touchscreen) {
+       switch (ev->code) {
+       case ABS_X:
+@@ -1014,6 +1079,18 @@ int evdev_create(const char* device, struct mapping* mappings, bool verbose, int
+     printf("Absolute pointer: %s\n", name);
+   }
+   devices[dev].rotate = rotate;
++  if (is_touchscreen && libevdev_has_property(evdev, INPUT_PROP_DIRECT)) {
++    int ax = libevdev_has_event_code(evdev, EV_ABS, ABS_MT_POSITION_X) ? ABS_MT_POSITION_X : ABS_X;
++    int ay = libevdev_has_event_code(evdev, EV_ABS, ABS_MT_POSITION_Y) ? ABS_MT_POSITION_Y : ABS_Y;
++    devices[dev].is_direct = true;
++    devices[dev].tMinX = libevdev_get_abs_minimum(evdev, ax);
++    devices[dev].tMinY = libevdev_get_abs_minimum(evdev, ay);
++    devices[dev].tRangeX = libevdev_get_abs_maximum(evdev, ax) - devices[dev].tMinX;
++    devices[dev].tRangeY = libevdev_get_abs_maximum(evdev, ay) - devices[dev].tMinY;
++    if (devices[dev].tRangeX < 1) devices[dev].tRangeX = 1;
++    if (devices[dev].tRangeY < 1) devices[dev].tRangeY = 1;
++    for (int i = 0; i < 10; i++) devices[dev].mt[i].id = -1;
++  }
+   {
+     /* a touchpad and a touchscreen both say BTN_TOUCH; a touchpad is a pointer, not "direct" */
+     bool pad = is_touchscreen && libevdev_has_property(evdev, INPUT_PROP_POINTER);
+-- 
+2.56.0.windows.3
+
