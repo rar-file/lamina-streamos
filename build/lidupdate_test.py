@@ -34,11 +34,24 @@ def fail(msg):
     raise SystemExit("lidupdate_test: " + msg)
 
 
+def seen(text):
+    """how often TEXT was said: the marker port, or the journal (a virtio port takes one writer at a
+    time, so a line said at the same moment as another one's can miss the port: run 47579847784)"""
+    try:
+        j = open(vm.p("journal.log"), encoding="utf-8", errors="replace").read()
+    except OSError:
+        j = ""
+    return max(vm.count(text), j.count(text))
+
+
 def need(text, timeout=90, after=None):
-    """the marker TEXT appears (one more time than now, or than AFTER)"""
-    n = vm.count(text) if after is None else after
-    if vm.wait(text, n, timeout) is None:
-        fail(f"no {text!r} within {timeout} s")
+    """TEXT is said (one more time than now, or than AFTER)"""
+    n = seen(text) if after is None else after
+    t = time.monotonic()
+    while seen(text) <= n:
+        if time.monotonic() - t > timeout or vm.proc.poll() is not None:
+            fail(f"no {text!r} within {timeout} s")
+        time.sleep(0.2)
     vm.log(f"ok: {text}")
     res["steps"].append([round(vm.T(), 1), text])
 
@@ -135,17 +148,17 @@ try:
     need(f"back on v{G}", 120)
     need(f"update: v{X} did not start properly; back on v{G} with the lid closed; sleeping again", 120)
     asleep(f"v{X} failed, back on v{G}")
-    if vm.count(f"update: restarting into v{X}") != 1:
+    if seen(f"update: restarting into v{X}") != 1:
         fail(f"restarted into the failed v{X} more than once")
     # the failed one is never planned again: lid opened, then closed, it just sleeps (no alarm)
     open_lid()
     need("power: the lid is open: on to the PC", 60)
-    n_plan = vm.count(f"update: v{X} is ready: waking")
+    n_plan = seen(f"update: v{X} is ready: waking")
     time.sleep(5)
     vm.send("close")
     need("lid: going to sleep", 30)
     asleep(f"nothing waiting after the failed v{X}")
-    if vm.count(f"update: v{X} is ready: waking") != n_plan:
+    if seen(f"update: v{X} is ready: waking") != n_plan:
         fail(f"the failed v{X} was planned again")
     res["steps"].append([round(vm.T(), 1), f"the failed v{X} is not planned again"])
     open_lid()
