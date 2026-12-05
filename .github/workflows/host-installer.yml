@@ -462,6 +462,24 @@ jobs:
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           if (Test-Path $hl) { Select-String -Path $hl -Pattern 'pairing|pair:' | Select-Object -Last 12 | ForEach-Object Line }
 
+      - name: "Zoom (v0.2.2): the virtual display took the Lamina's 150 % for its 13.3-inch panel (read back), and its own zoom came back when the Lamina had gone"
+        run: |
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          $t = Get-Date
+          while (-not (Select-String -Path $hl -Pattern 'back to \d+% \(restored\)' -Quiet) -and ((Get-Date) - $t).TotalSeconds -lt 120) { Start-Sleep 3 }
+          $lines = @(Select-String -Path $hl -Pattern 'zoom: ' | ForEach-Object Line)
+          $lines | ForEach-Object { $_ -replace '^\S+ \S+ ', '' }
+          $set = $lines | Where-Object { $_ -match 'panel 286x179 mm, (\d+) ppi: .* 150% \(was (\d+)%, recommended (\d+)%\), now (\d+)%' } | Select-Object -First 1
+          if (-not $set) { throw 'the zoom was not set for the Lamina' }
+          $null = $set -match 'panel 286x179 mm, (\d+) ppi: .* 150% \(was (\d+)%, recommended (\d+)%\), now (\d+)%'
+          $ppi, $was, $rec, $now = $Matches[1], $Matches[2], $Matches[3], $Matches[4]
+          if ($now -ne '150') { throw "set 150 %, read back $now %" }
+          $back = $lines | Where-Object { $_ -match "back to $was% \(restored\), now (\d+)%" } | Select-Object -First 1
+          if (-not $back) { throw 'the zoom was not given back' }
+          $null = $back -match 'now (\d+)%'
+          if ($Matches[1] -ne $was) { throw "given back $was %, read back $($Matches[1]) %" }
+          "zoom: panel 286x179 mm, $ppi ppi: set 150 %, read back $now %; it was $was % (Windows recommends $rec %); restored to $was %, read back $($Matches[1]) %"
+
       - name: Uninstall, and check nothing is left
         if: always()
         run: |
@@ -654,7 +672,7 @@ jobs:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
         run: |
           W=${CLIENT_RES%x*}; H=${CLIENT_RES#*x}
-          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=hw:Loopback,1,0\n' \
+          (umask 077; printf 'LAMINA_LINK_KEY=%s\nLAMINA_LINK_PC=%s\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_PIN=%s\nLAMINA_RES=%s\nLAMINA_SCREEN=%s\nLAMINA_BITRATE=6000\nLAMINA_UPDATE=off\nLAMINA_STATS_REPORT=off\nLAMINA_CONNECT_TIMEOUT=60\nLAMINA_CAM=on\nLAMINA_MIC_DEVICE=hw:Loopback,1,0\nLAMINA_PANEL_MM=286x179\n' \
             "$CI_KEY" "$LINK_NAME" "$PIN" "$CLIENT_RES" "$CLIENT_RES" > override.conf)
           ROOT=(); [ -f streamos/build/calls_test_root.sh ] && ROOT=(--root-script streamos/build/calls_test_root.sh)   # a test camera (vivid)
           # one disk for all starts below: this Lamina's identity (paired once) stays
@@ -664,6 +682,7 @@ jobs:
             --tag ci-host --pin-fallback --stream-samples 45 \
             --expect "link: up as" --expect "$LINK_NAME" --expect "pin " --expect "streaming" \
             --expect "video: the PC sends $CLIENT_RES, exactly this screen's size" \
+            --expect "zoom: panel 286x179 mm" \
             || { rm -f override.conf; exit 1; }
           rm -f override.conf
           cat out/ci-host-samples.txt
