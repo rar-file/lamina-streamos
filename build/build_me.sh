@@ -90,4 +90,4 @@ docker run --rm -e FF_VER="$FF_VER" -v "$PWD/dl:/dl:ro" -v "$PWD/work:/work" -v 
   chmod -R a+rX /work/me-root /work/me-runtime-packages.txt /work/me-build.log
 '
 grep -iE "warning|error" work/me-build.log | grep -v "^--" | head -40 || true
-find work/me-root -type f -o -type l | head -30
+find work/me-root -type f -o -type l | sed -n '1,30p'      # (sed reads it all: head would break find's pipe once there are more than 30 files)
