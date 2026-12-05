@@ -178,7 +178,7 @@ jobs:
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 135 --res "$LAMINA_RES" --override work/override.conf \
             --tag pin --meter-test --expect "selftest done" --expect "stats selftest mode=Fast" \
             --expect "stats selftest mode=Smooth" --expect "stats selftest mode=Auto" --expect "pin " \
-            --expect "lag meter on" --expect "lag meter off" --expect "pacing: " --expect "audio: ok" \
+            --expect "lag meter on (stream)" --expect "lag meter on (system)" --expect "lag meter off" --expect "pacing: " --expect "audio: ok" \
             --expect "selftest bench" --expect " mismatched=0," --expect "stats report: sent"
           python3 - <<'PYCHK'
           import json
