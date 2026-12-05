@@ -9,7 +9,7 @@
 # Rollback: /run is empty at every start and the layer that starts brings its own list, so when a
 # layer goes back, its extras go back with it. A missing extra only means that feature is off.
 #
-#   lamina-extras boot                (layer-boot, as root, before sysinit) use what is here
+#   lamina-extras boot                (layer-boot's background unit, as root) use what is here
 #   lamina-extras fetch URL DIR       download what DIR's list names and is not here (URL = feed/channel)
 #   lamina-extras activate            use what is here, on a running system (after a fetch)
 #   lamina-extras gc                  keep only what the current, GOOD and TRY layers list
@@ -84,8 +84,9 @@ activate() {   # boot | live
     # (tmpfiles.d), D-Bus policy, udev rules (e.g. ModemManager's modem tags)
     systemd-sysusers >/dev/null 2>&1
     systemd-tmpfiles --create --prefix=/run --prefix=/var/lib >/dev/null 2>&1
-    if [ "$1" = live ]; then
-        dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1
+    # D-Bus (when it runs: at boot the extras now come after it, 0.7.9)
+    if [ "$1" = live ] || [ -S /run/dbus/system_bus_socket ]; then
+        timeout 10 dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1
     fi
     udevadm control --reload 2>/dev/null
     udevadm trigger --action=change --subsystem-match=tty --subsystem-match=usb --subsystem-match=usbmisc \
