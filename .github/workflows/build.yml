@@ -537,13 +537,19 @@ jobs:
           steps = ["update: running v0.7.0", f"update: v{G} ready", f"layer: trying v{G}", "extras: lamina-test is not here yet",
                    f"update: v{G} confirmed", "extras: lamina-test download does not match", "extras: lamina-test ready",
                    f"update: v{X} ready",
-                   f"layer: v{X} failed its first start", "extras: in use: lamina-test (boot)", "extras-test: /usr/bin/hello says"]
+                   f"layer: v{X} failed its first start"]
           pos = 0
           for st in steps:
               i = t.find(st, pos)
               assert i >= 0, f"out of order or missing: {st!r}"
               pos = i + len(st)
               print("ok", st)
+          # back on the good version: the extra is in use from the start, and its own unit says so; in
+          # either order (v0.7.9 merges the extras in the background, where the unit can run before
+          # lamina-extras says "in use": release build 47586018915 had them the other way round)
+          back = t[pos:]
+          assert "extras: in use: lamina-test (boot)" in back and "extras-test: /usr/bin/hello says" in back, "the extra was not in use after going back"
+          print("ok the extra was in use again from the start, after going back")
           # used at once (live), before the broken version: the extra's own unit and lamina-extras both say so
           # (in either order: they run side by side)
           live = t[t.find("extras: lamina-test ready"):t.find(f"update: v{X} ready")]
