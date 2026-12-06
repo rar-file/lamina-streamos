@@ -41,5 +41,10 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         Lamina's picture dropped to ~30 fps whenever little moved (the owner, 4 Dec 2026). With
         minimum_fps_target 0 (the default) it is now the client's own rate.
 
+  0006  Sharpen when still. When no new image has come for 300 ms (a still screen), one key frame
+        of the current picture goes out with 4x the bitrate (so 4x the VBV: a 4-frame budget for
+        that frame), then the bitrate goes back; again only after the next change and the next
+        still period. LAMINA_SHARPEN=0 turns it off. Native NVENC and libx264 (whose bitrate now
+        also changes between two frames, through FFmpeg's own reconfiguration).
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.
