@@ -93,6 +93,14 @@ New-Item -ItemType Directory -Force -Path (Split-Path $conf) | Out-Null
 # "credentials" folder next to sunshine.exe, readable by every user.)
 & icacls.exe (Split-Path $conf) /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
 $certDir = Join-Path $Data 'sunshine-credentials'
+# the logs every user of this PC can read (Lamina Host 0.2.5): lamina-hostlink copies Sunshine's log
+# and its own there every 30 s, without any line that could carry a secret
+$pubLogs = Join-Path $Data 'logs-public'
+New-Item -ItemType Directory -Force -Path $pubLogs | Out-Null
+& icacls.exe $pubLogs /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+# (and Users may list the Lamina Host folder itself, this folder only, to find logs-public; its other
+# folders and files stay SYSTEM and Administrators only)
+& icacls.exe $Data /grant '*S-1-5-32-545:(RD,X)' | Out-Null
 New-Item -ItemType Directory -Force -Path $certDir | Out-Null
 @(
     "# Lamina Host (written by install.ps1)",

@@ -481,6 +481,26 @@ jobs:
           }
           "NVENC settings in sunshine.conf: preset 4, quarter-res first pass, spatial AQ"
 
+      - name: "Logs without an administrator (v0.2.5): Sunshine's and Lamina Link's logs in logs-public, readable by Users, no secret-looking line"
+        run: |
+          $pub = "$env:ProgramData\Lamina Host\logs-public"
+          Start-Sleep 35
+          Get-ChildItem $pub | Format-Table Name, Length -AutoSize | Out-String -Width 120
+          foreach ($n in 'sunshine.log', 'hostlink.log') {
+            $f = Join-Path $pub $n
+            if (-not (Test-Path $f) -or (Get-Item $f).Length -lt 100) { throw "$n is missing or empty in logs-public" }
+            $bad = Select-String -Path $f -Pattern '\bpins?\b|passw|cred|secret|token|key|cert|salt|challenge' -CaseSensitive:$false
+            if ($bad) { throw "$n has $(@($bad).Count) secret-looking lines" }
+            # and not this install's Sunshine password anywhere in it
+            $txt = Get-Content -Raw $f
+            $sp = (Get-Content "$env:ProgramData\Lamina Host\sunshine-creds.txt" | Where-Object { $_ -like 'SUNSHINE_PASS=*' }) -replace '^SUNSHINE_PASS=', ''
+            if ($sp -and $sp.Length -ge 8 -and $txt.Contains($sp)) { throw "$n contains the Sunshine password" }
+            "{0}: {1} lines kept, Sunshine's own lines about the capture: {2}" -f $n, @(Get-Content $f).Count, @(Select-String -Path $f -Pattern 'Lamina: capture re-acquired|Lamina: picture gap').Count
+          }
+          $acl = (Get-Acl $pub).Access | Where-Object { $_.IdentityReference -match 'Users' -and $_.FileSystemRights -match 'Read' }
+          if (-not $acl) { throw 'Users cannot read logs-public' }
+          "logs-public: sunshine.log $((Get-Item "$pub\sunshine.log").Length) bytes, hostlink.log $((Get-Item "$pub\hostlink.log").Length) bytes; Users: $($acl.FileSystemRights -join ', ')"
+
       - name: "Zoom (v0.2.2): the virtual display took the Lamina's 150 % for its 13.3-inch panel (read back), and its own zoom came back when the Lamina had gone"
         run: |
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
