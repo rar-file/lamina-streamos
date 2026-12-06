@@ -437,12 +437,29 @@ class Backlight:
     """the screen's brightness in percent of a perceptual (squared) curve: raw = max * (p/100)^2"""
 
     def __init__(self, c):
-        sim = c.get("LAMINA_BACKLIGHT_SIM", "")
-        self.devs = [sim] if sim else self.candidates()
-        self.dev = self.devs[0] if self.devs else ""
         self.lock = threading.Lock()
+        self.starting = threading.Lock()
+        self.rescan(c)
         self.level = None                        # the user's level
         self.dimmed = None                       # the level while dimmed when idle (None = not)
+
+    def rescan(self, c=None):
+        """look for the backlight (again): the GPU driver can make it after we start (v0.7.9 starts
+        sooner: on the ThinkPad X13, amdgpu_bl0 came a second after lamina-power looked)"""
+        sim = (c or conf()).get("LAMINA_BACKLIGHT_SIM", "")
+        self.devs = ([sim] if os.path.exists(sim + "/max_brightness") else []) if sim else self.candidates()
+        self.dev = self.devs[0] if self.devs else ""
+        return bool(self.dev)
+
+    def ensure(self, why):
+        """started, or started now if the backlight has come since"""
+        with self.starting:
+            if self.level is not None:
+                return True
+            if self.rescan() and self.start():
+                mark(f"backlight: found {why}")
+                return True
+            return False
 
     @staticmethod
     def candidates():
@@ -519,7 +536,6 @@ class Backlight:
 
     def start(self):
         if not self.dev:
-            mark("backlight: none on this machine (/sys/class/backlight is empty)")
             return False
         try:                                     # the kernel's own key handling off: one key, one step
             with open("/sys/module/video/parameters/brightness_switch_enabled", "w") as f:
@@ -614,7 +630,20 @@ def backlight_ctl():
             line, buf = buf.split(b"\n", 1)
             cmd = line.strip()
             if cmd in (b"+", b"-"):
-                BL.step(1 if cmd == b"+" else -1)
+                if BL.ensure("at a brightness key"):
+                    BL.step(1 if cmd == b"+" else -1)
+                else:
+                    mark("backlight: none on this machine yet (a brightness key)")
+
+
+def backlight_watch():
+    """no backlight at the start: look again every second for 30 s (it comes with the GPU driver)"""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 30:
+        time.sleep(1)
+        if BL.ensure(f"{time.monotonic() - t0:.0f} s after lamina-power started"):
+            return
+    mark("backlight: none on this machine (/sys/class/backlight stayed empty for 30 s; looked for again at each brightness key)")
 
 
 def last_input_us():
@@ -704,10 +733,10 @@ def hold_lid():
 def main():
     global BL
     BL = Backlight(conf())
-    if BL.start():
-        threading.Thread(target=backlight_ctl, daemon=True).start()
-    else:
-        BL = None
+    if not BL.ensure("at the start"):
+        mark("backlight: none yet at the start; looking for it for 30 s")
+        threading.Thread(target=backlight_watch, daemon=True).start()
+    threading.Thread(target=backlight_ctl, daemon=True).start()     # the keys always reach us
     threading.Thread(target=battery_guard, daemon=True).start()
     if conf().get("LAMINA_LID_SLEEP", "on") == "off":
         mark("lid: sleeping on lid close is off")

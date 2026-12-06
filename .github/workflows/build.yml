@@ -269,6 +269,7 @@ jobs:
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\nLAMINA_BACKLIGHT_SIM=/run/lamina/bl-sim\n' > work/override-bl.conf
           python3 build/vmtest.py work/bl.qcow2 out/test --persist --seconds 100 --res "$LAMINA_RES" --tag bl1 --no-shots \
             --override work/override-bl.conf --root-script build/brightness_root.sh \
+            --expect "backlight: none yet at the start; looking for it for 30 s" --expect "backlight: found " \
             --expect "backlight: bl-sim (simulated, 1 found): 70% (first start: the firmware left it at 22%" \
             --expect "backlight: 70% -> 80% (up; raw 64/100)" --expect "label shown: brightness 80%" \
             --expect "bl-test: pressed brightness up twice" --expect "backlight: 20% -> 30% (up; raw 9/100)" \

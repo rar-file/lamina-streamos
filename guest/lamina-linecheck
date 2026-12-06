@@ -11,8 +11,9 @@ A+ < 5 ms, A < 30, B < 60, C < 200, D < 400, F otherwise). "Down" is the stream'
 
 It then sets this network's starting bitrate and ceiling, in the file lamina-stream's adaptive
 bitrate already keeps per network (/var/lib/lamina/state/abr-<gateway MAC>: "<start> <ceiling>"):
-  ceiling = 80 % of down (70 % when the line bloats, grade C or worse), at most LAMINA_BITRATE
-  start   = the ceiling (85 % of it when the line bloats)
+  ceiling = 80 % of down (70 % when the line bloats, grade C or worse), at most the screen's own
+            ceiling (20 Mbps at 1080p60, or LAMINA_BITRATE if higher)
+  start   = 70 % of down (85 % of the ceiling when the line bloats)
 and writes the numbers to /var/lib/lamina/state/linecheck-<gateway MAC>.json (for the result line).
 Exit 0 = done; 1 = the PC's Lamina Host does not answer (an older PC side): nothing written.
 """
@@ -173,7 +174,7 @@ def main():
         return 0 if key != "unknown" and not os.path.exists(f"{STATE}/linecheck-{key}.json") else 1
     ip = sys.argv[1]
     c = conf()
-    max_kbps = int(c.get("LAMINA_BITRATE", "10000") or 10000)
+    max_kbps = max(int(c.get("LAMINA_BITRATE", "10000") or 10000), 20000)   # v0.7.10: the screen's own ceiling (1080p60)
     floor = int(c.get("LAMINA_ABR_FLOOR", "3000") or 3000)
     err = None                                              # is a Lamina Host there at all? (the
     for _ in range(4):                                      # first seconds after joining Lamina Link
@@ -208,7 +209,7 @@ def main():
     g = grade(worst)
     bad = g in ("C", "D", "F")
     ceiling = int(min(max_kbps, d * 1000 * (0.7 if bad else 0.8)))
-    start = int(ceiling * (0.85 if bad else 1.0))
+    start = int(ceiling * 0.85) if bad else int(min(max_kbps, d * 700))      # v0.7.10: 70 % of down on a good line
     key = network_key()
     os.makedirs(STATE, exist_ok=True)
     if d < 0.5:                                             # nothing came through: no verdict on this line

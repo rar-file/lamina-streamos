@@ -9,9 +9,13 @@
 #   - on the first boot only (no level remembered yet): brightness up once, down 12 times (to the
 #     floor and past it), up twice: 70 -> 80 -> ... -> 10 -> 20 -> 30 %. The second boot must come
 #     back at 30 %, remembered.
-mkdir -p /run/lamina/bl-sim
-echo 100 > /run/lamina/bl-sim/max_brightness
-echo 5 > /run/lamina/bl-sim/brightness
+# v0.7.10: on the first boot the backlight comes 8 s late (as amdgpu_bl0 came after lamina-power
+# on the ThinkPad X13 once v0.7.9 started sooner); lamina-power must find it then
+mk_bl() {
+    mkdir -p /run/lamina/bl-sim.new && echo 100 > /run/lamina/bl-sim.new/max_brightness &&
+        echo 5 > /run/lamina/bl-sim.new/brightness && mv /run/lamina/bl-sim.new /run/lamina/bl-sim
+}
+if [ -s /var/lib/lamina/backlight ]; then mk_bl; else (sleep 8; mk_bl) & fi
 # the HDMI card first
 if modprobe -r snd_hda_intel 2>/dev/null; then
     modprobe snd-dummy index=0 id=HDMI pcm_devs=1 2>/dev/null || echo "test: no snd-dummy"

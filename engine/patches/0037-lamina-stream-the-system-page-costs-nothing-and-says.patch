@@ -1,0 +1,143 @@
+From 5562559060ecb3e540c79ae531d3a98bed73c1a5 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 11:00:00 +0000
+Subject: [PATCH 37/38] lamina-stream: the system page costs nothing and says
+ why the PC's numbers are missing. Each caller of the process CPU reading
+ keeps its own window (the 5 s stats line measured the microseconds after the
+ page's own reading in the same thread: cpu_pct 100 % with the page open while
+ the ThinkPad X13 was at 2-5 %, v0.7.8); a PC without /v1/stats (Lamina Host
+ before 0.2.2) is asked every 30 s and the page says 'pc stats need Lamina
+ Host 0.2.2'; a PC that does not answer is asked every 5-30 s
+
+---
+ src/lamina/lm_stats.c | 52 ++++++++++++++++++++++++++++++-------------
+ 1 file changed, 37 insertions(+), 15 deletions(-)
+
+diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
+index 3269cad..20d1ba8 100644
+--- a/src/lamina/lm_stats.c
++++ b/src/lamina/lm_stats.c
+@@ -280,17 +280,21 @@ void stats_first_frame(void) {
+   first_frame_uptime = ts.tv_sec + ts.tv_nsec / 1e9;
+ }
+ 
+-/* lamina-stream's own CPU (all threads, % of one core) since the last call, and its RSS */
+-static void proc_usage(double *cpu_pct, double *rss_mb) {
+-  static uint64_t last_cpu, last_wall;
++/* lamina-stream's own CPU (all threads, % of one core) since this caller's last call, and its RSS.
++ * Each caller keeps its own window (the 5 s stats line and the system page): with one shared
++ * window, the stats line measured the few microseconds since the page's call a moment before in
++ * the same thread, which that thread spent running: 100 % (ThinkPad X13, v0.7.8, boot a1b7e3a7:
++ * cpu_pct 100-112 with the system page open while the whole laptop was at 2-5 %) */
++static void proc_usage(proc_win *pw, double *cpu_pct, double *rss_mb) {
++  uint64_t *last_cpu = &pw->cpu, *last_wall = &pw->wall;
+   struct timespec c, w;
+   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
+   clock_gettime(CLOCK_MONOTONIC, &w);
+   uint64_t cpu = (uint64_t)c.tv_sec * 1000000000ull + (uint64_t)c.tv_nsec;
+   uint64_t wall = (uint64_t)w.tv_sec * 1000000000ull + (uint64_t)w.tv_nsec;
+-  *cpu_pct = last_wall && wall > last_wall ? 100.0 * (double)(cpu - last_cpu) / (double)(wall - last_wall) : -1;
+-  last_cpu = cpu;
+-  last_wall = wall;
++  *cpu_pct = *last_wall && wall > *last_wall ? 100.0 * (double)(cpu - *last_cpu) / (double)(wall - *last_wall) : -1;
++  *last_cpu = cpu;
++  *last_wall = wall;
+   *rss_mb = -1;
+   FILE *f = fopen("/proc/self/statm", "r");
+   if (f) {
+@@ -444,14 +448,16 @@ static double estimate(const struct avg *s, double rtt) {
+   return rtt + s->host + s->xfer + s->queue + s->decode + s->render + s->buffer + s->present + 500.0 / stream_fps;
+ }
+ 
+-static void proc_usage(double *cpu_pct, double *rss_mb);
++typedef struct { uint64_t cpu, wall; } proc_win;
++static void proc_usage(proc_win *pw, double *cpu_pct, double *rss_mb);
++static proc_win page_pw, log_pw;
+ 
+ /* ------------------------------------------------------------------ the system page (v0.7.8)
+  * Ctrl+Alt+Shift+L: off -> stream -> system -> off. The system page: this Lamina (CPU, memory,
+  * temperature, battery, Wi-Fi, lamina-stream itself) and the PC (Lamina Host's /v1/stats: CPU,
+  * memory, GPU, encoder, GPU temperature), once a second, measured only while it is shown. */
+ static lm_sys_state page_st, log_st = { .want_rate = true };
+-static struct { bool ok; double cpu; int ram_used, ram_total, gpu, enc, gpu_temp; char kind[24]; } pcs;
++static struct { bool ok; int none; double cpu; int ram_used, ram_total, gpu, enc, gpu_temp; char kind[24]; } pcs;  /* none: 1 = no /v1/stats there, 2 = no answer */
+ static pthread_mutex_t pcs_mu = PTHREAD_MUTEX_INITIALIZER;
+ static volatile int pc_poll_running;
+ 
+@@ -473,9 +479,10 @@ static double json_num(const char *b, const char *key, double dflt) {
+ 
+ static void *pc_poll(void *arg) {
+   (void)arg;
++  int wait_s = 1, said = 0;
+   while (lm_overlay_on == 2) {
+-    char url[128];
+-    snprintf(url, sizeof(url), "http://%s:47903/v1/stats", lm_pc_addr);
++    char url[160];
++    snprintf(url, sizeof(url), "http://%s:47903%s", lm_pc_addr, lm_env("LAMINA_TEST_PC_STATS_PATH", "/v1/stats"));
+     struct { char b[1024]; size_t len; } r = { "", 0 };
+     bool ok = false;
+     CURL *c = lm_pc_addr[0] ? curl_easy_init() : NULL;
+@@ -487,8 +494,20 @@ static void *pc_poll(void *arg) {
+       curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 900L);
+       curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+       long code = 0;
+-      ok = curl_easy_perform(c) == CURLE_OK && (curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code), code == 200);
++      CURLcode rc = curl_easy_perform(c);
++      if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
++      ok = rc == CURLE_OK && code == 200;
+       curl_easy_cleanup(c);
++      int none = ok ? 0 : rc == CURLE_OK ? 1 : 2;
++      pthread_mutex_lock(&pcs_mu);
++      pcs.none = none;
++      pthread_mutex_unlock(&pcs_mu);
++      wait_s = none == 1 ? 30 : none == 2 ? (wait_s < 5 ? 5 : wait_s * 2 > 30 ? 30 : wait_s * 2) : 1;
++      if (none && said != none) {
++        lm_mark("lag meter: the PC %s: asking again every %s", none == 1 ? "has no /v1/stats (Lamina Host before 0.2.2)" : "does not answer for its numbers",
++                none == 1 ? "30 s" : "5-30 s");
++        said = none;
++      } else if (!none) said = 0;
+     }
+     pthread_mutex_lock(&pcs_mu);
+     pcs.ok = ok;
+@@ -503,7 +522,7 @@ static void *pc_poll(void *arg) {
+       snprintf(pcs.kind, sizeof(pcs.kind), "%.*s", kq ? (int)strcspn(kq + 8, "\"") : 0, kq ? kq + 8 : "");
+     }
+     pthread_mutex_unlock(&pcs_mu);
+-    for (int i = 0; i < 10 && lm_overlay_on == 2; i++) usleep(100000);
++    for (int i = 0; i < wait_s * 10 && lm_overlay_on == 2; i++) usleep(100000);
+   }
+   pc_poll_running = 0;
+   return NULL;
+@@ -515,7 +534,7 @@ static void build_sys_lines(void) {
+   lm_sys s;
+   sys_sample(&page_st, &s);
+   double cpu_pct, rss_mb;
+-  proc_usage(&cpu_pct, &rss_mb);
++  proc_usage(&page_pw, &cpu_pct, &rss_mb);
+   snprintf(l[n++], LM_OVERLAY_CHARS, "lag meter  system");
+   snprintf(l[n++], LM_OVERLAY_CHARS, "lamina  cpu %4.0f%%", s.cpu_pct);
+   snprintf(l[n++], LM_OVERLAY_CHARS, "ram     %d/%d MB", s.ram_used_mb, s.ram_total_mb);
+@@ -524,7 +543,10 @@ static void build_sys_lines(void) {
+   if (s.wifi_dbm != -1) snprintf(l[n++], LM_OVERLAY_CHARS, "wifi    %d dBm", s.wifi_dbm);
+   snprintf(l[n++], LM_OVERLAY_CHARS, "stream  cpu %.0f%% %.0f MB", cpu_pct, rss_mb);
+   pthread_mutex_lock(&pcs_mu);
+-  if (!pcs.ok) {
++  if (!pcs.ok && pcs.none == 1) {
++    snprintf(l[n++], LM_OVERLAY_CHARS, "pc      stats need");
++    snprintf(l[n++], LM_OVERLAY_CHARS, "        Lamina Host 0.2.2");
++  } else if (!pcs.ok) {
+     snprintf(l[n++], LM_OVERLAY_CHARS, "pc      --");
+   } else {
+     snprintf(l[n++], LM_OVERLAY_CHARS, "pc      cpu %4.0f%%", pcs.cpu);
+@@ -608,7 +630,7 @@ static void log_window(const struct avg *s, int act, uint32_t rtt, uint32_t var,
+   const char *kind = act == 2 ? "selftest" : "stream";
+   double total = estimate(s, have_rtt ? rtt : 0);
+   double cpu_pct, rss_mb;
+-  proc_usage(&cpu_pct, &rss_mb);
++  proc_usage(&log_pw, &cpu_pct, &rss_mb);
+   lm_sys sys;
+   sys_sample(&log_st, &sys);
+   lm_mark("stats %s mode=%s bitrate=%d rtt_base=%.0f buffer=%.1f fps=%.1f frames=%u drop=%u late=%u jitter_p95=%.1f jitter_max=%.1f "
+-- 
+2.56.0.windows.3
+

@@ -1,0 +1,167 @@
+From 63942976b218b86be4b59fcad856375c06f48202 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 11:00:00 +0000
+Subject: [PATCH 38/38] lamina-stream: full quality on a good line, the PC's
+ colours as they are, the battery saver on screen. The ceiling is the screen's
+ own (20 Mbps at 1080p60, by pixels and frame rate) unless LAMINA_BITRATE is
+ higher; with nothing remembered the start is the line check's budget (70 % of
+ what came down, ceiling 80 %); this network's remembered rate and ceiling are
+ forgotten once more (v0.7.10); with live bitrate a clean line doubles every 3
+ s until the first sign of queueing, then the fine steps (a 18.6 Mbps line
+ spent minutes at 4-5 Mbps). The stream asks for BT.709 full range (it came as
+ BT.601 limited). The battery saver's limits show as a 3 s label when it turns
+ on or off (its 30 fps looked like a slow PC)
+
+---
+ src/lamina/lm_kiosk.c | 71 +++++++++++++++++++++++++++++++++++++++++--
+ src/lamina/lm_video.c |  4 +--
+ 2 files changed, 71 insertions(+), 4 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index b3dd3d0..38ed6ed 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -765,6 +765,7 @@ static bool audio_probe(void) {
+  *   until it is above the line's own ceiling again (no ceiling);
+  *   the rates and ceilings remembered before v0.7.9 are forgotten once. */
+ static uint64_t abr_scan_until, abr_ceil_up_at, abr_scan_said;
++static bool abr_fast;                        /* this stream has seen no queueing yet: double while clean */
+ static uint64_t abr_pause_onset;            /* an abrupt rise of the round trip being watched (0 = none) */
+ static double abr_prev_rtt = -1;
+ #define ABR_SECONDS 300
+@@ -856,6 +857,7 @@ static void abr_load(int max_kbps) {
+   }
+   abr_cur = abr_max;
+   abr_ceiling = abr_max + 1;
++  abr_fast = true;
+   if (access("/var/lib/lamina/state/abr-reset-v079", F_OK) != 0) {
+     /* the rates and ceilings learned with background scans counted as clogs: forget them once;
+      * only those from before this start (the line check of this start has just written its own:
+@@ -879,11 +881,41 @@ static void abr_load(int max_kbps) {
+     if (m) fclose(m);
+     lm_mark("bitrate: the rates and ceilings remembered before v0.7.9 forgotten once (%d networks)", n);
+   }
++  if (access("/var/lib/lamina/state/abr-reset-v0710", F_OK) != 0) {
++    /* v0.7.10: ceilings learned under 10 Mbps or from Wi-Fi scans before v0.7.9's fix go, once (the
++     * line check's own result stays: the start below comes from it) */
++    char fp[200];
++    abr_path(fp, sizeof(fp));
++    int gone = unlink(fp) == 0;
++    FILE *m = fopen("/var/lib/lamina/state/abr-reset-v0710", "w");
++    if (m) fclose(m);
++    if (gone) lm_mark("bitrate: this network's remembered rate and ceiling forgotten once (v0.7.10: the line check's budget instead)");
++  }
+   char path[128];
+   abr_path(path, sizeof(path));
+   FILE *f = fopen(path, "r");
+   int learned = 0, ceil = 0;
+   if (f) { if (fscanf(f, "%d %d", &learned, &ceil) < 1) learned = 0; fclose(f); }
++  else {
++    /* nothing remembered: the line check's budget, 70 % of what came down (80 % its ceiling) */
++    char lp[200], buf[1024] = "";
++    snprintf(lp, sizeof(lp), "/var/lib/lamina/state/linecheck-%s.json", abr_net);
++    FILE *lf = fopen(lp, "r");
++    if (lf) {
++      size_t n = fread(buf, 1, sizeof(buf) - 1, lf);
++      buf[n] = 0;
++      fclose(lf);
++      const char *q = strstr(buf, "\"down_mbps\":");
++      double down = q ? atof(q + 12) : 0;
++      if (down > 0) {
++        learned = (int)(down * 700);
++        ceil = (int)(down * 800);
++        if (ceil >= max_kbps) ceil = 0;
++        lm_mark("bitrate: from the line check (down %.1f Mbps): start %d kbps, ceiling %s", down, learned < max_kbps ? learned : max_kbps,
++                ceil ? "80 % of it" : "none under the screen's own");
++      }
++    }
++  }
+   if (abr_on && learned >= abr_floor && learned < abr_max) abr_cur = learned;
+   if (abr_on && ceil > abr_floor && ceil <= abr_max) abr_ceiling = ceil;
+   lm_mark("bitrate: network %s, starting at %d kbps (ceiling %d, max %d, %s)", abr_net, abr_cur,
+@@ -1017,9 +1049,22 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+   if (severe) { if (!abr_severe_since) abr_severe_since = now; } else abr_severe_since = 0;
+   if (bad) { if (!abr_bad_since) abr_bad_since = now; } else abr_bad_since = 0;
+   if (good) { if (!abr_good_since) abr_good_since = now; } else abr_good_since = 0;
++  if (abr_bad_since || abr_severe_since || abr_lossy_secs) abr_fast = false;   /* the first sign of queueing */
+   if (abr_live) {                                     /* invisible steps: small and quick */
+     int nk = 0;
+     int cap = abr_live_cap && now < abr_live_cap_until ? abr_live_cap : abr_max;
++    /* v0.7.10: a clean line climbs fast: double every 3 s until the first sign of queueing, then
++     * the fine steps below (a 18.6 Mbps line spent minutes at 4-5 Mbps climbing 10 % a time) */
++    if (abr_fast && abr_good_since && now - abr_good_since >= 3000000ull && now - abr_last_change >= 3000000ull &&
++        abr_cur < abr_max && abr_cur < abr_ceiling - 300 && abr_cur < cap - 100) {
++      nk = abr_cur * 2;
++      if (nk > abr_max) nk = abr_max;
++      if (nk >= abr_ceiling) nk = abr_ceiling - 300;
++      if (nk > cap) nk = cap;
++      snprintf(abr_reason, sizeof(abr_reason), "up_fast");
++      if (nk > abr_cur + 100) return nk;
++      nk = 0;
++    }
+     if (abr_severe_since && now - abr_severe_since >= 300000ull && now - abr_last_change >= 2000000ull) {
+       nk = abr_cur * 7 / 10;
+       snprintf(abr_reason, sizeof(abr_reason), "down_clogged");
+@@ -1401,7 +1446,17 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       int want = caps_fps(&caps, fps_cfg);
+       fps_pending = want != cfg->stream.fps ? want : 0;
+       lm_mark("stream: limits now %d kbps, %d fps (%s%s)", abr_max, want, caps.metered ? "metered network" : "not metered",
+-              caps.saver ? ", battery saver" : "");
++              caps.saver ? ", battery saver" : "");      /* say it on screen too: a battery saver's 30 fps looked like a slow PC (ThinkPad X13, v0.7.9) */
++      {
++        static int shown_saver = -1;
++        if ((int)caps.saver != shown_saver) {
++          char lbl[96];
++          if (caps.saver) snprintf(lbl, sizeof(lbl), "Battery saver: %d fps, %d Mbps", want, abr_max / 1000);
++          else snprintf(lbl, sizeof(lbl), "Battery saver off");
++          if (shown_saver >= 0 || caps.saver) lm_show_label(lbl, 3000);
++          shown_saver = caps.saver;
++        }
++      }
+     }
+     if (fps_pending && lm_now_us() - lm_last_motion_us >= 1000000ull) {   /* a new frame rate: at a still moment */
+       int from = cfg->stream.fps;
+@@ -1589,12 +1644,24 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+   CONFIGURATION config;
+   config_parse((int)(sizeof(av) / sizeof(av[0])) - 1, av, &config);
+   config.stream.supportedVideoFormats = VIDEO_FORMAT_H264;
++  /* v0.7.10: BT.709, full range (0-255) from the PC: a desktop's own colours, not TV levels (the
++   * stream came as BT.601 limited); the conversion follows what the stream says it is */
++  config.stream.colorSpace = COLORSPACE_REC_709;
++  config.stream.colorRange = COLOR_RANGE_FULL;
+   if (config.codec == CODEC_HEVC) config.stream.supportedVideoFormats |= VIDEO_FORMAT_H265;
+   if (config.codec == CODEC_AV1) config.stream.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN8;
+   lm_mark("config: %dx%d@%d %d kbps %s, lag meter %s, keys in %s", config.stream.width, config.stream.height,
+           config.stream.fps, config.stream.bitrate, codec, lm_overlay_on ? "on" : "off (Ctrl+Alt+Shift+L)", keydir);
+ 
+-  abr_max = config.stream.bitrate;     /* LAMINA_BITRATE: the ceiling */
++  {   /* v0.7.10: the ceiling for this screen: 20 Mbps at 1080p60, by pixels and frame rate (10 Mbps
++       * left a good line's 1080p at "fair" quality); LAMINA_BITRATE only if it is higher */
++    double px = (double)config.stream.width * config.stream.height / (1920.0 * 1080.0);
++    int auto_max = (int)(20000 * px * (config.stream.fps > 60 ? config.stream.fps / 60.0 : 1.0));
++    if (auto_max < 10000) auto_max = 10000;
++    if (auto_max > 50000) auto_max = 50000;
++    if (lm_env_int("LAMINA_BITRATE_AUTO", 1) && auto_max > config.stream.bitrate) config.stream.bitrate = auto_max;
++  }
++  abr_max = config.stream.bitrate;     /* the ceiling: LAMINA_BITRATE, or the screen's own (above) */
+   abr_max_cfg = abr_max;
+   fps_cfg = config.stream.fps;
+   cb = connection_callbacks;
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index c7a60a9..8d3729f 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -317,8 +317,8 @@ static void setup_scaler(const AVFrame *f, int sw, int sh) {
+     }
+   }
+   verify_on = lm_env_int("LAMINA_VERIFY", 0);
+-  lm_mark("video: %dx%d %s -> screen %dx%d at %d,%d size %dx%d (%s, %s)", f->width, f->height,
+-          cs == SWS_CS_ITU709 ? "bt709" : cs == SWS_CS_BT2020 ? "bt2020" : "bt601", sw, sh,
++  lm_mark("video: %dx%d %s %s -> screen %dx%d at %d,%d size %dx%d (%s, %s)", f->width, f->height,
++          cs == SWS_CS_ITU709 ? "bt709" : cs == SWS_CS_BT2020 ? "bt2020" : "bt601", full ? "full" : "limited", sw, sh,
+           dst_x, dst_y, dst_w, dst_h, flags == SWS_POINT ? "no scaling" : "scaled",
+           partial_ok ? "changed bands only" : "whole frames");
+ }
+-- 
+2.56.0.windows.3
+
