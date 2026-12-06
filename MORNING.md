@@ -1,10 +1,29 @@
 # Where StreamOS and Lamina Host stand (6 Dec 2026)
 
-Software work is stopped by the owner's decision after StreamOS v0.7.11 and Lamina Host 0.2.3, the
-last update. Nothing is running.
+Software work is stopped by the owner's decision after StreamOS v0.7.12 and Lamina Host 0.2.4.
+Nothing is running.
 
 ## Shipped
 
+- **StreamOS v0.7.12** (stable; build 47697853205, robot run 47700448015 confirmed it from v0.7.0 and v0.7.5):
+  - HEVC when the PC can encode it (software decode; H.264 otherwise).
+  - A quiet screen is capped at 10 Mbps: after 3 s under 2.5 Mbps used, lifted at the first big
+    frame. Needs Lamina Host's live bitrate.
+  - The climb aims at 80 % of the line (the line check's measured download, else the learned
+    ceiling), with no doubling above 70 % of it.
+- **Lamina Host 0.2.4** (host-stable; installer CI 47700412081):
+  - NVENC rate control is VBR capped at the bitrate, with the same one-frame VBV, instead of CBR.
+    H.264 CBR padded a typing screen to the full 20 Mbps (GTX 1660 Super: 20000 kbps CBR vs 117 kbps
+    VBR; motion 18.8 Mbps VBR; no slower to encode). Sunshine patch 0007; LAMINA_NVENC_CBR=1 brings
+    CBR back. The software encoder (libx264) never padded (199 kbps).
+  - Lamina Link maps no router port any more. The PC had two direct addresses (the mapped port and
+    the NAT's own), and the ThinkPad's path flipped between them at 516, 707, 807 and 847 s. Those
+    flips were the "restarts": lamina-link logs each path change; it did not restart.
+  - HEVC is advertised whenever the PC's encoder has it (Sunshine's default, unchanged).
+- **CI**: the test boots run as parallel jobs after one build job (a run-only cache hands the image
+  over). The engine, Lamina Link and the downloads are cached by their sources. A full round took
+  26 min the first time and 24 min for v0.7.12 (build 9-11 min; test 11, the PC switcher, is the
+  long pole at 15 min).
 - **StreamOS v0.7.11**, stable feed (build 47654622703; robot run 47662777132 confirmed it from
   v0.7.0 and v0.7.5):
   - Fast is the default frame mode, and Ctrl+Alt+Shift+S switches Fast and Auto only.
@@ -61,6 +80,10 @@ last update. Nothing is running.
 
 ## Pending
 
+- **Keep the last good direct path during a re-handshake** instead of detouring via DERP. This needs
+  a change inside Tailscale's magicsock (link/patches); not done. The flips that caused most
+  re-handshakes are gone with the port mapping.
+- **Test 11** could split into its sub-scenarios to bring a full CI round under 20 min.
 0. **CI (Windows, software encoder) at 1920x1200@75**: v0.7.11's main session ran at 19 fps, with
    the Lamina converting most of each frame (43-46 ms). The likely cause is the software encoder
    still refining at v0.7.10's higher ceiling (27.7 Mbps at that mode), since frame 1 converted in
