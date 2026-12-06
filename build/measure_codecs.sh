@@ -24,8 +24,7 @@ drawbox=x=1280:y=90:w=520:h=520:color=0xffffff:t=fill,\
 drawbox=x=120:y=90:w=1100:h=40:color=0x3a6ea5:t=fill,\
 drawtext=fontfile=$FONT:textfile=/etc/services:fontsize=18:fontcolor=0x202020:x=140:y=150-t*60:line_spacing=6,\
 drawbox=x=120:y=60:w=1100:h=90:color=0x2c2d30:t=fill,\
-drawtext=fontfile=$FONT:text='%{pts\:hms}':fontsize=64:fontcolor=0x202020:x=1340:y=300,\
-drawbox=x=300+t*90:y=600+t*20:w=18:h=28:color=0x000000:t=fill" -pix_fmt yuv420p "$OUT/clips/desktop.y4m"
+drawtext=fontfile=$FONT:text='%{pts\:hms}':fontsize=64:fontcolor=0x202020:x=1340:y=300" -pix_fmt yuv420p "$OUT/clips/desktop.y4m"
 # video: full-screen motion (a playing video, a game)
 "$FF" -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=1920x1080:r=60:d=10" -f lavfi -i "mandelbrot=s=960x540:r=60" \
     -filter_complex "[1:v]scale=1920:1080,format=yuv420p[m];[0:v]format=yuv420p[t];[t][m]blend=all_mode=average,trim=duration=10" \
