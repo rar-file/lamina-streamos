@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-var secretLine = regexp.MustCompile(`(?i)(pin|passw|cred|secret|token|auth|key|cert|salt|challenge|rikey|signature|cookie|bearer)`)
+// (whole word "pin": "ping", "stopping" and "mapping" lines stay)
+var secretLine = regexp.MustCompile(`(?i)(\bpins?\b|passw|cred|secret|token|auth|key|cert|salt|challenge|signature|cookie|bearer)`)
 
 // publicCopy: the last max bytes of src, whole lines only, without the secret-looking ones, to dst
 func publicCopy(src, dst string, max int64) error {

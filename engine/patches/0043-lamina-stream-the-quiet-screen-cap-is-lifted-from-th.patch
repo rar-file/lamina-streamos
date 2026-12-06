@@ -1,0 +1,174 @@
+From c94cd204b5ceabb448ded889005e04d9bafac25a Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 21:48:28 +0000
+Subject: [PATCH] lamina-stream: the quiet-screen cap is lifted from the input
+ path itself: evdev asks the PC for the full rate at the first input after 3 s
+ without any, BEFORE it sends that input (was: the stream loop, up to 100 ms
+ later); a mutex keeps it off a connection being stopped
+
+---
+ src/input/evdev.c     |  7 ++++-
+ src/lamina/lamina.h   |  4 +++
+ src/lamina/lm_kiosk.c | 69 +++++++++++++++++++++++++++++++++----------
+ 3 files changed, 63 insertions(+), 17 deletions(-)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index d14cb6e..c2a2618 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -379,7 +379,12 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+   if (ev->type == EV_KEY || ev->type == EV_REL || ev->type == EV_ABS) {
+     struct timespec now;
+     clock_gettime(CLOCK_MONOTONIC, &now);
+-    evdev_last_input_us = (unsigned long long)now.tv_sec * 1000000ull + (unsigned long long)now.tv_nsec / 1000ull;
++    unsigned long long now_us = (unsigned long long)now.tv_sec * 1000000ull + (unsigned long long)now.tv_nsec / 1000ull;
++    /* v0.7.13: the first input after 3 s without any lifts the quiet-screen cap now, before this
++     * input is sent: the PC has the full rate for the picture the input starts (the lock screen) */
++    if (lm_quiet_capped && now_us - evdev_last_input_us >= 3000000ull)
++      lm_quiet_lift_at_input();
++    evdev_last_input_us = now_us;
+   }
+ 
+   switch (ev->type) {
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index 2a9b4b4..e11c71e 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -211,3 +211,7 @@ extern bool evdev_kiosk_mode;                   /* never quit on Ctrl+Alt+Shift+
+ extern void (*evdev_hotkey_handler)(int key);   /* Ctrl+Alt+Shift+<key> */
+ extern bool (*evdev_key_hook)(int code, int value, int modifiers);  /* keys for our own screens */
+ extern volatile unsigned long long evdev_last_input_us;              /* last key/mouse/touch input */
++/* v0.7.13: the quiet-screen cap, lifted by evdev at the first input after 3 s without any, BEFORE that
++ * input goes out (lm_kiosk.c) */
++extern volatile int lm_quiet_capped;
++void lm_quiet_lift_at_input(void);
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 52bb029..c96c06a 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1289,13 +1289,46 @@ static int start_connection(PSERVER_DATA server, PCONFIGURATION cfg) {
+                            NULL, 0, (void *)audio_dev, 0);
+ }
+ 
++/* v0.7.13: the quiet-screen cap as evdev sees it. evdev calls lm_quiet_lift_at_input() at the first
++ * input after 3 s without any, before it sends that input; the stream loop notes it (lm_quiet_lifted) */
++volatile int lm_quiet_capped;
++static volatile int lm_quiet_full_kbps, lm_quiet_lifted, lm_quiet_lift_ok;
++/* held while evdev sends the lift, and by the stream loop to change lm_quiet_capped: the loop clears
++ * it before every LiStopConnection, so evdev never sends on a connection being torn down */
++static pthread_mutex_t lm_quiet_mx = PTHREAD_MUTEX_INITIALIZER;
++
++void lm_quiet_lift_at_input(void) {
++  pthread_mutex_lock(&lm_quiet_mx);
++  if (lm_quiet_capped) {
++    lm_quiet_capped = 0;
++    lm_quiet_lift_ok = LiLaminaSetBitrate(lm_quiet_full_kbps) == 0;
++    lm_quiet_lifted = 1;
++  }
++  pthread_mutex_unlock(&lm_quiet_mx);
++}
++
++/* the stream loop: set or clear the cap state (clear: also before the connection stops); returns
++ * whether it was set */
++static bool lm_quiet_set(int on) {
++  pthread_mutex_lock(&lm_quiet_mx);
++  bool was = lm_quiet_capped;
++  lm_quiet_capped = on;
++  pthread_mutex_unlock(&lm_quiet_mx);
++  return was;
++}
++
++static void lm_stop_connection(void) {
++  lm_quiet_set(0);
++  LiStopConnection();
++}
++
+ /* switch the running stream to kbps: only /resume + a new RTSP handshake (the app keeps running
+  * on the PC; no serverinfo, no app list). Only the last frame is held on screen meanwhile. */
+ static bool renegotiate(PSERVER_DATA server, PCONFIGURATION cfg, int app, int mask, int kbps) {
+   uint64_t t0 = lm_now_us();
+   lm_video_blocked = 1;              /* no frames while we swap; lm_video_live stays set */
+   stats_rtt_allow(0);
+-  LiStopConnection();
++  lm_stop_connection();
+   uint64_t t1 = lm_now_us();
+   cfg->stream.bitrate = kbps;
+   http_set_timeout(5);
+@@ -1330,7 +1363,7 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+     status("%s", "");                   /* just the wordmark */
+     lamina_ui_kick();
+     stats_rtt_allow(0);
+-    LiStopConnection();
++    lm_stop_connection();
+     stats_stream_end();
+     usleep(60000);                      /* the wordmark is on screen before the machine sleeps */
+     session_state("sleeping");
+@@ -1342,7 +1375,7 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+     lm_video_blocked = 1;
+     lm_video_live = 0;
+     stats_rtt_allow(0);
+-    LiStopConnection();
++    lm_stop_connection();
+     stats_stream_end();
+   }
+   uint64_t t_wake = power_since_us(), now = lm_now_us();
+@@ -1567,24 +1600,26 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+         static bool low_on;
+         static uint64_t seen_t0, low_since;
+         const int low_kbps = 10000;
+-        if (seen_t0 != t0) { seen_t0 = t0; low_on = false; quiet_since = 0; rx_t = 0; }   /* a new stream */
++        if (seen_t0 != t0) {                                                             /* a new stream */
++          seen_t0 = t0; low_on = false; quiet_since = 0; rx_t = 0;
++          lm_quiet_set(0); lm_quiet_lifted = 0;
++        }
+         if (!rx_t || now < rx_t) { rx_t = now; rx_last = lm_rx_bytes; }
+         lm_big_frame_bytes = (unsigned)(low_kbps * 1000ull / 8 / (cfg->stream.fps > 0 ? cfg->stream.fps : 60) * 8 / 10);
+         /* v0.7.13: the first key or mouse input after 3 s without any lifts it too, before the
+-         * picture moves: the PC gets the full rate for the first frames of what the input starts
+-         * (the Windows lock screen's PIN panel sliding up stuttered under the cap) */
+-        static unsigned long long seen_input;
+-        bool first_input = false;
+-        unsigned long long in_us = evdev_last_input_us;
+-        if (in_us != seen_input) {
+-          first_input = seen_input && in_us - seen_input >= 3000000ull;
+-          seen_input = in_us;
++         * picture moves: evdev asks the PC for the full rate before it sends that input
++         * (lm_quiet_lift_at_input; the Windows lock screen's PIN panel stuttered under the cap) */
++        if (lm_quiet_lifted) {
++          lm_quiet_lifted = 0;
++          low_on = false;
++          quiet_since = 0;
++          lm_mark("bitrate: input after a pause: back to %d kbps at once (asked before the input went out%s)",
++                  lm_quiet_full_kbps, lm_quiet_lift_ok ? "" : "; NOT sent");
+         }
+-        if (low_on && (lm_big_frame_us > low_since || (first_input && in_us > low_since))) {
++        if (low_on && lm_big_frame_us > low_since && lm_quiet_set(0)) {
+           low_on = false;
+           quiet_since = 0;
+-          if (LiLaminaSetBitrate(abr_cur) == 0)
+-            lm_mark("bitrate: %s: back to %d kbps at once", lm_big_frame_us > low_since ? "motion" : "input after a pause", abr_cur);
++          if (LiLaminaSetBitrate(abr_cur) == 0) lm_mark("bitrate: motion: back to %d kbps at once", abr_cur);
+         }
+         if (now - rx_t >= 500000ull) {
+           double used = (double)(lm_rx_bytes - rx_last) * 8.0 / ((now - rx_t) / 1e6) / 1000.0;   /* kbps */
+@@ -1595,6 +1630,8 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+             if (!low_on && now - quiet_since >= 3000000ull && LiLaminaSetBitrate(low_kbps) == 0) {
+               low_on = true;
+               low_since = lm_now_us();
++              lm_quiet_full_kbps = abr_cur;
++              lm_quiet_set(1);
+               lm_mark("bitrate: a quiet screen (%.0f kbps used): at most %d kbps until something moves", used, low_kbps);
+             }
+           } else if (!low_on) {
+@@ -1628,7 +1665,7 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+   lamina_ui_kick();
+   usleep(100000);
+   stats_rtt_allow(0);
+-  LiStopConnection();                /* safe even if a failed switch already stopped it */
++  lm_stop_connection();                /* safe even if a failed switch already stopped it */
+   stats_stream_end();
+   session_state("idle");
+   lm_mark("stream: ended (%s %d)", terminated ? "code" : failed ? "switch" : wifi_visible() ? "wifi" : "timeout",
+-- 
+2.56.0.windows.3
+
