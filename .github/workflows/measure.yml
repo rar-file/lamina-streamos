@@ -18,7 +18,7 @@ jobs:
       - name: FFmpeg with libvmaf, x264 and x265 (static build; its sha256 is kept with the results)
         run: |
           mkdir -p dl out/measure
-          curl -fsSL -o dl/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz
+          curl -fsSL -o dl/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
           sha256sum dl/ffmpeg.tar.xz | tee out/measure/ffmpeg-sha256.txt
           tar -xJf dl/ffmpeg.tar.xz -C dl
           echo "FFMPEG=$(ls -d $PWD/dl/ffmpeg-*/bin)/ffmpeg" >> "$GITHUB_ENV"
