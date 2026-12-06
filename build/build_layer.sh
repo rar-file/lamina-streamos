@@ -102,7 +102,7 @@ install -m 0644 guest/fonts/*.ttf guest/qos.nft "$T/share/"
 install -m 0755 guest/lamina-start guest/lamina-link \
     guest/lamina-netd guest/lamina-update guest/lamina-extras guest/layer-boot \
     guest/lamina-power guest/lamina-linecheck guest/lamina-portal guest/lamina-portal-window \
-    guest/lamina-4g guest/lamina-diag guest/lamina-audio-pick "$T/libexec/"
+    guest/lamina-4g guest/lamina-diag guest/lamina-audio-pick guest/lamina-live-switch "$T/libexec/"
 python3 -m py_compile "$T/libexec/lamina-power" "$T/libexec/lamina-linecheck" "$T/libexec/lamina-portal" \
     && rm -rf "$T/libexec/__pycache__"
 # the layer's own systemd units (layer-boot links them into /run/systemd/system at every start)
@@ -127,7 +127,7 @@ and are kept only if they start properly. The rest of the system (Debian) is the
 EOF
 for f in "$T"/libexec/lamina-start "$T"/libexec/lamina-link \
          "$T"/libexec/lamina-netd "$T"/libexec/lamina-update "$T"/libexec/lamina-conf.sh \
-         "$T"/libexec/lamina-extras; do
+         "$T"/libexec/lamina-extras "$T"/libexec/lamina-live-switch; do
     bash -n "$f"
 done
 find "$T" -type f | sed "s|^$T/||" | sort | head -60

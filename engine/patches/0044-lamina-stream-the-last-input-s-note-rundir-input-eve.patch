@@ -1,0 +1,63 @@
+From e9aa7fa240beace52817af6164710dfb908a83af Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 21:56:09 +0000
+Subject: [PATCH] lamina-stream: the last input's note (<rundir>/input, every 5
+ s at most) is written by evdev itself on every screen, not only while
+ streaming (lamina-update starts a version live only after no input;
+ lamina-power's dimming sees status-screen input too)
+
+---
+ src/input/evdev.c     | 1 +
+ src/lamina/lamina.h   | 1 +
+ src/lamina/lm_kiosk.c | 7 ++++++-
+ 3 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/input/evdev.c b/src/input/evdev.c
+index c2a2618..e19d71e 100644
+--- a/src/input/evdev.c
++++ b/src/input/evdev.c
+@@ -385,6 +385,7 @@ static bool evdev_handle_event(struct input_event *ev, struct input_device *dev)
+     if (lm_quiet_capped && now_us - evdev_last_input_us >= 3000000ull)
+       lm_quiet_lift_at_input();
+     evdev_last_input_us = now_us;
++    lm_input_note();
+   }
+ 
+   switch (ev->type) {
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index e11c71e..d4cbb8f 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -215,3 +215,4 @@ extern volatile unsigned long long evdev_last_input_us;              /* last key
+  * input goes out (lm_kiosk.c) */
+ extern volatile int lm_quiet_capped;
+ void lm_quiet_lift_at_input(void);
++void lm_input_note(void);             /* v0.7.13: <rundir>/input from evdev (every 5 s at most) */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index c96c06a..22b859a 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1317,6 +1317,12 @@ static bool lm_quiet_set(int on) {
+   return was;
+ }
+ 
++/* v0.7.13: the last input's note (<rundir>/input, at most every 5 s) from evdev itself, on every
++ * screen (was: the stream loop only): lamina-update starts a version live only after no input */
++void lm_input_note(void) {
++  if (input_path[0]) caps_input_note(input_path);
++}
++
+ static void lm_stop_connection(void) {
+   lm_quiet_set(0);
+   LiStopConnection();
+@@ -1498,7 +1504,6 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       lm_mark("power: picture back %.0f ms after the wake", (lm_now_us() - resume_wake_us) / 1000.0);
+       resume_wake_us = 0;
+     }
+-    caps_input_note(input_path);
+     if (caps_poll(&caps, false)) {                     /* 4G came or went, battery saver on/off */
+       int was = abr_max, nmax = caps_kbps(&caps, abr_max_cfg);
+       abr_max = nmax;
+-- 
+2.56.0.windows.3
+

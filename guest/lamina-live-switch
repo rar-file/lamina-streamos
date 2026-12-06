@@ -1,0 +1,78 @@
+#!/bin/bash
+# lamina-live-switch VER (root; v0.7.13): start a downloaded Lamina layer WITHOUT a restart.
+# lamina-update runs a copy of this from /run (systemd-run, so it outlives the services it stops)
+# when VER is ready and the Lamina has been idle (no stream) for a while, never while it streams
+# or sleeps. It does what a restart would do, minus the restart:
+#   1. the state says "trying VER, start 1 of 2" (as lamina-layer does at a boot), VER's files are
+#      checked again (the base's own check),
+#   2. our services stop (the kiosk, Lamina Link, the network keeper, the updater, the layer's own
+#      units), /opt/lamina is mounted again read-only on VER, layer-boot links VER's units,
+#   3. everything starts again, and the base's lamina-guard decides as at a boot: VER keeps its
+#      first screen and its updater for 15 s -> VER is GOOD; else the laptop restarts and
+#      lamina-layer goes back to the good version (the same, tested way back as after a restart).
+# Anything that goes wrong before the services are back: a restart, which tries VER the usual way.
+# The base is never touched here: a new base (none so far) still means a restart.
+set -u
+VER=${1:?VER}
+U=/var/lib/lamina/update
+L=/var/lib/lamina/layers
+mark() {
+    logger -t lamina-update -- "$*"
+    [ -w /dev/virtio-ports/lamina.markers ] && printf 'LAMINA %s %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" > /dev/virtio-ports/lamina.markers 2>/dev/null
+    return 0
+}
+get() { sed -n "s/^$1=\([0-9A-Za-z._-]*\)\$/\1/p" "$U/state" 2>/dev/null | tail -1; }
+restart_instead() {
+    mark "update: v$VER: the live switch could not finish ($1); restarting into it instead"
+    sleep 1
+    systemctl reboot
+    exit 0
+}
+
+exec 9>"$U/lock"
+flock -w 30 9 || { mark "update: v$VER: no live switch (the state is locked)"; exit 0; }
+GOOD=$(get GOOD); TRY=$(get TRY); TRIES=$(get TRIES)
+cur=$(cat /opt/lamina/VERSION 2>/dev/null)
+if [ "$TRY" != "$VER" ] || [ "${TRIES:-0}" != 0 ] || [ "$cur" != "$GOOD" ] || [ ! -d "$L/$VER" ]; then
+    flock -u 9
+    mark "update: v$VER: no live switch (running v$cur; GOOD=$GOOD TRY=$TRY TRIES=$TRIES)"
+    exit 0
+fi
+if ! chk=$(/usr/lib/lamina-base/lamina-layer --check "$L/$VER"); then
+    flock -u 9
+    restart_instead "its file check: ${chk#bad: }"      # (lamina-layer then refuses it and says why)
+fi
+printf 'GOOD=%s\nTRY=%s\nTRIES=1\n' "$GOOD" "$VER" > "$U/state.tmp" && sync "$U/state.tmp" 2>/dev/null
+mv -f "$U/state.tmp" "$U/state"; sync
+flock -u 9
+t0=$(date +%s%N)
+mark "update: v$VER: switching live, no restart (v$GOOD kept to go back to)"
+
+# 2. stop ours (the layer's own units by their names in the running layer)
+units="lamina-kiosk.service lamina-update.service lamina-netd.service lamina-link.service tailscaled.service"
+for f in /opt/lamina/units/*.service /opt/lamina/units/*.timer /opt/lamina/units/*.path /opt/lamina/units/*.socket; do
+    [ -f "$f" ] && units="$units $(basename "$f")"
+done
+# shellcheck disable=SC2086
+timeout 60 systemctl stop $units 2>/dev/null
+systemctl -q is-active lamina-kiosk.service && restart_instead "the kiosk did not stop"
+for f in /run/systemd/system/*; do
+    [ -L "$f" ] && case "$(readlink "$f")" in /opt/lamina/*) rm -f "$f" ;; esac
+done
+umount -l /opt/lamina 2>/dev/null
+mountpoint -q /opt/lamina && restart_instead "the old layer stayed mounted"
+if ! mount --bind "$L/$VER" /opt/lamina || ! mount -o remount,bind,ro /opt/lamina; then
+    restart_instead "could not mount v$VER"
+fi
+ldconfig
+systemctl daemon-reload
+rm -f /run/lamina/ui/healthy /run/lamina/update/alive
+mark "layer: v$VER (read-only at /opt/lamina; switched live)"
+/opt/lamina/libexec/layer-boot || mark "layer: layer-boot failed (rc=$?)"
+
+# 3. start ours again; the base's guard decides
+timeout 60 systemctl start tailscaled.service lamina-link.service lamina-netd.service lamina-update.service 2>/dev/null ||
+    mark "update: v$VER: a service did not start yet (the guard decides)"
+systemctl start lamina-kiosk.service 2>/dev/null
+mark "update: v$VER: switched live in $(( ($(date +%s%N) - t0) / 1000000 )) ms; checking it"
+exec /usr/lib/lamina-base/lamina-guard

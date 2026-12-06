@@ -198,7 +198,7 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           groups = [["1"], ["2", "2b"], ["4", "4b", "5"], ["6"], ["7"], ["8"], ["9"], ["10"], ["11"], ["12"],
-                    ["13"], ["14"], ["15"], ["16"], ["17"]]
+                    ["13"], ["14"], ["15"], ["16"], ["17"], ["18"]]
           want = os.environ["TESTS"].replace(" ", "")
           pick = groups if want == "all" else [g for g in groups if any(t in want.split(",") for t in g)]
           print("groups=" + json.dumps([",".join(g) for g in pick]))
@@ -633,6 +633,63 @@ jobs:
           PYDIAG
           NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/diag-*.log
 
+      - name: "Test boot 18: live updates (v0.7.13): a ready version starts without a restart once the Lamina is idle (no PC, no input), is checked as at a restart and kept; a broken one fails its check and goes back to the good one by a restart"
+        if: contains(format(',{0},', matrix.tests), ',18,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',18,'))
+        env:
+          LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
+        run: |
+          pkill -f build/fakehost.py || true
+          V=$(cat guest/VERSION); G=$V.1; X=$V.2        # this image's version, a good next one, a broken one
+          rm -rf work/t181 work/t182 work/livefeed && mkdir -p work/livefeed out/test
+          printf 'ci-test-link-key-not-a-real-key\n' > work/livefeed/link.key
+          cp -a work/layer-tree work/t181
+          LINK_KEY_SHA256=$(sha256sum work/livefeed/link.key | cut -d' ' -f1) \
+            bash build/build_layer.sh pack work/t181 $G ci-test work/livefeed/181
+          cp -a work/layer-tree work/t182
+          printf '#!/bin/sh\necho "deliberately broken test layer" >&2\nexit 1\n' > work/t182/libexec/lamina-start
+          rm -f work/t182/local/bin/moonlight && printf '#!/bin/sh\nexit 1\n' > work/t182/local/bin/moonlight
+          chmod 0755 work/t182/libexec/lamina-start work/t182/local/bin/moonlight
+          bash build/build_layer.sh pack work/t182 $X ci-test work/livefeed/182
+          python3 build/testfeed.py 8099 out/test/livefeed.log work/livefeed/181 work/livefeed/182 work/livefeed/link.key > /dev/null 2>&1 &
+          FEED=$!
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=10\nLAMINA_UPDATE_HEALTH_SECONDS=45\nLAMINA_UPDATE_LIVE=on\nLAMINA_UPDATE_LIVE_IDLE=5\nLAMINA_DIAG=off\n' > work/override-live.conf
+          python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 420 --res "$LAMINA_RES" --override work/override-live.conf \
+            --tag live --update-test \
+            --expect "update: running v$V (signed)" --expect "update: v$G ready" \
+            --expect "starting it live" --expect "update: v$G: switching live, no restart" \
+            --expect "layer: v$G (read-only at /opt/lamina; switched live)" --expect "update: v$G: switched live in" \
+            --expect "update: v$G confirmed (was v$V)" --expect "update: v$X ready" \
+            --expect "update: v$X: switching live, no restart" --expect "layer: v$X failed its first start" \
+            --expect "layer: v$X did not bring up its first screen; back on v$G" \
+            --expect "update: v$X skipped (it failed to start before)" || { kill $FEED; cat out/test/livefeed.log; exit 1; }
+          kill $FEED || true
+          V=$V G=$G X=$X python3 - <<'PYLIVE'
+          # in this order, and v$G without a restart: one boot before v$X's failure, one after it
+          import os, re
+          V, G, X = os.environ["V"], os.environ["G"], os.environ["X"]
+          text = open("out/test/live-markers.log", errors="replace").read()
+          steps = [f"update: running v{V}", f"update: v{G} ready", f"update: v{G}: switching live",
+                   f"layer: v{G} (read-only at /opt/lamina; switched live)", f"update: v{G}: switched live in",
+                   f"update: v{G} confirmed (was v{V})", f"update: v{X} ready", f"update: v{X}: switching live",
+                   f"layer: v{X} failed its first start", f"back on v{G}", f"update: v{X} skipped"]
+          pos, at = 0, {}
+          for st in steps:
+              i = text.find(st, pos)
+              assert i >= 0, f"out of order or missing: {st!r}"
+              at[st] = i
+              pos = i + len(st)
+              print("ok", st)
+          boot = re.compile(r"layer: v[0-9.]+ \(read-only at /opt/lamina\)")
+          before = len(boot.findall(text[:at[f"layer: v{X} failed its first start"]]))
+          after = len(boot.findall(text[at[f"layer: v{X} failed its first start"]:]))
+          print(f"boots: {before} before v{X} failed (v{V}, then v{G} live), {after} after (back on v{G})")
+          assert before == 1, f"v{G} started with a restart ({before} boots before v{X} failed)"
+          assert after == 1, f"{after} boots after v{X} failed"
+          ms = re.search(rf"update: v{re.escape(G)}: switched live in (\d+) ms", text)
+          print(f"v{G}: switched live in {ms.group(1)} ms")
+          PYLIVE
+          NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/live-markers.log
+
       - name: "Test boot 16: updates with the lid closed (v0.7.9): after a wake the feed is checked when the last check is old; a waiting version starts while the lid stays shut (RTC wake, restart, no PC reached, asleep again once confirmed); a broken one goes back to the good one with the lid still shut"
         if: contains(format(',{0},', matrix.tests), ',16,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',16,'))
         env:
@@ -655,7 +712,7 @@ jobs:
           FEED=$!
           # the PC is unreachable on purpose (no PC may be reached with the lid shut; none is needed);
           # the next regular check is an hour away, so only a wake brings one; the update alarm in 20 s
-          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=3600\nLAMINA_UPDATE_EVERY=3600\nLAMINA_UPDATE_WAKE_AFTER=15\nLAMINA_UPDATE_HEALTH_SECONDS=45\nLAMINA_LID_UPDATE_AFTER=20\nLAMINA_BATTERY_SIM=/run/lamina-test/battery\nLAMINA_DIAG=off\n' > work/override-lidupd.conf
+          printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE_FEED=http://10.0.2.2:8099\nLAMINA_UPDATE_CHANNEL=ci-test\nLAMINA_UPDATE_FIRST_DELAY=5\nLAMINA_UPDATE_RETRY=3600\nLAMINA_UPDATE_EVERY=3600\nLAMINA_UPDATE_WAKE_AFTER=15\nLAMINA_UPDATE_HEALTH_SECONDS=45\nLAMINA_LID_UPDATE_AFTER=20\nLAMINA_BATTERY_SIM=/run/lamina-test/battery\nLAMINA_DIAG=off\nLAMINA_UPDATE_LIVE=off\n' > work/override-lidupd.conf
           timeout 1500 python3 build/lidupdate_test.py work/lamina.qcow2 out/test work/override-lidupd.conf $V $G $X 20 \
             || { kill $FEED; cat out/test/lidfeed.log; tail -60 out/test/lidupd-markers.log; exit 1; }
           kill $FEED || true
