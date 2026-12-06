@@ -1,0 +1,173 @@
+From 5932153cb3e29b7547bb505593fefdacdae055c3 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 20:10:31 +0000
+Subject: [PATCH] lamina-stream: HEVC when the PC can (H.264 otherwise;
+ software decode); a quiet screen at most 10 Mbps (after 3 s under a quarter
+ of it; lifted at the first big frame; Lamina Host's live bitrate only); the
+ climb aims at 80 % of the line (the line check's measured down, else the
+ learned ceiling): no doubling above 70 % of it, fine steps there (ThinkPad
+ X13, 6 Dec: lag spikes at the top of a fast climb)
+
+---
+ src/lamina/lamina.h   |  3 +++
+ src/lamina/lm_kiosk.c | 63 +++++++++++++++++++++++++++++++++++++++++++
+ src/lamina/lm_video.c |  5 ++++
+ 3 files changed, 71 insertions(+)
+
+diff --git a/src/lamina/lamina.h b/src/lamina/lamina.h
+index dd3e957..2a9b4b4 100644
+--- a/src/lamina/lamina.h
++++ b/src/lamina/lamina.h
+@@ -177,6 +177,9 @@ extern DECODER_RENDERER_CALLBACKS lamina_video_callbacks;
+ void lamina_video_bench(void);                  /* self-test: RAM vs screen-buffer write cost */
+ void lamina_video_verify_report(void);          /* self-test with LAMINA_VERIFY=1: changed-bands check */
+ extern volatile int lm_video_live;              /* a stream frame is on screen */
++extern volatile unsigned long long lm_rx_bytes;   /* video bytes received (all frames) */
++extern volatile unsigned long long lm_big_frame_us; /* when a frame above lm_big_frame_bytes came */
++extern volatile unsigned lm_big_frame_bytes;      /* 0 = not watched */
+ extern volatile int lm_video_blocked;           /* drop frames: the kiosk is ending the stream */
+ extern volatile uint64_t lm_last_motion_us;     /* last frame whose picture changed */
+ 
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 9c66f21..2685467 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -766,6 +766,7 @@ static bool audio_probe(void) {
+  *   the rates and ceilings remembered before v0.7.9 are forgotten once. */
+ static uint64_t abr_scan_until, abr_ceil_up_at, abr_scan_said;
+ static bool abr_fast;                        /* this stream has seen no queueing yet: double while clean */
++static int abr_capacity;                     /* the line check's measured down, kbps (0 = unknown) */
+ static uint64_t abr_pause_onset;            /* an abrupt rise of the round trip being watched (0 = none) */
+ static double abr_prev_rtt = -1;
+ #define ABR_SECONDS 300
+@@ -845,6 +846,7 @@ static void abr_path(char *p, size_t n) { snprintf(p, n, "/var/lib/lamina/state/
+ static void abr_load(int max_kbps) {
+   abr_pause_onset = 0;
+   abr_prev_rtt = -1;
++  abr_capacity = 0;
+   abr_on = strcmp(lm_env("LAMINA_ABR", "on"), "off") != 0;
+   abr_max = max_kbps;
+   abr_floor = lm_env_int("LAMINA_ABR_FLOOR", 3000);
+@@ -910,6 +912,8 @@ static void abr_load(int max_kbps) {
+       size_t n = fread(buf, 1, sizeof(buf) - 1, lf);
+       buf[n] = 0;
+       fclose(lf);
++      const char *qd = strstr(buf, "\"down_mbps\":");
++      if (qd) abr_capacity = (int)(atof(qd + 12) * 1000);
+       const char *qs = strstr(buf, "\"start_kbps\":"), *qc = strstr(buf, "\"ceiling_kbps\":");
+       if (qs && qc) {
+         learned = atoi(qs + 13);
+@@ -919,6 +923,18 @@ static void abr_load(int max_kbps) {
+       }
+     }
+   }
++  if (!abr_capacity) {
++    char lp2[200], b2[1024] = "";
++    snprintf(lp2, sizeof(lp2), "/var/lib/lamina/state/linecheck-%s.json", abr_net);
++    FILE *lf2 = fopen(lp2, "r");
++    if (lf2) {
++      size_t n2 = fread(b2, 1, sizeof(b2) - 1, lf2);
++      b2[n2] = 0;
++      fclose(lf2);
++      const char *qd = strstr(b2, "\"down_mbps\":");
++      if (qd) abr_capacity = (int)(atof(qd + 12) * 1000);
++    }
++  }
+   if (abr_on && learned >= abr_floor && learned < abr_max) abr_cur = learned;
+   if (abr_on && ceil > abr_floor && ceil <= abr_max) abr_ceiling = ceil;
+   lm_mark("bitrate: network %s, starting at %d kbps (ceiling %d, max %d, %s)", abr_net, abr_cur,
+@@ -1063,6 +1079,15 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+     if (abr_fast && abr_good_since && now - abr_good_since >= 3000000ull && now - abr_last_change >= 3000000ull &&
+         abr_cur < abr_max && abr_cur < abr_ceiling - 300 && abr_cur < cap - 100) {
+       nk = abr_cur * 2;
++      /* v0.7.12: the line's capacity (line check, else the learned ceiling): no doubling above 70 %
++       * of it (fine 10 % steps there), never above 80 % of it (ThinkPad X13, 6 Dec: lag spikes at
++       * the top of a fast climb) */
++      int capk = abr_capacity ? abr_capacity : (abr_ceiling <= abr_max ? abr_ceiling : 0);
++      if (capk) {
++        if (abr_cur >= capk * 7 / 10) nk = abr_cur + abr_cur / 10;
++        else if (nk > capk * 7 / 10) nk = capk * 7 / 10;
++        if (nk > capk * 8 / 10) nk = capk * 8 / 10;
++      }
+       if (nk > abr_max) nk = abr_max;
+       if (nk >= abr_ceiling) nk = abr_ceiling - 300;
+       if (nk > cap) nk = cap;
+@@ -1084,6 +1109,7 @@ static int abr_decide(double rtt, double var, uint64_t now) {
+                abr_cur < abr_max && abr_cur < abr_ceiling - 300 && abr_cur < cap - 100) {
+       nk = abr_cur * 11 / 10;
+       if (nk < abr_cur + 300) nk = abr_cur + 300;
++      if (abr_capacity && nk > abr_capacity * 8 / 10) nk = abr_capacity * 8 / 10;
+       if (nk > abr_max) nk = abr_max;
+       if (nk >= abr_ceiling) nk = abr_ceiling - 300;
+       if (nk > cap) nk = cap;
+@@ -1519,6 +1545,41 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+       abr_loss_sample(now);
+       pacer_net_sample(rtt);          /* network jitter for the meter and Auto pacing */
+       stats_set_abr(abr_cur, abr_base, abr_on);
++      /* v0.7.12: a quiet screen (text, typing) at most 10 Mbps. After 3 s in which the stream used
++       * under a quarter of 10 Mbps, the PC is asked for 10 Mbps (live); the first frame bigger
++       * than 80 % of a 10 Mbps frame (motion) lifts it at once; quiet again only after another
++       * 3 s. Only with live bitrate (Lamina Host), and only above 10 Mbps. */
++      {
++        static unsigned long long rx_last;
++        static uint64_t rx_t, quiet_since;
++        static bool low_on;
++        static uint64_t seen_t0, low_since;
++        const int low_kbps = 10000;
++        if (seen_t0 != t0) { seen_t0 = t0; low_on = false; quiet_since = 0; rx_t = 0; }   /* a new stream */
++        if (!rx_t || now < rx_t) { rx_t = now; rx_last = lm_rx_bytes; }
++        lm_big_frame_bytes = (unsigned)(low_kbps * 1000ull / 8 / (cfg->stream.fps > 0 ? cfg->stream.fps : 60) * 8 / 10);
++        if (low_on && lm_big_frame_us > low_since) {
++          low_on = false;
++          quiet_since = 0;
++          if (LiLaminaSetBitrate(abr_cur) == 0) lm_mark("bitrate: motion: back to %d kbps at once", abr_cur);
++        }
++        if (now - rx_t >= 500000ull) {
++          double used = (double)(lm_rx_bytes - rx_last) * 8.0 / ((now - rx_t) / 1e6) / 1000.0;   /* kbps */
++          rx_t = now;
++          rx_last = lm_rx_bytes;
++          if (abr_live && abr_cur > low_kbps && used < low_kbps / 4) {
++            if (!quiet_since) quiet_since = now;
++            if (!low_on && now - quiet_since >= 3000000ull && LiLaminaSetBitrate(low_kbps) == 0) {
++              low_on = true;
++              low_since = lm_now_us();
++              lm_mark("bitrate: a quiet screen (%.0f kbps used): at most %d kbps until something moves", used, low_kbps);
++            }
++          } else if (!low_on) {
++            quiet_since = 0;
++          }
++        }
++        if (low_on) continue;                         /* the adaptive bitrate waits while capped */
++      }
+       int nk = abr_decide(rtt, var, now);
+       if (nk) {
+         lm_mark("bitrate: %d -> %d kbps, %s (rtt %u ms, rttvar %u, baseline %.0f ms, video loss %.1f%%)", abr_cur, nk,
+@@ -1653,6 +1714,8 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+    * stream came as BT.601 limited); the conversion follows what the stream says it is */
+   config.stream.colorSpace = COLORSPACE_REC_709;
+   config.stream.colorRange = COLOR_RANGE_FULL;
++  /* v0.7.12: HEVC when the PC can (LAMINA_CODEC=HEVC, the default): the PC picks HEVC if its encoder
++   * has it, else H.264; decoded in software (an X13 needs under 3 ms a frame) */
+   if (config.codec == CODEC_HEVC) config.stream.supportedVideoFormats |= VIDEO_FORMAT_H265;
+   if (config.codec == CODEC_AV1) config.stream.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN8;
+   lm_mark("config: %dx%d@%d %d kbps %s, lag meter %s, keys in %s", config.stream.width, config.stream.height,
+diff --git a/src/lamina/lm_video.c b/src/lamina/lm_video.c
+index 8d3729f..4beb664 100644
+--- a/src/lamina/lm_video.c
++++ b/src/lamina/lm_video.c
+@@ -382,7 +382,12 @@ static void hold_start(const char *why) {
+   }
+ }
+ 
++volatile unsigned long long lm_rx_bytes, lm_big_frame_us;
++volatile unsigned lm_big_frame_bytes;
++
+ static int lv_submit(PDECODE_UNIT du) {
++  lm_rx_bytes += (unsigned long long)du->fullLength;
++  if (lm_big_frame_bytes && (unsigned)du->fullLength > lm_big_frame_bytes) lm_big_frame_us = lm_now_us();
+   uint64_t li_now = LiGetMicroseconds();
+   uint64_t t0 = lm_now_us();
+   if (last_fn >= 0 && du->frameNumber != last_fn + 1 && du->frameType != FRAME_TYPE_IDR && du->frameNumber > last_fn) {
+-- 
+2.56.0.windows.3
+

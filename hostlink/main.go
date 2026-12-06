@@ -79,6 +79,7 @@ func main() {
 	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
 	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
 	zoomCmd := flag.String("zoom-cmd", "", "how this PC zooms its screen for a Lamina's panel: \"prog args\" + get|set N (default on Windows: the virtual display's own DPI scale; elsewhere -mode-cmd's program + \"zoom\")")
+	portMap := flag.Bool("portmap", false, "let Lamina Link map a port on the router (UPnP/NAT-PMP/PCP; off since Lamina Host 0.2.4)")
 	clearTypeKeep := flag.Bool("cleartype-keep", false, "(Windows) leave the user's ClearType on while a Lamina streams")
 	zoomOff := flag.Bool("zoom-off", false, "never change this PC's zoom for a Lamina's panel")
 	hostFeed := flag.String("host-update", "link", "Lamina Host's own updates: \"link\" (the update feed on Lamina Link), an http:// URL of a channel folder (tests), or \"off\"")
@@ -112,6 +113,13 @@ func main() {
 		// Never upload logs to Tailscale Inc: built without the log uploader (build_link.sh
 		// checks that), and switched off here as well, in case a build ever has one.
 		os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+		// Lamina Host 0.2.4: no router port mapping (UPnP/NAT-PMP/PCP) for this PC. With it, the PC
+		// had two direct addresses (the mapped port and the NAT's own), and the Lamina's path flipped
+		// between them every few minutes, each flip a short stall (ThinkPad X13, 6 Dec: 516, 707,
+		// 807, 847 s). Direct paths still come from NAT traversal. -portmap: back on.
+		if !*portMap && os.Getenv("TS_DISABLE_PORTMAPPER") == "" {
+			os.Setenv("TS_DISABLE_PORTMAPPER", "1")
+		}
 
 		if err := os.MkdirAll(*dir, 0o700); err != nil {
 			log.Fatal(err)
