@@ -1,0 +1,48 @@
+Lamina: a newer launch replaces a pending one (upstream keeps the FIRST pending launch for
+ping_timeout). A Lamina whose /resume reply was lost on a slow network just after a wake asked again
+with a new key, and every RTSP reply of the new launch failed to decrypt until the old one expired
+(ThinkPad X13, 6 Dec: picture 13 s after the wake). The expiry timer only expires its own launch.
+
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index 5810f7f..3e76134 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -593,21 +593,31 @@ namespace rtsp_stream {
+      * @param launch_session Streaming session information.
+      */
+     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+-      // If a launch event is still pending, don't overwrite it.
+-      if (launch_event.view(0s)) {
+-        return;
++      // Lamina: a newer launch replaces a pending one. A Lamina whose /resume reply was lost (a slow
++      // network just after a wake) asks again with a new key; keeping the older launch failed every
++      // RTSP reply of the new one ("Failed to decrypt RTSP response") until ping_timeout expired it.
++      // Only paired clients reach here, and only one RTSP session can be pending anyway.
++      if (auto pending = launch_event.view(0s)) {
++        BOOST_LOG(info) << "Lamina: a newer launch replaces the pending one ("sv << pending->id << " -> "sv << launch_session->id << ')';
++        raised_timer.cancel();
++        launch_event.pop(0s);
+       }
+ 
+       // Raise the new launch session to prepare for the RTSP handshake
++      auto raised_id = launch_session->id;
+       launch_event.raise(std::move(launch_session));
+ 
+       // Arm the timer to expire this launch session if the client times out
+       raised_timer.expires_after(config::stream.ping_timeout);
+-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
++      raised_timer.async_wait([this, raised_id](const boost::system::error_code &ec) {
+         if (!ec) {
+-          auto discarded = launch_event.pop(0s);
+-          if (discarded) {
+-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
++          // (only this launch: a timer that already fired must not expire a newer one)
++          auto pending = launch_event.view(0s);
++          if (pending && pending->id == raised_id) {
++            auto discarded = launch_event.pop(0s);
++            if (discarded) {
++              BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
++            }
+           }
+         }
+       });

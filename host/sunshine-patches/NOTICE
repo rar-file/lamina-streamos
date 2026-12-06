@@ -41,6 +41,11 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         that frame), then the bitrate goes back; again only after the next change and the next
         still period. LAMINA_SHARPEN=0 turns it off. Native NVENC and libx264 (whose bitrate now
         also changes between two frames, through FFmpeg's own reconfiguration).
+  0006  A newer launch replaces a pending one (upstream keeps the FIRST pending launch until
+        ping_timeout). A Lamina whose /resume reply was lost on a slow network just after a wake
+        asked again with a new key, and every RTSP reply of the new launch failed to decrypt until
+        the old launch expired (ThinkPad X13, 6 Dec: picture 13 s after the wake). The expiry
+        timer only expires its own launch. (Windows Lamina Host: patch 0008.)
 
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.

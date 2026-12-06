@@ -1,0 +1,156 @@
+From 937e18b407cb6b68a5c03f3d84b5335b4bde51eb Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 21:37:32 +0000
+Subject: [PATCH] lamina-stream: the wake's /resume retries keep the first
+ try's launch key (a try that timed out may have reached the PC, which holds
+ that launch for 10 s: a new key failed every RTSP reply, ThinkPad 6 Dec: 13 s
+ after the wake); a full RTSP handshake after a sleep; a quick reconnect that
+ fails does the full handshake at once; test hook LAMINA_TEST_LOST_RESUME
+
+---
+ libgamestream/client.c                        | 14 ++++++++---
+ libgamestream/errors.h                        |  2 ++
+ src/lamina/lm_kiosk.c                         | 16 ++++++++++--
+ .../moonlight-common-c/src/Limelight.h        |  3 +++
+ .../moonlight-common-c/src/RtspConnection.c   | 25 +++++++++++++++++++
+ 5 files changed, 54 insertions(+), 6 deletions(-)
+
+diff --git a/libgamestream/client.c b/libgamestream/client.c
+index e72a463..62bd186 100644
+--- a/libgamestream/client.c
++++ b/libgamestream/client.c
+@@ -730,6 +730,8 @@ int gs_applist(PSERVER_DATA server, PAPP_LIST *list) {
+   return ret;
+ }
+ 
++bool gs_keep_launch_key;
++
+ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION *config, int appId, bool sops, bool localaudio, int gamepad_mask) {
+   int ret = GS_OK;
+   uuid_t uuid;
+@@ -750,12 +752,16 @@ int gs_start_app(PSERVER_DATA server, STREAM_CONFIGURATION *config, int appId, b
+   if (!correct_mode && !server->unsupported)
+     return GS_NOT_SUPPORTED_MODE;
+ 
+-  RAND_bytes(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));
+-  memset(config->remoteInputAesIv, 0, sizeof(config->remoteInputAesIv));
+-
+   char url[4096];
+   u_int32_t rikeyid = 0;
+-  RAND_bytes(config->remoteInputAesIv, sizeof(rikeyid));
++  /* Lamina: gs_keep_launch_key keeps the key of the last try (a retry after a lost reply: that
++   * request may have reached the PC, and Sunshine keeps the FIRST pending launch for 10 s, so a new
++   * key could not decrypt its RTSP replies; the key is still used for one stream only) */
++  if (!gs_keep_launch_key) {
++    RAND_bytes(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));
++    memset(config->remoteInputAesIv, 0, sizeof(config->remoteInputAesIv));
++    RAND_bytes(config->remoteInputAesIv, sizeof(rikeyid));
++  }
+   memcpy(&rikeyid, config->remoteInputAesIv, sizeof(rikeyid));
+   rikeyid = htonl(rikeyid);
+   char rikey_hex[SIZEOF_AS_HEX_STR(config->remoteInputAesKey)];
+diff --git a/libgamestream/errors.h b/libgamestream/errors.h
+index 5c7b5f5..4c92da3 100644
+--- a/libgamestream/errors.h
++++ b/libgamestream/errors.h
+@@ -32,3 +32,5 @@
+ #define GS_NOT_SUPPORTED_SOPS_RESOLUTION -10
+ 
+ extern const char* gs_error;
++#include <stdbool.h>
++extern bool gs_keep_launch_key;   /* Lamina: gs_start_app keeps the last try's launch key */
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 70e0eff..52bb029 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1349,15 +1349,27 @@ static bool sleep_and_resume(PSERVER_DATA server, PCONFIGURATION cfg, int app, i
+   lm_mark("power: awake (noticed %.0f ms after the wake)", now > t_wake ? (now - t_wake) / 1000.0 : 0.0);
+   session_state("streaming");
+   http_init(keydir, 0);                 /* fresh connections: a kept-alive one may have died in sleep */
++  LiLaminaForgetDescribe();             /* a full RTSP handshake after a sleep (v0.7.13) */
+   bool ok = false;
+   int tries = 0;
++  int lost = lm_env_int("LAMINA_TEST_LOST_RESUME", 0);   /* test hook: the first try's reply "lost" */
+   while (lm_now_us() - now < 20000000ull) {
+     http_set_timeout(1);              /* short tries, back to back: the network comes back any moment */
+     tries++;
+-    if (gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask) == GS_OK) { ok = true; break; }
+-    if (tries == 1) lm_mark("power: the PC did not answer yet (%s), retrying", gs_error ? gs_error : "?");
++    /* v0.7.13: every retry keeps the first try's launch key. A try that timed out may still have
++     * reached the PC, which then holds THAT launch for 10 s: a new key failed every RTSP reply
++     * ("Failed to decrypt RTSP response") until it expired (ThinkPad, 6 Dec: 13 s after the wake) */
++    gs_keep_launch_key = tries > 1 && lost != 2;
++    int r = gs_start_app(server, &cfg->stream, app, cfg->sops, cfg->localaudio, mask);
++    if (r == GS_OK && tries == 1 && lost) {
++      lm_mark("power: test: the first /resume's reply counts as lost (%s key after)", lost == 2 ? "a new" : "the same");
++      r = GS_FAILED;
++    }
++    if (r == GS_OK) { ok = true; break; }
++    if (tries == 1) lm_mark("power: the PC did not answer yet (%s), retrying with the same launch key", gs_error ? gs_error : "?");
+     usleep(30000);
+   }
++  gs_keep_launch_key = false;
+   if (!ok) {
+     lm_mark("power: could not resume the PC's session after %d tries", tries);
+     return false;
+diff --git a/third_party/moonlight-common-c/src/Limelight.h b/third_party/moonlight-common-c/src/Limelight.h
+index fc81561..164ceeb 100644
+--- a/third_party/moonlight-common-c/src/Limelight.h
++++ b/third_party/moonlight-common-c/src/Limelight.h
+@@ -860,6 +860,9 @@ void LiGetVideoNetStats(PLI_VIDEO_NET_STATS stats);
+ bool LiLaminaLiveBitrate(void);
+ int LiLaminaSetBitrate(int kbps);
+ 
++// Lamina: the next RTSP handshake is a full one (the kept DESCRIBE reply is dropped; after a sleep)
++void LiLaminaForgetDescribe(void);
++
+ // This function returns a time in milliseconds with an implementation-defined epoch.
+ // It should only ever be compared with the return value from a previous call to itself.
+ uint64_t LiGetMillis(void);
+diff --git a/third_party/moonlight-common-c/src/RtspConnection.c b/third_party/moonlight-common-c/src/RtspConnection.c
+index bbaabcf..ac47eba 100644
+--- a/third_party/moonlight-common-c/src/RtspConnection.c
++++ b/third_party/moonlight-common-c/src/RtspConnection.c
+@@ -933,7 +933,31 @@ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
+ }
+ 
+ // Perform RTSP Handshake with the streaming server machine as part of the connection process
++static bool laminaQuickUsed;
++
++void LiLaminaForgetDescribe(void) {
++    free(LaminaDescribeCache);
++    LaminaDescribeCache = NULL;
++    LaminaDescribeKey[0] = 0;
++}
++
++static int performRtspHandshakeOnce(PSERVER_INFORMATION serverInfo);
++
++// Lamina (v0.7.13): a quick reconnect that fails drops the kept DESCRIBE reply and does the full
++// handshake at once (no wait for the caller's retry)
+ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
++    laminaQuickUsed = false;
++    int ret = performRtspHandshakeOnce(serverInfo);
++    if (ret != 0 && laminaQuickUsed) {
++        LiLaminaForgetDescribe();
++        Limelog("RTSP: the quick reconnect failed (%d): the full handshake at once\n", ret);
++        laminaQuickUsed = false;
++        ret = performRtspHandshakeOnce(serverInfo);
++    }
++    return ret;
++}
++
++static int performRtspHandshakeOnce(PSERVER_INFORMATION serverInfo) {
+     int ret;
+ 
+     LC_ASSERT(RtspPortNumber != 0);
+@@ -1041,6 +1065,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
+              StreamConfig.audioConfiguration, AppVersionQuad[0], AppVersionQuad[1], AppVersionQuad[2], AppVersionQuad[3],
+              encryptedRtspEnabled ? 1 : 0);
+     bool laminaQuick = LaminaDescribeCache != NULL && strcmp(laminaKey, LaminaDescribeKey) == 0;
++    laminaQuickUsed = laminaQuick;
+ 
+     if (!laminaQuick) {
+         RTSP_MESSAGE response;
+-- 
+2.56.0.windows.3
+

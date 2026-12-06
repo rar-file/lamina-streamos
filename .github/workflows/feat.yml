@@ -282,7 +282,9 @@ jobs:
           (python3 build/sunshine_health.py out/feat/sunshine-health.log out/feat/sunshine-stacks.txt > /dev/null 2>&1 &)
       - name: "Feature test: lid (lock + sleep + instant resume), switched off and back on, vanished"
         run: |
-          (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
+          # v0.7.13: every wake's first /resume reply counts as lost (it reached the PC): the stock PC with
+          # the retry keeping the launch key (1), Lamina Host with a new key (2: its newer-launch patch)
+          (umask 077; { cat build/override-feat.conf.in; echo "LAMINA_TEST_LOST_RESUME=${{ matrix.host == 'lamina' && '2' || '1' }}"; echo "LAMINA_LINK_KEY=$(bash build/ci_headscale.sh key)"; } > work/override-feat.conf)
           sudo python3 build/feattest.py work/lamina.qcow2 out/feat --override work/override-feat.conf \
             --admin "env HS='bash build/ci_headscale.sh hs' bash link/lamina-link-admin" \
             --locks out/feat/locks.txt --hostlink-log out/feat/hostlink.log --cycles 3 --long-sleep 120

@@ -150,6 +150,15 @@ def hostlink_lines(text):
         return []
 
 
+# v0.7.13: the override's LAMINA_TEST_LOST_RESUME (1: the retry keeps the launch key, any host;
+# 2: a new key, the old client: Lamina Host's patch "a newer launch replaces a pending one")
+LOST = ""
+for _l in open(a.override, encoding="utf-8", errors="replace").read().splitlines():
+    if _l.startswith("LAMINA_TEST_LOST_RESUME="):
+        LOST = _l.split("=", 1)[1].strip()
+LOST = "" if LOST in ("", "0") else LOST
+LOST_KIND = "the same launch key after" if LOST == "1" else "a new launch key after"
+
 res = {"cycles": [], "checks": {}}
 bad = []
 
@@ -171,9 +180,14 @@ try:
     time.sleep(15); shot("stream")
 
     # ---------------------------------------------------------------- 2. lid: lock + sleep + instant resume
+    try:
+        jr0 = len(open(P("journal.log"), encoding="utf-8", errors="replace").read())
+    except OSError:
+        jr0 = 0
     for i in range(a.cycles):
         n_told = markers().count("lid: told the PC")
         n_back = markers().count("power: picture back")
+        n_lost = markers().count("first /resume's reply counts as lost")
         n_locks = len(locks())
         events.clear()
         t_close = time.monotonic()
@@ -188,11 +202,15 @@ try:
         t_wake = time.monotonic()
         r = qcmd({"execute": "system_wakeup"})
         lid("open")
+        # v0.7.13 (LAMINA_TEST_LOST_RESUME): the first /resume after the wake reaches the PC but its
+        # reply counts as lost, as on the ThinkPad on 6 Dec (picture 13 s after the wake)
+        t_lost = wait_marker("first /resume's reply counts as lost", n_lost, 30) if LOST else None
         t_back = wait_marker("power: picture back", n_back, 30)
         cyc = {"suspended": suspended, "close_to_suspend_ms": round((t_susp - t_close) * 1000),
                "slept_s": stay, "told_pc": told.split("lid: ", 1)[-1] if told else "",
                "locks_while_closed": len(lock_lines), "wakeup": r.get("error", "ok"),
                "wake_to_picture_host_ms": round((t_back - t_wake) * 1000) if t_back else None,
+               "answer_to_picture_ms": round((t_back - t_lost) * 1000) if (t_back and t_lost) else None,
                "guest": (last_marker("power: picture back").split("power: ", 1)[-1] if t_back else ""),
                "resume_detail": last_marker("power: resumed").split("power: ", 1)[-1],
                "asleep": asleep.split("lid: ", 1)[-1]}
@@ -207,6 +225,19 @@ try:
           str([x["locks_while_closed"] for x in c]))
     check("lid opened -> picture back", all(x["wake_to_picture_host_ms"] is not None for x in c),
           str([x["wake_to_picture_host_ms"] for x in c]))
+    if LOST:
+        # v0.7.13: a lost /resume reply after the wake: the picture within 3 s of the PC's (lost)
+        # answer, no RTSP reply that fails to decrypt, no failed RTSP handshake
+        try:
+            jr = open(P("journal.log"), encoding="utf-8", errors="replace").read()[jr0:]   # (the lid cycles only)
+        except OSError:
+            jr = ""
+        check(f"lid opened, the first /resume reply lost ({LOST_KIND}): picture within 3 s of the PC's answer",
+              all(x["answer_to_picture_ms"] is not None and x["answer_to_picture_ms"] <= 3000 for x in c),
+              f"answer -> picture {[x['answer_to_picture_ms'] for x in c]} ms; wake -> picture {[x['wake_to_picture_host_ms'] for x in c]} ms")
+        check("lid opened: no RTSP reply that fails to decrypt, no failed RTSP handshake",
+              "Failed to decrypt RTSP response" not in jr and "stage RTSP handshake failed" not in jr,
+              f"{jr.count('Failed to decrypt RTSP response')} decrypt failures, {jr.count('stage RTSP handshake failed')} failed handshakes")
 
     # ---------------------------------------------------------------- 3. switched off, and back on
     name = re.search(r"link: joining \S+ as (lamina-[0-9a-f]+)", markers())
