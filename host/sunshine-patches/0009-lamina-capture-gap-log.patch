@@ -1,0 +1,128 @@
+Lamina: the picture's gap when the capture has to start again (a desktop switch: the Windows lock
+screen, the sign-in screen, a UAC prompt), in the log: "capture re-acquired in N ms (input desktop:
+Winlogon)" and "picture gap after the capture restart: N ms" (to the first captured frame encoded
+again). Measurement only; nothing about the capture changes.
+
+diff --git a/src/platform/windows/misc.cpp b/src/platform/windows/misc.cpp
+index a03f56d..7ceb8f3 100644
+--- a/src/platform/windows/misc.cpp
++++ b/src/platform/windows/misc.cpp
+@@ -216,6 +216,28 @@ namespace platf {
+     return "00:00:00:00:00:00"s;
+   }
+ 
++  /**
++   * @brief Lamina: the input desktop's name ("Default"; "Winlogon" while the lock screen, the sign-in
++   *        screen or a UAC prompt shows), "?" when it cannot be read.
++   */
++  std::string lamina_input_desktop() {
++    auto hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
++    if (!hDesk) {
++      return "?";
++    }
++    wchar_t name[64] = {};
++    DWORD need = 0;
++    std::string out = "?";
++    if (GetUserObjectInformationW(hDesk, UOI_NAME, name, sizeof(name) - sizeof(wchar_t), &need)) {
++      out.clear();
++      for (const wchar_t *c = name; *c; ++c) {
++        out.push_back(*c < 128 ? (char) *c : '?');
++      }
++    }
++    CloseDesktop(hDesk);
++    return out;
++  }
++
+   /**
+    * @brief Synchronize thread desktop.
+    */
+diff --git a/src/video.cpp b/src/video.cpp
+index 48dbd05..171a94f 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -44,6 +44,12 @@ extern "C" {
+ 
+ using namespace std::literals;
+ 
++#ifdef _WIN32
++namespace platf {
++  std::string lamina_input_desktop();  ///< Lamina: the input desktop's name (platform/windows/misc.cpp)
++}  // namespace platf
++#endif
++
+ namespace video {
+ 
+   namespace {
+@@ -1572,6 +1578,23 @@ namespace video {
+     }
+   }
+ 
++  /**
++   * @brief Lamina: the moment the capture last had to start again (steady_clock ticks; 0: none
++   *        pending). The encoder logs the picture's whole gap at its first captured frame after it.
++   */
++  static std::atomic<int64_t> lamina_reinit_t0 {0};
++
++  /**
++   * @brief Lamina: the input desktop's name ("Default", "Winlogon": the lock screen, UAC), Windows only.
++   */
++  static std::string lamina_desktop_name() {
++#ifdef _WIN32
++    return platf::lamina_input_desktop();
++#else
++    return "-";
++#endif
++  }
++
+   /**
+    * @brief Run the shared display capture thread for asynchronous encoding.
+    *
+@@ -1766,6 +1789,8 @@ namespace video {
+       switch (status) {
+         case platf::capture_e::reinit:
+           {
++            // Lamina: time the gap (a desktop switch, e.g. to the Windows lock screen, lands here)
++            auto lamina_t0 = std::chrono::steady_clock::now();
+             reinit_event.raise(true);
+ 
+             // Some classes of images contain references to the display --> display won't delete unless img is deleted
+@@ -1821,6 +1846,11 @@ namespace video {
+ 
+             display_wp = disp;
+ 
++            BOOST_LOG(info) << "Lamina: capture re-acquired in "sv
++                            << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lamina_t0).count()
++                            << " ms (input desktop: "sv << lamina_desktop_name() << ')';
++            lamina_reinit_t0.store(lamina_t0.time_since_epoch().count());
++
+             reinit_event.reset();
+             continue;
+           }
+@@ -2531,8 +2561,10 @@ namespace video {
+ 
+       // Encode at a minimum FPS to avoid image quality issues with static content
+       bool lamina_sharpen_now = false;
++      bool lamina_captured = false;
+       if (!requested_idr_frame || images->peek()) {
+         if (auto img = images->pop(max_frametime)) {
++          lamina_captured = true;
+           frame_timestamp = img->frame_timestamp;
+           if (session->convert(*img)) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+@@ -2571,6 +2603,16 @@ namespace video {
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+         return;
+       }
++      if (lamina_captured && lamina_reinit_t0.load() != 0) {
++        // Lamina: the picture's whole gap: capture stopped -> the first captured frame encoded again
++        auto t0 = lamina_reinit_t0.exchange(0);
++        if (t0 != 0) {
++          auto gap = std::chrono::steady_clock::now() - std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(t0));
++          BOOST_LOG(info) << "Lamina: picture gap after the capture restart: "sv
++                          << std::chrono::duration_cast<std::chrono::milliseconds>(gap).count() << " ms (input desktop: "sv
++                          << lamina_desktop_name() << ", "sv << lamina_cur_kbps << " Kbps)"sv;
++        }
++      }
+       if (lamina_sharpen_now) {
+         BOOST_LOG(info) << "Lamina: sharpen: still for "sv
+                         << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *lamina_still_since).count()
