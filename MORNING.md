@@ -1,9 +1,85 @@
-# Where StreamOS and Lamina Host stand (6 Dec 2026)
+# Where StreamOS and Lamina Host stand (6 Dec 2026, late)
 
-Software work is stopped by the owner's decision after StreamOS v0.7.12 and Lamina Host 0.2.4.
-Nothing is running.
+Software work is stopped after StreamOS v0.7.13 and Lamina Host 0.2.5, one combined update the
+owner approved. Nothing is running.
 
 ## Shipped
+
+- **StreamOS v0.7.13** (stable; build 47707557250, all 18 test boots green; green again in
+  47708320781 with test 16's race fixed; robot run 47710475460 confirmed it from v0.7.0 and
+  v0.7.5):
+  - **Waking from the lid is fast again.** On the ThinkPad it took 13 s (boot d88f3aa3, v0.7.11
+    against Host 0.2.4). The first /resume after the wake timed out on the Lamina (1 s, via DERP)
+    but still reached the PC. Sunshine keeps the FIRST pending launch for 10 s, so every retry,
+    each with a new key, failed its RTSP replies ("Failed to decrypt RTSP response") until that
+    launch expired. The cached DESCRIBE was not the cause: the 4th try reused it and worked.
+    Fixes:
+    - The wake's retries keep the first try's launch key (engine 0042; this works with any host).
+    - A full RTSP handshake after a sleep.
+    - A failed quick reconnect does the full handshake at once.
+    - Lamina Host 0.2.5 lets a newer launch replace a pending one (Sunshine patch 0008; Linux 0006).
+
+    CI (features runs 47706273793 and 47708983672; the Lamina Host leg all green in the second):
+    the wake's first /resume reply is made lost after the PC has taken it. With the stock PC (same
+    key) and with Lamina Host (a new key), the picture came 101-162 ms after the PC's answer, with
+    no decrypt failures in any cycle. Wake to picture: 0.6-3.8 s. The slow ones were wakes whose
+    first try timed out by itself (2 to 5 tries).
+  - **Power key**: a short press sleeps, the same way as the lid. Held for 4 s it powers off.
+    - logind's power key handling is inhibited; lamina-power watches every device with KEY_POWER.
+    - A power-key sleep sets no update alarm.
+    - Test 16 presses both: QEMU's ACPI button, and a uinput key held for 5 s.
+    - The ThinkPad's log does have its lid: "Lid Switch" on event6, watched by lamina-power. A lid
+      sleep of 26 s woke at 414.5 s, so the lid path works there.
+  - **The quiet-screen cap** (10 Mbps) is lifted from the input path itself. The first key, mouse
+    or touch after 3 s without any asks the PC for the full rate BEFORE that input is sent (engine
+    0043). Before, the stream loop did it up to 100 ms later. A big frame still lifts it too.
+  - **Live updates**: a ready version starts without a restart once the Lamina has been idle for
+    60 s and awake. Idle means no stream, and no key, mouse or touch.
+    - How it works: lamina-live-switch stops our services, mounts the new layer read-only, runs
+      layer-boot, and starts the services again. The base's lamina-guard then decides, as at a
+      restart. A version that fails goes back by a restart, the proven way.
+    - It never runs while streaming or asleep. With the lid closed, the restart way is unchanged.
+    - CI test 18: v.1 switched live in 1390 ms and was confirmed 17 s later with no restart. The
+      broken v.2 switched in 1653 ms, failed its check, restarted back onto v.1 and was skipped.
+    - The first real live switch will be v0.7.13 -> v0.7.14 (v0.7.13 itself arrives by a restart).
+  - **Sound levels**: Master, PCM, Front, Speaker, Headphone (and Bass Speaker) go to 90 % as
+    heard (amixer -M), unmuted.
+    - They are set again 10 s later, because alsa-restore can put a stored low level back.
+    - The log has the levels before and after ("audio: mixer on CARD: before: ...; after: ...").
+      The ThinkPad's next log will show what its levels were.
+    - Auto-Mute is left alone, and the volume keys still go to the PC.
+- **Lamina Host 0.2.5** (host-stable; installer CI 47707426971):
+  - **Logs without an administrator**: `C:\ProgramData\Lamina Host\logs-public\sunshine.log` and
+    `hostlink.log`.
+    - Each holds the last 1 MB, copied every 30 s.
+    - Every line that could carry a secret is left out: PIN as a word, password, credential,
+      secret, token, auth, key, cert, salt, challenge, signature, cookie, bearer.
+    - Users can read the folder. They can also list the Lamina Host folder itself, but nothing
+      else in it.
+    - CI checks both files, the filter, that the Sunshine password is absent, and the access.
+  - **Wake**: a newer launch replaces a pending one (patch 0008, above).
+  - **The lock screen's gap, measured only** (patch 0009). Sunshine logs "capture re-acquired in
+    N ms (input desktop: Winlogon)" and "picture gap after the capture restart: N ms". Lock the PC
+    once, then read logs-public.
+
+## Not done in v0.7.13
+
+- **Capture across the secure desktop (lock screen) without a freeze** is unchanged. A desktop
+  switch makes Sunshine drop the display, enumerate the displays again, duplicate the output again
+  (sleeping 200 ms between failures) and restart the encoder. Keeping both desktops ready would
+  mean a second duplication per desktop, and CI has no lock screen to exercise that. 0.2.5
+  measures the gap first.
+- **No cap on the lock screen, strictly.** After a capture restart the PC's encoder starts again
+  at the session's full rate. The first input after a pause lifts the cap before it is sent, and a
+  big frame lifts it too. But after 3 s of a still lock screen the Lamina caps again. A strict rule
+  needs the PC to say which desktop it shows, which is a new Lamina Host message.
+- **CI, stock Sunshine**: feat.yml's stock leg fails its stale-packet check, as it always has. Once
+  (run 47706273793) it also lost its stream 15 s after switching back from 4G ("Connection
+  terminated -1"), which is the same stale-control weakness. Once (47708983672) ModemManager was
+  inactive in its portal step. Lamina Host passes all three.
+
+## Shipped before
+
 
 - **StreamOS v0.7.12** (stable; build 47697853205, robot run 47700448015 confirmed it from v0.7.0 and v0.7.5):
   - HEVC when the PC can encode it (software decode; H.264 otherwise).
@@ -80,6 +156,12 @@ Nothing is running.
 
 ## Pending
 
+- **Lock screen**: a strict "no cap while the PC shows the secure desktop" (Lamina Host tells the
+  Lamina which desktop it shows), then capture across the switch without a freeze, once 0.2.5's
+  gap numbers are in from a real lock.
+- **The ThinkPad's sound**: read its next log's "audio: mixer" line. If the levels were already
+  high, look at the codec's pins (hda-verb) or the speaker amp, not the mixer.
+
 - **Keep the last good direct path during a re-handshake** instead of detouring via DERP. This needs
   a change inside Tailscale's magicsock (link/patches); not done. The flips that caused most
   re-handshakes are gone with the port mapping.
@@ -105,9 +187,9 @@ Nothing is running.
 
 ## Branches
 
-- `v0.7` = `v079`: the release branch, v0.7.10.
+- `v0.7` = `v079`: the release branch, v0.7.13.
 - `measure/codecs`: the codec measurement workflow (CI only, nothing shipped).
 - `host022` (merged into v0.7) and `host022e` (not needed): Lamina Host 0.2.2's hostlink work.
-- `host-installer`: Lamina Host 0.2.2. `feat/robot`: the robot.
+- `host-installer`: Lamina Host 0.2.5. `lamina-host`: its Sunshine build (patches 0001-0009). `feat/robot`: the robot.
 - CI: stock Sunshine fails feat.yml's stale-control-packet check, as it always has (Lamina Host
   passes it).
