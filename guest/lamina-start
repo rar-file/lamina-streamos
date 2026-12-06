@@ -52,9 +52,34 @@ if [ "${LAMINA_MIC_DEVICE:-sysdefault}" = sysdefault ]; then
         mark "audio: microphone on ${mpick#* } as $LAMINA_MIC_DEVICE (picked)"
     fi
 fi
-(for c in Master PCM Front Speaker Headphone; do
-    amixer ${CARD:+-c "$CARD"} -q sset "$c" 90% unmute >/dev/null 2>&1 || true
-done) &
+# v0.7.13: the ThinkPad's speakers played almost silent. The levels are set on the picked card at
+# 90 % of the control's audible range (amixer -M: as heard, not raw steps), unmuted, then again 10 s
+# later (alsa-restore can put a stored low level back while the card comes up), and the levels
+# before and after are logged. Auto-Mute (speakers off while headphones are in) is left as it is.
+# The volume keys still go to the PC.
+mixer_levels() {   # "Master 40% on, Speaker 0% off, ..." for the controls this card has
+    for c in Master PCM Front Speaker Headphone "Bass Speaker"; do
+        amixer ${CARD:+-c "$CARD"} -M sget "$c" 2>/dev/null | awk -v c="$c" '
+            /^  [A-Za-z ]+: .*\[[0-9]+%\]/ && !v { match($0, /\[[0-9]+%\]/); v = substr($0, RSTART + 1, RLENGTH - 2) }
+            /\[(on|off)\]/ && !o { match($0, /\[(on|off)\]/); o = substr($0, RSTART + 1, RLENGTH - 2) }
+            END { if (v != "" || o != "") printf "%s %s%s, ", c, (v != "" ? v : "-"), (o != "" ? " " o : "") }'
+    done | sed 's/, $//'
+}
+mixer_up() {
+    for c in Master PCM Front Speaker Headphone "Bass Speaker"; do
+        amixer ${CARD:+-c "$CARD"} -q -M sset "$c" 90% unmute >/dev/null 2>&1 || true
+    done
+}
+(
+    before=$(mixer_levels)
+    mixer_up
+    mark "audio: mixer on ${CARD:-the default card}: before: ${before:-no controls}; after: $(mixer_levels)"
+    sleep 10
+    again=$(mixer_levels)
+    mixer_up
+    after=$(mixer_levels)
+    [ "$again" != "$after" ] && mark "audio: mixer on ${CARD:-the default card} was changed again after the start (${again}); set again: $after"
+) &
 
 # the Lamina's mic and camera for calls on the PC: they send only while a stream runs and the PC asks
 # (LAMINA_MIC); one copy per kiosk session
