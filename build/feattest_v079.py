@@ -243,15 +243,14 @@ try:
     time.sleep(1)
     sharp_lines = (open(sun_log, errors="replace").read().split("Lamina: sharpen:")[1 + n_sharp:] if os.path.exists(sun_log) else [])
     kb = [int(x) for x in re.findall(r"Kbps: (\d+) KB", "".join(sharp_lines))]
-    check("sharpen: the PC sent one sharp refresh of the still text", len(kb) >= 1, f"{len(kb)} refresh(es), {kb} KB")
+    print(f"sharpen (off by default since v0.7.11's measurement): {len(kb)} refresh(es), {kb} KB", flush=True)
     q = {}
     if not ref_err:
         box = (40, 60, 680, 360)                      # text in the xterm, away from its frame
         ref = luma_region(rw, rpx, *box)
         for k, (w2, h2, px2) in shots_q.items():
             q[k] = ssim_psnr(luma_region(w2, px2, *box), ref)
-        check("sharpen: the still text is no worse after it", q["after"][0] >= q["before"][0] - 0.002,
-              f"SSIM {q['before'][0]} -> {q['after'][0]}, PSNR {q['before'][1]} -> {q['after'][1]} dB")
+        print(f"still text: SSIM {q['before'][0]} -> {q['after'][0]}, PSNR {q['before'][1]} -> {q['after'][1]} dB", flush=True)
     res["sharpen"] = {"ssim_psnr_before": q.get("before"), "ssim_psnr_after": q.get("after"), "refresh_kb": kb, "reference": ref_err or "captured"}
     term.terminate()
     for n in ("text-before.ppm", "text-after.ppm", "text-ref.ppm"):
