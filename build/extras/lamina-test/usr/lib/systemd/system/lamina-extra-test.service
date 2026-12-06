@@ -3,5 +3,7 @@ Description=Lamina extras: the CI test extra is in use (CI only; never on a real
 
 [Service]
 Type=oneshot
-# (early at boot the QEMU test port may not be there yet: wait for it, up to 15 s)
-ExecStart=/bin/sh -c 'for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do [ -w /dev/virtio-ports/lamina.markers ] && break; sleep 0.5; done; printf "LAMINA %%s extras-test: /usr/bin/hello says: %%s\n" "$$(cut -d" " -f1 /proc/uptime)" "$$(/usr/bin/hello)" > /dev/virtio-ports/lamina.markers'
+# (early at boot the QEMU test port may not be there yet, and it takes one writer at a time: the
+# extras now come in the background, beside other services' lines, so try again until the line
+# is through, up to 15 s; release build 47586018915 lost it once)
+ExecStart=/bin/sh -c 'l="LAMINA $$(cut -d" " -f1 /proc/uptime) extras-test: /usr/bin/hello says: $$(/usr/bin/hello)"; echo "$$l"; for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do printf "%%s\n" "$$l" > /dev/virtio-ports/lamina.markers 2>/dev/null && break; sleep 0.5; done'
