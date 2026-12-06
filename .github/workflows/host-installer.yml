@@ -462,6 +462,25 @@ jobs:
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           if (Test-Path $hl) { Select-String -Path $hl -Pattern 'pairing|pair:' | Select-Object -Last 12 | ForEach-Object Line }
 
+      - name: "Picture quality (v0.2.3): ClearType off while a Lamina streamed and given back after; one sharp refresh per still period; NVENC settings in place (numbers only)"
+        run: |
+          $hl = "$env:ProgramData\Lamina Host\hostlink.log"
+          $sl = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
+          $conf = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.conf"
+          $ct = @(Select-String -Path $hl -Pattern 'cleartype: ' | ForEach-Object { $_.Line -replace '^\S+ \S+ ', '' })
+          $ct | Select-Object -First 8
+          $off = $ct | Where-Object { $_ -match 'off while a Lamina streams|already .* here; nothing to change' } | Select-Object -First 1
+          if (-not $off) { throw 'ClearType was not handled at the stream start' }
+          if ($off -match 'off while' -and -not ($ct | Where-Object { $_ -match 'back to ClearType \(restored' })) { throw 'ClearType was not given back' }
+          $sh = @(Select-String -Path $sl -Pattern 'Lamina: sharpen:' | ForEach-Object { $_.Line })
+          "sharp refreshes: $($sh.Count)"
+          $sh | Select-Object -First 4 | ForEach-Object { $_ -replace '^.*Lamina: ', '' }
+          if ($sh.Count -lt 1) { throw 'no sharp refresh on a still screen' }
+          foreach ($k in 'nvenc_preset = 4', 'nvenc_twopass = quarter_res', 'nvenc_spatial_aq = enabled') {
+            if (-not (Select-String -Path $conf -SimpleMatch $k -Quiet)) { throw "sunshine.conf has no '$k'" }
+          }
+          "NVENC settings in sunshine.conf: preset 4, quarter-res first pass, spatial AQ"
+
       - name: "Zoom (v0.2.2): the virtual display took the Lamina's 150 % for its 13.3-inch panel (read back), and its own zoom came back when the Lamina had gone"
         run: |
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
