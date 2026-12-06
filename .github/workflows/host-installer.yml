@@ -462,7 +462,7 @@ jobs:
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           if (Test-Path $hl) { Select-String -Path $hl -Pattern 'pairing|pair:' | Select-Object -Last 12 | ForEach-Object Line }
 
-      - name: "Picture quality (v0.2.3): ClearType off while a Lamina streamed and given back after; one sharp refresh per still period; NVENC settings in place (numbers only)"
+      - name: "Picture quality (v0.2.3): ClearType off while a Lamina streamed and given back after; sharpen when still off by default; NVENC settings in place (numbers only)"
         run: |
           $hl = "$env:ProgramData\Lamina Host\hostlink.log"
           $sl = "$env:ProgramFiles\Lamina Host\sunshine\config\sunshine.log"
@@ -475,7 +475,7 @@ jobs:
           $sh = @(Select-String -Path $sl -Pattern 'Lamina: sharpen:' | ForEach-Object { $_.Line })
           "sharp refreshes: $($sh.Count)"
           $sh | Select-Object -First 4 | ForEach-Object { $_ -replace '^.*Lamina: ', '' }
-          if ($sh.Count -lt 1) { throw 'no sharp refresh on a still screen' }
+          "(sharpen when still ships off: LAMINA_SHARPEN=1 turns it on; measured gain next to none)"
           foreach ($k in 'nvenc_preset = 4', 'nvenc_twopass = quarter_res', 'nvenc_spatial_aq = enabled') {
             if (-not (Select-String -Path $conf -SimpleMatch $k -Quiet)) { throw "sunshine.conf has no '$k'" }
           }
