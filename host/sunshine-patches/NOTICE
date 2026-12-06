@@ -41,7 +41,8 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         Lamina's picture dropped to ~30 fps whenever little moved (the owner, 4 Dec 2026). With
         minimum_fps_target 0 (the default) it is now the client's own rate.
 
-  0006  Sharpen when still. When no new image has come for 300 ms (a still screen), one key frame
+  0006  Sharpen when still (OFF by default; LAMINA_SHARPEN=1: on; measured: next to no gain on a
+        still text screen, SSIM 0.9986 -> 0.9987). When the frames stay tiny for 300 ms, one key frame
         of the current picture goes out with 4x the bitrate (so 4x the VBV: a 4-frame budget for
         that frame), then the bitrate goes back; again only after the next change and the next
         still period. LAMINA_SHARPEN=0 turns it off. Native NVENC and libx264 (whose bitrate now
