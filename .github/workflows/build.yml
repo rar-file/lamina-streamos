@@ -35,7 +35,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 40
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
     env:
       TESTS: ${{ inputs.tests || 'all' }}
       LAMINA_HOST: ${{ inputs.host }}
@@ -155,14 +157,199 @@ jobs:
           ls -la work/extras
           awk '{printf "extra %s: %.1f MB (download per device, once)\n", $1, $3 / 1048576}' work/extras/extras.list
 
+      - name: Downloads (cached by the build scripts that pin them)
+        uses: actions/cache@v4
+        with:
+          path: |
+            dl/debian.qcow2
+            dl/tailscale.tgz
+            dl/me.tar.xz
+            dl/ffmpeg.tar.xz
+            dl/tailscale-src.zip
+          key: dl-${{ hashFiles('build/build.sh', 'build/build_me.sh', 'build/build_link.sh') }}
+
+      - name: The engine as built for these sources (cached)
+        id: mecache
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/me-root
+            work/me-runtime-packages.txt
+          key: me-${{ hashFiles('engine/**', 'build/build_me.sh') }}
+
+      - name: Lamina Link as built for these sources (cached)
+        id: linkcache
+        uses: actions/cache@v4
+        with:
+          path: work/link/out
+          key: link-${{ hashFiles('link/**', 'hostlink/**', 'build/build_link.sh') }}
+
       - name: Build image (virt-customize) and the Lamina layer package
         env:
+          ME_CACHED: ${{ steps.mecache.outputs.cache-hit }}
+          LINK_CACHED: ${{ steps.linkcache.outputs.cache-hit }}
           # signs the Lamina layer's manifest (Actions secret; never in the repo or a log)
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: bash build/build.sh
 
+      - name: Plan the test jobs (groups that share a fake PC or the USB image run together)
+        id: plan
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          groups = [["1"], ["2", "2b"], ["4", "4b", "5"], ["6"], ["7"], ["8"], ["9"], ["10"], ["11"], ["12"],
+                    ["13"], ["14"], ["15"], ["16"], ["17"]]
+          want = os.environ["TESTS"].replace(" ", "")
+          pick = groups if want == "all" else [g for g in groups if any(t in want.split(",") for t in g)]
+          print("groups=" + json.dumps([",".join(g) for g in pick]))
+          PY
+
+      - name: Hand the image and the layer to the test jobs (cache, this run only)
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/layer-tree
+            work/layer
+            work/feed
+            work/link
+            work/extras
+            work/wpe-art
+            work/provision.log
+            work/customize.log
+          key: ci-image-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: USB stick image (raw, BIOS + UEFI)
+        run: |
+          mkdir -p out/usb
+          qemu-img convert -p -O raw work/lamina.qcow2 "out/usb/$IMG.img"
+          ls -las out/usb
+
+      - name: "No secrets in anything that is uploaded (the repo is public): no Lamina Link key, no CI secret"
+        id: nosecrets
+        if: always()
+        env:
+          NO_SECRETS_VARS: LAMINA_LINK_CI_KEY,LAMINA_UPDATE_SIGNING_KEY
+          LAMINA_LINK_CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
+          LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
+        run: python3 build/no_secrets.py out/usb work/provision.log work/customize.log work/feed work/link/out
+
+      - name: Compress USB image
+        run: |
+          cd out/usb
+          xz -T0 -6 -v "$IMG.img"
+          sha256sum "$IMG.img.xz" | tee "$IMG.img.xz.sha256"
+          ls -la
+
+      - name: Upload the image build logs
+        if: always() && steps.nosecrets.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            work/provision.log
+            work/customize.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the Lamina layer package (to publish on the update feed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: layer
+          path: work/feed/
+          retention-days: 14
+
+      - name: Upload Lamina Link binaries (lamina-hostlink.exe for the PC, linkprobe.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: link
+          path: |
+            work/link/out/lamina-hostlink.exe
+            work/link/out/linkprobe.exe
+            work/link/out/update-feed
+          retention-days: 14
+
+      - name: Upload USB image (also the source of the VirtualBox .ova)
+        uses: actions/upload-artifact@v4
+        with:
+          name: usb
+          path: out/usb/
+          compression-level: 0
+          retention-days: 7
+
+  test:
+    needs: build
+    if: ${{ needs.build.outputs.groups != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ${{ fromJSON(needs.build.outputs.groups) }}
+    name: test ${{ matrix.tests }}
+    env:
+      TESTS: ${{ inputs.tests || 'all' }}
+      LAMINA_HOST: ${{ inputs.host }}
+      LAMINA_LABEL: ${{ inputs.pc_label }}
+      LAMINA_RES: ${{ inputs.resolution }}
+      LAMINA_FPS: ${{ inputs.fps }}
+      LAMINA_BITRATE: ${{ inputs.bitrate }}
+      IMG: lamina_streamos_v0_7
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install tools
+        timeout-minutes: 12
+        run: |
+          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            if timeout 240 sudo apt-get $APT update && timeout 360 sudo apt-get $APT install -y --no-install-recommends libguestfs-tools qemu-system-x86 qemu-utils ovmf squashfs-tools python3 python3-pil apt-utils xz-utils libopus0; then
+              break
+            fi
+            echo "apt attempt $i failed, retrying"; sleep 5
+          done
+          command -v virt-customize
+          ls /usr/share/OVMF/
+          # passt fails under sudo on 24.04 runners (AppArmor); without it libguestfs uses QEMU's own user network
+          sudo apt-get remove -y passt || true
+
+      - name: The image and the layer from the build job
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/lamina.qcow2
+            work/layer-tree
+            work/layer
+            work/feed
+            work/link
+            work/extras
+            work/wpe-art
+            work/provision.log
+            work/customize.log
+          key: ci-image-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+
+      - name: Settings several tests share
+        run: |
+          mkdir -p out/test
+          printf 'LAMINA_LINK=off\n' > work/override-shipped.conf
+
+      - name: USB stick image (raw, BIOS + UEFI)
+        if: contains(matrix.tests, '4') || contains(matrix.tests, '5')
+        run: |
+          mkdir -p out/usb
+          qemu-img convert -p -O raw work/lamina.qcow2 "out/usb/$IMG.img"
+          ls -las out/usb
+
       - name: "Test boot 1: as shipped, BIOS (the PC is unreachable from GitHub; Lamina Link off in tests 1-5)"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',1,')
+        if: contains(format(',{0},', matrix.tests), ',1,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',1,'))
         run: |
           printf 'LAMINA_LINK=off\n' > work/override-shipped.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 75 --res "$LAMINA_RES" --tag shipped \
@@ -170,7 +357,7 @@ jobs:
             --expect "display: " --expect "audio: ok" --expect "splash shown: Connecting to your PC..." --expect "link: off"
 
       - name: "Test boot 2: fake PC, self-test in all pacing modes, meter + pacing hotkeys, stats report, PIN screen"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',2,')
+        if: contains(format(',{0},', matrix.tests), ',2,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',2,'))
         run: |
           mkdir -p out/test
           python3 build/fakehost.py out/test/stats-posts.jsonl > out/test/fakehost.log 2>&1 &
@@ -188,7 +375,7 @@ jobs:
           PYCHK
 
       - name: "Test boot 2b: adaptive sound delay: low latency that can't hold up switches to classic by itself, and the next session starts in classic"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',2b,')
+        if: contains(format(',{0},', matrix.tests), ',2b,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',2b,'))
         run: |
           printf 'LAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_SELFTEST=20\nLAMINA_SELFTEST_AUDIO_GAP_MS=60\nLAMINA_LINK=off\n' > work/override-audio.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 150 --res "$LAMINA_RES" --override work/override-audio.conf \
@@ -197,21 +384,15 @@ jobs:
             --expect "audio_mode=classic audio_fallbacks=1" --expect "lamina-test: restarting the kiosk" \
             --expect "low latency did not hold up there"
 
-      - name: USB stick image (raw, BIOS + UEFI)
-        run: |
-          mkdir -p out/usb
-          qemu-img convert -p -O raw work/lamina.qcow2 "out/usb/$IMG.img"
-          ls -las out/usb
-
       - name: "Test boot 4: the USB image as a USB stick, UEFI"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',4,')
+        if: contains(format(',{0},', matrix.tests), ',4,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',4,'))
         run: |
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-uefi --uefi --usb \
             --override work/override-shipped.conf \
             --expect "display: " --expect "splash shown: Connecting to your PC..."
 
       - name: "Test boot 4b: the delivery seed (a key written into the image by the delivery PC is taken at the first boot)"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',4b,')
+        if: contains(format(',{0},', matrix.tests), ',4b,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',4b,'))
         run: |
           cp --sparse=always "out/usb/$IMG.img" work/seedtest.img
           printf 'ci-dummy-seed-key-not-a-real-key-0000\n' > work/seedtest.key
@@ -223,7 +404,7 @@ jobs:
           rm -f work/seedtest.img work/seedtest.key
 
       - name: "Test boot 7: the Wi-Fi screen, simulated Wi-Fi (no wired network): list, wrong password, join, hotkey, Esc"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',7,')
+        if: contains(format(',{0},', matrix.tests), ',7,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',7,'))
         run: |
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\n' > work/override-wifi.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 150 --res "$LAMINA_RES" --tag wifi --no-net \
@@ -234,7 +415,7 @@ jobs:
             --expect "Lamina Test (connected" --expect "wifi screen closed (Esc)"
 
       - name: "Test boot 13: a keyboard that cannot be opened yet at start (a real laptop's built-in keyboard while udev is still giving it to group input): lamina-stream opens it once it can, with no udev event, and its keys reach the Wi-Fi screen"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',13,')
+        if: contains(format(',{0},', matrix.tests), ',13,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',13,'))
         run: |
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\n' > work/override-race.conf
           python3 build/vmtest.py work/lamina.qcow2 out/test --seconds 120 --res "$LAMINA_RES" --tag race --no-shots \
@@ -263,7 +444,7 @@ jobs:
           PYRACE
 
       - name: "Test boot 14: the screen's brightness (a simulated backlight): the brightness keys from a device that is not a keyboard step it on the perceptual curve, never below the floor, remembered across a reboot; the sound picks the laptop's codec over an HDMI card that comes first"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',14,')
+        if: contains(format(',{0},', matrix.tests), ',14,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',14,'))
         run: |
           cp --sparse=always work/lamina.qcow2 work/bl.qcow2
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\nLAMINA_BACKLIGHT_SIM=/run/lamina/bl-sim\n' > work/override-bl.conf
@@ -298,7 +479,7 @@ jobs:
           PYBL
 
       - name: "Test boot 15: present latency at fps == refresh: the self-test's 60 fps on a 60 Hz virtual display with a real vblank (vkms), Auto: present p50/p95 latched, and not latched (as before)"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',15,')
+        if: contains(format(',{0},', matrix.tests), ',15,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',15,'))
         # KNOWN FAILING (v0.7.8): the image's kernel has no vkms, so there is no real-vblank display
         # to measure on (build 47566009854: "no KMS display"); latching ships OFF by default
         # (LAMINA_LATCH_US=0) until it is measured on a real panel or a kernel with vkms is used here
@@ -330,7 +511,7 @@ jobs:
           PYLATCH
 
       - name: "Test boot 8: pairing by copying the pattern (fake Lamina Host), then the PIN fallback"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',8,')
+        if: contains(format(',{0},', matrix.tests), ',8,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',8,'))
         run: |
           mkdir -p out/test/pair
           pkill -f build/fakehost.py || true            # test 2's fake PC
@@ -347,7 +528,7 @@ jobs:
           grep -qx allowed out/test/pair/pair-results.txt
 
       - name: "Test boot 9: updates: ignores a tampered manifest, takes the next version (V.1) from a test feed, restarts into it; a broken V.2 goes back to V.1 by itself"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',9,')
+        if: contains(format(',{0},', matrix.tests), ',9,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',9,'))
         env:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: |
@@ -453,7 +634,7 @@ jobs:
           NO_SECRETS_VARS=LAMINA_UPDATE_SIGNING_KEY python3 build/no_secrets.py out/test/diag-*.log
 
       - name: "Test boot 16: updates with the lid closed (v0.7.9): after a wake the feed is checked when the last check is old; a waiting version starts while the lid stays shut (RTC wake, restart, no PC reached, asleep again once confirmed); a broken one goes back to the good one with the lid still shut"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',16,')
+        if: contains(format(',{0},', matrix.tests), ',16,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',16,'))
         env:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: |
@@ -482,7 +663,7 @@ jobs:
           grep -E "update:|layer:|lid:|power: the lid|guard:" out/test/lidupd-markers.log | tail -60
 
       - name: "Test boot 17: the Wi-Fi access point lock over restarts (v0.7.9; simulated Wi-Fi, lamina-netd let run in the VM): set at the first join, still on the profile after the next start's autoconnect, set again at the start after it was taken off"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',17,')
+        if: contains(format(',{0},', matrix.tests), ',17,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',17,'))
         run: |
           mkdir -p out/test
           printf 'LAMINA_LINK=off\nLAMINA_HOST=192.0.2.1\nLAMINA_PC_LABEL=\nLAMINA_UPDATE=off\nLAMINA_DIAG=off\n' > work/override-aplock.conf
@@ -491,7 +672,7 @@ jobs:
           grep -E "lamina-netd|lamina-test" out/test/aplock-journal.log | tail -30
 
       - name: "Test boot 12: extras on the delivered v0.7.0 (no re-import): it takes a layer that lists a signed extra (systemd-sysext); the extra is fetched (one changed byte is refused) and used at once; a broken next version goes back, and the extra is in use again from the start"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',12,')
+        if: contains(format(',{0},', matrix.tests), ',12,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',12,'))
         env:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -561,7 +742,7 @@ jobs:
           PYX
 
       - name: "Test boot 10: the Lamina's mic and camera for calls: a loopback sound card plays a tone with clicks, a test camera (vivid) shows a picture; lamina-calls sends both over our channel to the (fake) PC; numbers only"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',10,')
+        if: contains(format(',{0},', matrix.tests), ',10,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',10,'))
         run: |
           python3 build/callsrecv.py 47910 100 out/test/calls.json out/test/calls-markers.log > out/test/callsrecv.log 2>&1 &
           RECV=$!
@@ -593,7 +774,7 @@ jobs:
           PYCALLS
 
       - name: "Test boot 11: the PC switcher: two fake PCs on a throwaway Lamina Link; Ctrl+Alt+Shift+N steps between them with the PC's name as the label; the choice is remembered over a restart; the first PC online when the remembered one is off; LAMINA_HOST only when no PC is on Lamina Link; one identity throughout"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',11,')
+        if: contains(format(',{0},', matrix.tests), ',11,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',11,'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -709,23 +890,15 @@ jobs:
           print("one identity over 4 starts and every switch; LAMINA_HOST never used while a PC was on Lamina Link")
           PYSW
 
-      - name: Stop the throwaway Lamina Link and the fake PCs
-        if: always()
-        run: |
-          for f in work/sw/*.pid; do if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi; done
-          pkill -f build/fakehost.py || true
-          docker rm -f lamina-link-ci > /dev/null 2>&1 || true
-          rm -rf work/sw work/override-switch.conf work/headscale
-
       - name: "Test boot 5 (info only): USB stick, UEFI with Secure Boot on"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',5,')
+        if: contains(format(',{0},', matrix.tests), ',5,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',5,'))
         continue-on-error: true
         run: |
           python3 build/vmtest.py "out/usb/$IMG.img" out/test --seconds 90 --res "$LAMINA_RES" --tag usb-secureboot --secureboot --usb \
             --override work/override-shipped.conf --expect "display: "
 
       - name: "Test boot 6 (info only): over Lamina Link from GitHub to the PC (needs the PC's lamina-hostlink running)"
-        if: env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',6,')
+        if: contains(format(',{0},', matrix.tests), ',6,') && (env.TESTS == 'all' || contains(format(',{0},', env.TESTS), ',6,'))
         continue-on-error: true
         env:
           CI_KEY: ${{ secrets.LAMINA_LINK_CI_KEY }}
@@ -739,6 +912,14 @@ jobs:
             || { rm -f work/override-link.conf; exit 1; }
           rm -f work/override-link.conf
 
+      - name: Stop the throwaway Lamina Link and the fake PCs
+        if: always()
+        run: |
+          for f in work/sw/*.pid; do if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi; done
+          pkill -f build/fakehost.py || true
+          docker rm -f lamina-link-ci > /dev/null 2>&1 || true
+          rm -rf work/sw work/override-switch.conf work/headscale
+
       - name: "No secrets in anything that is uploaded (the repo is public): no Lamina Link key, no CI secret"
         id: nosecrets
         if: always()
@@ -748,50 +929,17 @@ jobs:
           LAMINA_UPDATE_SIGNING_KEY: ${{ secrets.LAMINA_UPDATE_SIGNING_KEY }}
         run: |
           rm -f work/override-link.conf work/seedtest.img work/seedtest.key
-          python3 build/no_secrets.py out/test out/usb work/provision.log work/customize.log work/feed work/link/out
-
-      - name: Compress USB image
-        run: |
-          cd out/usb
-          xz -T0 -6 -v "$IMG.img"
-          sha256sum "$IMG.img.xz" | tee "$IMG.img.xz.sha256"
-          ls -la
+          python3 build/no_secrets.py out/test
 
       - name: Upload test results
         if: always() && steps.nosecrets.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: test
+          name: test-${{ strategy.job-index }}
           path: |
             out/test/*.png
             out/test/*.log
             out/test/*.txt
-            work/provision.log
-            work/customize.log
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload the Lamina layer package (to publish on the update feed)
-        uses: actions/upload-artifact@v4
-        with:
-          name: layer
-          path: work/feed/
-          retention-days: 14
-
-      - name: Upload Lamina Link binaries (lamina-hostlink.exe for the PC, linkprobe.exe)
-        uses: actions/upload-artifact@v4
-        with:
-          name: link
-          path: |
-            work/link/out/lamina-hostlink.exe
-            work/link/out/linkprobe.exe
-            work/link/out/update-feed
-          retention-days: 14
-
-      - name: Upload USB image (also the source of the VirtualBox .ova)
-        uses: actions/upload-artifact@v4
-        with:
-          name: usb
-          path: out/usb/
-          compression-level: 0
-          retention-days: 7

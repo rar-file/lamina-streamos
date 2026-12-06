@@ -21,7 +21,11 @@ mkdir -p dl work
 [ -f dl/debian.qcow2 ] || curl -fsSL -o dl/debian.qcow2 "$DEB_URL"
 echo "$DEB_SHA512  dl/debian.qcow2" | sha512sum -c -
 # Moonlight engine: moonlight-embedded, built from source for trixie (pure CLI, no GUI).
-bash build/build_me.sh
+if [ "${ME_CACHED:-}" = true ] && [ -d work/me-root ] && [ -s work/me-runtime-packages.txt ]; then
+    echo "engine: as cached for these sources (engine/, build_me.sh)"
+else
+    bash build/build_me.sh
+fi
 
 # Lamina Link (guest/lamina-link): the official Tailscale tarball, pinned, for its systemd unit.
 TS_VER=1.104.7
@@ -32,7 +36,11 @@ rm -rf work/ts-root work/ts; mkdir -p work/ts work/ts-root/etc/systemd/system wo
 tar -C work/ts -xzf dl/tailscale.tgz
 # the daemon + CLI are OUR build (build_link.sh: tailscale.com + link/patches) and go into the
 # Lamina layer; the tarball only provides the systemd unit and its defaults file (base)
-bash build/build_link.sh
+if [ "${LINK_CACHED:-}" = true ] && [ -x work/link/out/tailscaled ] && [ -s work/link/out/lamina-hostlink.exe ]; then
+    echo "Lamina Link: as cached for these sources (link/, hostlink/, build_link.sh; tested when they were built)"
+else
+    bash build/build_link.sh
+fi
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.service" work/ts-root/etc/systemd/system/
 install -m 0644 "work/ts/tailscale_${TS_VER}_amd64/systemd/tailscaled.defaults" work/ts-root/etc/default/tailscaled
 
