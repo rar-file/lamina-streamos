@@ -46,7 +46,10 @@ try:
     started = vm.last("bitrate: network")
     res["stream_start"] = started.split("bitrate: ", 1)[-1]
     if m:
-        check("the stream starts where the line check said", f"starting at {m.group(7)} kbps" in started, started.split("LAMINA ", 1)[-1])
+        # (under the screen's own ceiling: v0.7.10's 10 Mbps at 720p30 even when the line check allows 20)
+        mx = re.search(r"max (\d+)", started)
+        want = min(int(m.group(7)), int(mx.group(1))) if mx else int(m.group(7))
+        check("the stream starts where the line check said", f"starting at {want} kbps" in started, started.split("LAMINA ", 1)[-1])
     time.sleep(20); vm.shot("stream")
     worst = max([int(x) for x in re.findall(r"bitrate=(\d+)", "\n".join(vm.lines_after("stats stream", 0)))] or [0])
     if m:

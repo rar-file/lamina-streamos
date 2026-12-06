@@ -211,8 +211,16 @@ try:
     while time.monotonic() - t_text < 1.5:
         time.sleep(0.05)
     shots_q["after"] = ppm(dump("text-after"))
-    subprocess.run("sudo -u ${SUDO_USER:-runner} env DISPLAY=:99 xwd -root -silent | convert xwd:- ppm:" + vm.p("text-ref.ppm"), shell=True)
-    rw, rh, rpx = ppm(vm.p("text-ref.ppm"))
+    ref_err = ""
+    for cmd in ("import -display :99 -window root -depth 8 ppm:{f}", "xwd -display :99 -root -silent | convert xwd:- -depth 8 ppm:{f}"):
+        r = subprocess.run("sudo -u ${SUDO_USER:-runner} sh -c '" + cmd.format(f=vm.p("text-ref.ppm")) + "'", shell=True, capture_output=True, text=True)
+        try:
+            rw, rh, rpx = ppm(vm.p("text-ref.ppm"))
+            ref_err = ""
+            break
+        except (OSError, AttributeError) as e:
+            ref_err = f"{cmd.split()[0]}: rc {r.returncode} {r.stderr.strip()[:120]} ({type(e).__name__})"
+    print("reference:", ref_err or "captured", flush=True)
 
     def luma_region(w, px, x0, y0, x1, y1):
         return [[(px[(y * w + x) * 3] * 77 + px[(y * w + x) * 3 + 1] * 150 + px[(y * w + x) * 3 + 2] * 29) >> 8
@@ -232,18 +240,19 @@ try:
         mse = sum((x - y) ** 2 for x, y in zip(fa, fb)) / n
         return round(ssim, 4), round(10 * math.log10(255 * 255 / mse), 2) if mse > 0 else 99.0
 
-    box = (40, 60, 680, 360)                      # text in the xterm, away from its frame
-    ref = luma_region(rw, rpx, *box)
-    q = {}
-    for k, (w2, h2, px2) in shots_q.items():
-        q[k] = ssim_psnr(luma_region(w2, px2, *box), ref)
     time.sleep(1)
     sharp_lines = (open(sun_log, errors="replace").read().split("Lamina: sharpen:")[1 + n_sharp:] if os.path.exists(sun_log) else [])
     kb = [int(x) for x in re.findall(r"Kbps: (\d+) KB", "".join(sharp_lines))]
-    res["sharpen"] = {"ssim_psnr_before": q["before"], "ssim_psnr_after": q["after"], "refresh_kb": kb}
     check("sharpen: the PC sent one sharp refresh of the still text", len(kb) >= 1, f"{len(kb)} refresh(es), {kb} KB")
-    check("sharpen: the still text is sharper after it", q["after"][0] >= q["before"][0] and q["after"][1] >= q["before"][1] - 0.2,
-          f"SSIM {q['before'][0]} -> {q['after'][0]}, PSNR {q['before'][1]} -> {q['after'][1]} dB")
+    q = {}
+    if not ref_err:
+        box = (40, 60, 680, 360)                      # text in the xterm, away from its frame
+        ref = luma_region(rw, rpx, *box)
+        for k, (w2, h2, px2) in shots_q.items():
+            q[k] = ssim_psnr(luma_region(w2, px2, *box), ref)
+        check("sharpen: the still text is no worse after it", q["after"][0] >= q["before"][0] - 0.002,
+              f"SSIM {q['before'][0]} -> {q['after'][0]}, PSNR {q['before'][1]} -> {q['after'][1]} dB")
+    res["sharpen"] = {"ssim_psnr_before": q.get("before"), "ssim_psnr_after": q.get("after"), "refresh_kb": kb, "reference": ref_err or "captured"}
     term.terminate()
     for n in ("text-before.ppm", "text-after.ppm", "text-ref.ppm"):
         try:

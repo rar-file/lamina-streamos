@@ -1,11 +1,11 @@
-Lamina: sharpen when still. When no new image has come for 300 ms, one key frame of the
-current picture goes out with 4x the bitrate (4x the VBV, so a 4-frame budget for that frame),
-then the bitrate goes back; again only after the next change and the next still period
-(LAMINA_SHARPEN=0: off). Works with native NVENC and libx264, whose bitrate now also changes
-between two frames.
+Lamina: sharpen when still. When every frame for 300 ms was tiny (nothing changed on the screen),
+one key frame of the current picture goes out with 4x the bitrate (4x the VBV, so a 4-frame
+budget for that frame), then the bitrate goes back; again only after the next change and the next
+still period (LAMINA_SHARPEN=0: off). Works with native NVENC and libx264, whose bitrate now also
+changes between two frames.
 
 diff --git a/src/video.cpp b/src/video.cpp
-index 15e253c..dcbdbee 100644
+index 15e253c..6a188d1 100644
 --- a/src/video.cpp
 +++ b/src/video.cpp
 @@ -451,6 +451,25 @@ namespace video {
@@ -59,23 +59,24 @@ index 15e253c..dcbdbee 100644
      if (encoded_frame.data.empty()) {
        BOOST_LOG(error) << "NvENC returned empty packet";
        return -1;
-@@ -2456,6 +2479,15 @@ namespace video {
+@@ -2456,6 +2479,16 @@ namespace video {
        }
      }
  
-+    // Lamina: sharpen when still. When no new image has come for 300 ms (a still screen), one key
-+    // frame of the current picture is sent with 4x the bitrate (so 4x the VBV: a 4-frame budget for
-+    // that one frame), then the bitrate goes back. Again only after the next change and the next
-+    // still period. LAMINA_SHARPEN=0 turns it off.
++    // Lamina: sharpen when still. When every frame for 300 ms was tiny (under a tenth of a frame's
++    // budget: nothing changed on the screen; captured images may still come), one key frame of the
++    // current picture is sent with 4x the bitrate (so 4x the VBV: a 4-frame budget for that frame),
++    // then the bitrate goes back. Again only after the next change and the next still period.
++    // LAMINA_SHARPEN=0 turns it off.
 +    const bool lamina_sharpen_on = !(std::getenv("LAMINA_SHARPEN") && std::string_view(std::getenv("LAMINA_SHARPEN")) == "0");
-+    auto lamina_last_image = std::chrono::steady_clock::now();
++    std::optional<std::chrono::steady_clock::time_point> lamina_still_since;
 +    bool lamina_sharpened = true;   // nothing to sharpen before the first change
 +    int lamina_cur_kbps = config.bitrate;
 +    int lamina_restore_kbps = 0;    // after a sharpen frame: the bitrate to go back to
      while (true) {
        bool requested_idr_frame = false;
  
-@@ -2466,9 +2498,16 @@ namespace video {
+@@ -2466,9 +2499,16 @@ namespace video {
            lamina_kbps = *kbps;
          }
        }
@@ -92,24 +93,20 @@ index 15e253c..dcbdbee 100644
  
        while (invalidate_ref_frames_events->peek()) {
          if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
-@@ -2488,8 +2527,11 @@ namespace video {
+@@ -2488,6 +2528,7 @@ namespace video {
        std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
  
        // Encode at a minimum FPS to avoid image quality issues with static content
 +      bool lamina_sharpen_now = false;
        if (!requested_idr_frame || images->peek()) {
          if (auto img = images->pop(max_frametime)) {
-+          lamina_last_image = std::chrono::steady_clock::now();
-+          lamina_sharpened = false;
            frame_timestamp = img->frame_timestamp;
-           if (session->convert(*img)) {
-             BOOST_LOG(error) << "Could not convert image"sv;
-@@ -2514,10 +2556,26 @@ namespace video {
+@@ -2514,10 +2555,37 @@ namespace video {
          break;
        }
  
-+      if (lamina_sharpen_on && !lamina_sharpened && !requested_idr_frame &&
-+          std::chrono::steady_clock::now() - lamina_last_image >= 300ms) {
++      if (lamina_sharpen_on && !lamina_sharpened && !requested_idr_frame && lamina_still_since &&
++          std::chrono::steady_clock::now() - *lamina_still_since >= 300ms) {
 +        lamina_sharpened = true;
 +        if (session->set_bitrate(lamina_cur_kbps * 4)) {
 +          session->request_idr_frame();
@@ -124,9 +121,20 @@ index 15e253c..dcbdbee 100644
        }
 +      if (lamina_sharpen_now) {
 +        BOOST_LOG(info) << "Lamina: sharpen: still for "sv
-+                        << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lamina_last_image).count()
++                        << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *lamina_still_since).count()
 +                        << " ms, one key frame at "sv << lamina_cur_kbps * 4 << " Kbps: "sv << lamina_last_bytes / 1024
 +                        << " KB (frame "sv << frame_nr - 1 << ")"sv;
++      } else if (!requested_idr_frame) {
++        // still or not: a frame under a tenth of its budget changed (almost) nothing
++        const std::size_t budget = (std::size_t) lamina_cur_kbps * 1000 / 8 / std::max(1, config.framerate);
++        if (lamina_last_bytes < budget / 10) {
++          if (!lamina_still_since) {
++            lamina_still_since = std::chrono::steady_clock::now();
++          }
++        } else {
++          lamina_still_since.reset();
++          lamina_sharpened = false;   // a change: the next still period gets its refresh
++        }
 +      }
  
        session->request_normal_frame();
