@@ -381,7 +381,9 @@ def lid_update_verdict(ver):
     return ""
 
 
-def sleep_now():
+def sleep_now(plan_update=True):
+    """plan_update=False (the power key, v0.7.13): no update alarm; only the lid's sleep wakes by
+    itself for a waiting version (and goes back to sleep while the lid stays shut)"""
     t0 = time.monotonic()
     say("sleep")
     pc = threading.Thread(target=tell_pc, daemon=True)
@@ -393,7 +395,7 @@ def sleep_now():
     wl = keep_wifi_up()
     mark(f"lid: going to sleep ({(time.monotonic() - t0) * 1000:.0f} ms after the lid closed, stream {session() or 'idle'})"
          + (f"; {wl}" if wl else ""))
-    upd = lid_update_plan()
+    upd = lid_update_plan() if plan_update else ""
     t1 = time.clock_gettime(time.CLOCK_BOOTTIME)          # (counts the time asleep, unlike monotonic)
     try:
         with open("/sys/power/state", "w") as f:       # returns once the machine is awake again
@@ -852,7 +854,7 @@ def main():
                     power_down = 0.0
                     if held < POWER_LONG:
                         mark(f"power key: short press ({held * 1000:.0f} ms): sleeping, as with the lid")
-                        sleep_now()
+                        sleep_now(plan_update=False)
                         power_quiet_until = time.monotonic() + 2   # the press that wakes it is not a new one
         r = [x for x in r if x in fds.values()]
         for fd in r:
