@@ -16,7 +16,7 @@
 usage: feattest_v079.py DISK OUTDIR --override FILE
 Screenshots are of StreamOS showing the runner's virtual screen (a clock) only; the comparison keeps
 numbers, and no screenshot is kept."""
-import argparse, fcntl, glob, json, os, re, select, struct, sys, time
+import argparse, fcntl, glob, json, os, re, select, struct, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from featvm import VM  # noqa: E402
@@ -188,6 +188,68 @@ try:
     ok = all(s["x"] is not None and s["y"] is not None and abs(s["x"] - s["tap"][0]) <= 0.03 and abs(s["y"] - s["tap"][1]) <= 0.03
              and s["down"] >= 1 and s["up"] >= 1 for s in seen)
     check("touch: the PC gets each tap where it was, pressed and released", ok, json.dumps(seen))
+
+    # ------------------------------------------------------------ 4. sharpen when still (v0.7.11)
+    # dense text appears on the PC's screen (an xterm), then nothing moves: the Lamina's picture of
+    # it 0.2 s later (before the PC's sharpen at 0.3 s) and 1.5 s later, each against the PC's own
+    # screen (xwd), as SSIM and PSNR on the text's luma; and what the PC's Sunshine says it sent
+    sun_log = "work/sunshine/sunshine.log"
+    n_sharp = open(sun_log, errors="replace").read().count("Lamina: sharpen:") if os.path.exists(sun_log) else 0
+    try:
+        os.remove("/tmp/lamina-redraw")
+    except OSError:
+        pass
+    term = subprocess.Popen(["sudo", "-u", os.environ.get("SUDO_USER", "runner"), "env", "DISPLAY=:99", "xterm", "-geometry", "110x30+20+20",
+                             "-fa", "Monospace", "-fs", "10", "-e", "sh", "-c",
+                             "cat /etc/services; while [ ! -e /tmp/lamina-redraw ]; do sleep 0.02; done; clear; tac /etc/services | head -40; sleep 600"])
+    time.sleep(4)                                   # the xterm is up and still
+    open("/tmp/lamina-redraw", "w").close()         # the text changes now, then nothing moves
+    t_text = time.monotonic()
+    time.sleep(0.22)
+    shots_q = {}
+    shots_q["before"] = ppm(dump("text-before"))
+    while time.monotonic() - t_text < 1.5:
+        time.sleep(0.05)
+    shots_q["after"] = ppm(dump("text-after"))
+    subprocess.run("sudo -u ${SUDO_USER:-runner} env DISPLAY=:99 xwd -root -silent | convert xwd:- ppm:" + vm.p("text-ref.ppm"), shell=True)
+    rw, rh, rpx = ppm(vm.p("text-ref.ppm"))
+
+    def luma_region(w, px, x0, y0, x1, y1):
+        return [[(px[(y * w + x) * 3] * 77 + px[(y * w + x) * 3 + 1] * 150 + px[(y * w + x) * 3 + 2] * 29) >> 8
+                 for x in range(x0, x1)] for y in range(y0, y1)]
+
+    def ssim_psnr(a, b):
+        import math
+        n = len(a) * len(a[0])
+        fa = [v for row in a for v in row]
+        fb = [v for row in b for v in row]
+        ma, mb = sum(fa) / n, sum(fb) / n
+        va = sum((v - ma) ** 2 for v in fa) / n
+        vb = sum((v - mb) ** 2 for v in fb) / n
+        cov = sum((x - ma) * (y - mb) for x, y in zip(fa, fb)) / n
+        c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+        ssim = ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2))
+        mse = sum((x - y) ** 2 for x, y in zip(fa, fb)) / n
+        return round(ssim, 4), round(10 * math.log10(255 * 255 / mse), 2) if mse > 0 else 99.0
+
+    box = (40, 60, 680, 360)                      # text in the xterm, away from its frame
+    ref = luma_region(rw, rpx, *box)
+    q = {}
+    for k, (w2, h2, px2) in shots_q.items():
+        q[k] = ssim_psnr(luma_region(w2, px2, *box), ref)
+    time.sleep(1)
+    sharp_lines = (open(sun_log, errors="replace").read().split("Lamina: sharpen:")[1 + n_sharp:] if os.path.exists(sun_log) else [])
+    kb = [int(x) for x in re.findall(r"Kbps: (\d+) KB", "".join(sharp_lines))]
+    res["sharpen"] = {"ssim_psnr_before": q["before"], "ssim_psnr_after": q["after"], "refresh_kb": kb}
+    check("sharpen: the PC sent one sharp refresh of the still text", len(kb) >= 1, f"{len(kb)} refresh(es), {kb} KB")
+    check("sharpen: the still text is sharper after it", q["after"][0] >= q["before"][0] and q["after"][1] >= q["before"][1] - 0.2,
+          f"SSIM {q['before'][0]} -> {q['after'][0]}, PSNR {q['before'][1]} -> {q['after'][1]} dB")
+    term.terminate()
+    for n in ("text-before.ppm", "text-after.ppm", "text-ref.ppm"):
+        try:
+            os.remove(vm.p(n))
+        except OSError:
+            pass
 finally:
     vm.stop()
     for n in ("before-loss.ppm", "probe.ppm"):                   # numbers only: no screenshot of the stream kept

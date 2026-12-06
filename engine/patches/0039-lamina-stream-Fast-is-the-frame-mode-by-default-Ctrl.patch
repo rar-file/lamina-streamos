@@ -1,0 +1,56 @@
+From def7c3166960012fc41fc2ec833281087a72e53a Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 13:20:48 +0000
+Subject: [PATCH] lamina-stream: Fast is the frame mode by default;
+ Ctrl+Alt+Shift+S switches Fast <-> Auto only (Smooth is no longer a choice; a
+ remembered Smooth becomes Fast). A cap (battery saver, metered network) is
+ never stored as the network's learned rate
+
+---
+ src/lamina/lm_kiosk.c | 2 ++
+ src/lamina/lm_pacer.c | 9 ++++++---
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index ca06b6a..9c66f21 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -927,6 +927,8 @@ static void abr_load(int max_kbps) {
+ }
+ 
+ static void abr_save(void) {
++  /* never while a cap is on (battery saver, metered network): its 5000 kbps is not the line's */
++  if (abr_max < abr_max_cfg) return;
+   char path[128];
+   abr_path(path, sizeof(path));
+   FILE *f = fopen(path, "w");
+diff --git a/src/lamina/lm_pacer.c b/src/lamina/lm_pacer.c
+index 7488c61..eb38f19 100644
+--- a/src/lamina/lm_pacer.c
++++ b/src/lamina/lm_pacer.c
+@@ -78,8 +78,11 @@ void pacer_load(void) {
+     if (fgets(b, sizeof(b), f)) m = parse_mode(b);
+     fclose(f);
+   }
+-  if (m < 0) m = parse_mode(lm_env("LAMINA_PACING", "auto"));
+-  pacer_set_mode(m < 0 ? LM_PACE_AUTO : m, false);
++  /* v0.7.11: Fast is the default and the hotkey no longer chooses Smooth (the owner prefers
++   * Fast): a remembered Smooth becomes Fast; LAMINA_PACING=smooth in the settings still works */
++  if (m == LM_PACE_SMOOTH) m = LM_PACE_FAST;
++  if (m < 0) m = parse_mode(lm_env("LAMINA_PACING", "fast"));
++  pacer_set_mode(m < 0 ? LM_PACE_FAST : m, false);
+ }
+ 
+ void pacer_set_mode(int mode, bool label) {
+@@ -106,7 +109,7 @@ void lm_show_label(const char *word, int ms) {
+ const char *lm_label_text(void) { return label_word; }
+ 
+ void pacer_cycle(void) {
+-  int next = lm_pace_mode == LM_PACE_FAST ? LM_PACE_SMOOTH : lm_pace_mode == LM_PACE_SMOOTH ? LM_PACE_AUTO : LM_PACE_FAST;
++  int next = lm_pace_mode == LM_PACE_FAST ? LM_PACE_AUTO : LM_PACE_FAST;   /* Ctrl+Alt+Shift+S: Fast <-> Auto only */
+   pacer_set_mode(next, true);
+   lm_mark("pacing: %s", names[next]);
+   FILE *f = fopen(STATE, "w");           /* the choice is remembered across reboots of this install */
+-- 
+2.56.0.windows.3
+

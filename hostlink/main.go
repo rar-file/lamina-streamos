@@ -44,6 +44,10 @@ func main() {
 		lockNowChild() // lock on leave, started by the service in the user's session
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "-fontsmooth" {
+		fontSmoothChild(os.Args[2:]) // the user's font smoothing, started by the service in the user's session
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-dpi" {
 		dpiChild(os.Args[2:]) // the virtual display's zoom, started by the service in the user's session
 		return
@@ -75,6 +79,7 @@ func main() {
 	modeCmd := flag.String("mode-cmd", "", "(not Windows) set this PC's screen to a Lamina's mode: this command is run with W H FPS added (exit 0 = done, 3 = not possible)")
 	vddSettings := flag.String("vdd-settings", "", "(Windows) the virtual display's vdd_settings.xml, to add a Lamina's exact mode")
 	zoomCmd := flag.String("zoom-cmd", "", "how this PC zooms its screen for a Lamina's panel: \"prog args\" + get|set N (default on Windows: the virtual display's own DPI scale; elsewhere -mode-cmd's program + \"zoom\")")
+	clearTypeKeep := flag.Bool("cleartype-keep", false, "(Windows) leave the user's ClearType on while a Lamina streams")
 	zoomOff := flag.Bool("zoom-off", false, "never change this PC's zoom for a Lamina's panel")
 	hostFeed := flag.String("host-update", "link", "Lamina Host's own updates: \"link\" (the update feed on Lamina Link), an http:// URL of a channel folder (tests), or \"off\"")
 	hostChannel := flag.String("host-channel", "host-stable", "the channel of Lamina Host updates")
@@ -170,10 +175,15 @@ func main() {
 		if !*zoomOff {
 			if run := zoomRunner(*zoomCmd, *modeCmd); run != nil {
 				zoom = newZoomer(run)
-				pres.onStart = zoom.started
-				pres.onGone = zoom.gone
 			}
 		}
+		// ClearType off while a Lamina streams (fontsmooth.go; Windows); -cleartype-keep: never
+		var font *fontSmoother
+		if !*clearTypeKeep {
+			font = newFontSmoother(fontSmoothRunner(), filepath.Join(*dir, "cleartype-saved"))
+		}
+		pres.onStart = func(ip string) { zoom.started(ip); font.started(ip) }
+		pres.onGone = func(ip string) { zoom.gone(ip); font.gone(ip) }
 		go pres.run()
 		go watchPeers(lc)
 		// Lamina Host updates itself (the Windows service only; signed; only while no Lamina streams)

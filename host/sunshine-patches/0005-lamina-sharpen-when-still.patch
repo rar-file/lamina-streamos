@@ -1,0 +1,133 @@
+Lamina: sharpen when still. When no new image has come for 300 ms, one key frame of the
+current picture goes out with 4x the bitrate (4x the VBV, so a 4-frame budget for that frame),
+then the bitrate goes back; again only after the next change and the next still period
+(LAMINA_SHARPEN=0: off). Works with native NVENC and libx264, whose bitrate now also changes
+between two frames.
+
+diff --git a/src/video.cpp b/src/video.cpp
+index 15e253c..dcbdbee 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -451,6 +451,25 @@ namespace video {
+      */
+     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
+ 
++    /**
++     * @brief Lamina: change the bitrate between two frames (libx264 reconfigures itself when the
++     * codec context's rates change; the other FFmpeg encoders here do not), with the same VBV in
++     * frames as before.
++     */
++    bool set_bitrate(int kbps) override {
++      auto ctx = avcodec_ctx.get();
++      if (!ctx || !ctx->codec || std::string_view(ctx->codec->name) != "libx264" || ctx->bit_rate <= 0 || kbps <= 0) {
++        return false;
++      }
++      const std::int64_t bps = (std::int64_t) kbps * 1000;
++      if (ctx->rc_buffer_size > 0) {
++        ctx->rc_buffer_size = (int) ((std::int64_t) ctx->rc_buffer_size * bps / ctx->bit_rate);
++      }
++      ctx->rc_max_rate = bps;
++      ctx->bit_rate = bps;
++      return true;
++    }
++
+     ~avcodec_encode_session_t() {
+       // Flush any remaining frames in the encoder if the encoder started up (frame num > 0)
+       if (avcodec_ctx->frame_num > 0 && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+@@ -1817,6 +1836,8 @@ namespace video {
+     }
+   }
+ 
++  static thread_local std::size_t lamina_last_bytes = 0;  ///< Lamina: the size of the last encoded frame (the sharpen log)
++
+   /**
+    * @brief Drain encoded packets from an FFmpeg encoder session.
+    *
+@@ -1895,6 +1916,7 @@ namespace video {
+ 
+       packet->replacements = &session.replacements;
+       packet->channel_data = channel_data;
++      lamina_last_bytes = av_packet->size;
+       packets->raise(std::move(packet));
+     }
+ 
+@@ -1913,6 +1935,7 @@ namespace video {
+    */
+   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+     auto encoded_frame = session.encode_frame(frame_nr);
++    lamina_last_bytes = encoded_frame.data.size();
+     if (encoded_frame.data.empty()) {
+       BOOST_LOG(error) << "NvENC returned empty packet";
+       return -1;
+@@ -2456,6 +2479,15 @@ namespace video {
+       }
+     }
+ 
++    // Lamina: sharpen when still. When no new image has come for 300 ms (a still screen), one key
++    // frame of the current picture is sent with 4x the bitrate (so 4x the VBV: a 4-frame budget for
++    // that one frame), then the bitrate goes back. Again only after the next change and the next
++    // still period. LAMINA_SHARPEN=0 turns it off.
++    const bool lamina_sharpen_on = !(std::getenv("LAMINA_SHARPEN") && std::string_view(std::getenv("LAMINA_SHARPEN")) == "0");
++    auto lamina_last_image = std::chrono::steady_clock::now();
++    bool lamina_sharpened = true;   // nothing to sharpen before the first change
++    int lamina_cur_kbps = config.bitrate;
++    int lamina_restore_kbps = 0;    // after a sharpen frame: the bitrate to go back to
+     while (true) {
+       bool requested_idr_frame = false;
+ 
+@@ -2466,9 +2498,16 @@ namespace video {
+           lamina_kbps = *kbps;
+         }
+       }
++      if (lamina_restore_kbps) {      // the sharpen frame went out: back to the stream's own bitrate
++        session->set_bitrate(lamina_restore_kbps);
++        lamina_restore_kbps = 0;
++      }
+       if (lamina_kbps && !session->set_bitrate(*lamina_kbps)) {
+         BOOST_LOG(warning) << "Lamina: this encoder cannot change its bitrate live"sv;
+       }
++      if (lamina_kbps) {
++        lamina_cur_kbps = *lamina_kbps;
++      }
+ 
+       while (invalidate_ref_frames_events->peek()) {
+         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
+@@ -2488,8 +2527,11 @@ namespace video {
+       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+ 
+       // Encode at a minimum FPS to avoid image quality issues with static content
++      bool lamina_sharpen_now = false;
+       if (!requested_idr_frame || images->peek()) {
+         if (auto img = images->pop(max_frametime)) {
++          lamina_last_image = std::chrono::steady_clock::now();
++          lamina_sharpened = false;
+           frame_timestamp = img->frame_timestamp;
+           if (session->convert(*img)) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+@@ -2514,10 +2556,26 @@ namespace video {
+         break;
+       }
+ 
++      if (lamina_sharpen_on && !lamina_sharpened && !requested_idr_frame &&
++          std::chrono::steady_clock::now() - lamina_last_image >= 300ms) {
++        lamina_sharpened = true;
++        if (session->set_bitrate(lamina_cur_kbps * 4)) {
++          session->request_idr_frame();
++          lamina_sharpen_now = true;
++          lamina_restore_kbps = lamina_cur_kbps;
++        }
++      }
++
+       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+         return;
+       }
++      if (lamina_sharpen_now) {
++        BOOST_LOG(info) << "Lamina: sharpen: still for "sv
++                        << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lamina_last_image).count()
++                        << " ms, one key frame at "sv << lamina_cur_kbps * 4 << " Kbps: "sv << lamina_last_bytes / 1024
++                        << " KB (frame "sv << frame_nr - 1 << ")"sv;
++      }
+ 
+       session->request_normal_frame();
+ 

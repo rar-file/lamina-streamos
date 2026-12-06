@@ -358,7 +358,7 @@ jobs:
       - name: Install tools
         run: |
           for i in 1 2 3; do
-            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils && break
+            timeout 240 sudo apt-get update -qq && timeout 300 sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xterm imagemagick && break
             sleep 5
           done
       - name: Throwaway Lamina Link (Headscale, production version)
