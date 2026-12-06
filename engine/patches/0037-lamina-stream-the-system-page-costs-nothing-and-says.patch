@@ -1,6 +1,6 @@
-From 5562559060ecb3e540c79ae531d3a98bed73c1a5 Mon Sep 17 00:00:00 2001
+From 9ec254b4963d403fa667c767bc40af0f5b9370cc Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
-Date: Sun, 6 Dec 2026 11:00:00 +0000
+Date: Sun, 6 Dec 2026 11:06:36 +0000
 Subject: [PATCH 37/38] lamina-stream: the system page costs nothing and says
  why the PC's numbers are missing. Each caller of the process CPU reading
  keeps its own window (the 5 s stats line measured the microseconds after the
@@ -14,16 +14,17 @@ Subject: [PATCH 37/38] lamina-stream: the system page costs nothing and says
  1 file changed, 37 insertions(+), 15 deletions(-)
 
 diff --git a/src/lamina/lm_stats.c b/src/lamina/lm_stats.c
-index 3269cad..20d1ba8 100644
+index 3269cad..7fd9788 100644
 --- a/src/lamina/lm_stats.c
 +++ b/src/lamina/lm_stats.c
-@@ -280,17 +280,21 @@ void stats_first_frame(void) {
+@@ -280,17 +280,22 @@ void stats_first_frame(void) {
    first_frame_uptime = ts.tv_sec + ts.tv_nsec / 1e9;
  }
  
 -/* lamina-stream's own CPU (all threads, % of one core) since the last call, and its RSS */
 -static void proc_usage(double *cpu_pct, double *rss_mb) {
 -  static uint64_t last_cpu, last_wall;
++typedef struct { uint64_t cpu, wall; } proc_win;   /* one caller's window for proc_usage */
 +/* lamina-stream's own CPU (all threads, % of one core) since this caller's last call, and its RSS.
 + * Each caller keeps its own window (the 5 s stats line and the system page): with one shared
 + * window, the stats line measured the few microseconds since the page's call a moment before in
@@ -45,12 +46,11 @@ index 3269cad..20d1ba8 100644
    *rss_mb = -1;
    FILE *f = fopen("/proc/self/statm", "r");
    if (f) {
-@@ -444,14 +448,16 @@ static double estimate(const struct avg *s, double rtt) {
+@@ -444,14 +449,15 @@ static double estimate(const struct avg *s, double rtt) {
    return rtt + s->host + s->xfer + s->queue + s->decode + s->render + s->buffer + s->present + 500.0 / stream_fps;
  }
  
 -static void proc_usage(double *cpu_pct, double *rss_mb);
-+typedef struct { uint64_t cpu, wall; } proc_win;
 +static void proc_usage(proc_win *pw, double *cpu_pct, double *rss_mb);
 +static proc_win page_pw, log_pw;
  

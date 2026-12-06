@@ -1,6 +1,6 @@
-From 63942976b218b86be4b59fcad856375c06f48202 Mon Sep 17 00:00:00 2001
+From a4e43100e064129bc65b6772f7845e586fa8c31b Mon Sep 17 00:00:00 2001
 From: Lamina <dev@lamina.invalid>
-Date: Sun, 6 Dec 2026 11:00:00 +0000
+Date: Sun, 6 Dec 2026 11:06:36 +0000
 Subject: [PATCH 38/38] lamina-stream: full quality on a good line, the PC's
  colours as they are, the battery saver on screen. The ceiling is the screen's
  own (20 Mbps at 1080p60, by pixels and frame rate) unless LAMINA_BITRATE is
