@@ -127,6 +127,25 @@ def lid_devices():
     return sorted(out)
 
 
+KEY_POWER, EV_KEY = 116, 0x01
+POWER_LONG = 4.0                           # held this long: power off; shorter: sleep (v0.7.13)
+
+
+def power_devices():
+    """input devices with a power key (KEY_POWER in the 'key' capability bitmap)"""
+    out = []
+    for cap in glob.glob("/sys/class/input/event*/device/capabilities/key"):
+        try:
+            words = open(cap).read().split()
+        except OSError:
+            continue
+        bit = KEY_POWER
+        idx = len(words) - 1 - bit // 64
+        if idx >= 0 and int(words[idx], 16) & (1 << (bit % 64)):
+            out.append("/dev/input/" + cap.split("/")[4])
+    return sorted(out)
+
+
 def lid_closed(fd):
     buf = bytearray(8)
     try:
@@ -721,8 +740,8 @@ def hold_lid():
     """logind leaves the lid to us while this inhibitor lives (it ends with us: our child, and
     PR_SET_PDEATHSIG)"""
     try:
-        return subprocess.Popen(["systemd-inhibit", "--what=handle-lid-switch", "--mode=block",
-                                 "--who=lamina-power", "--why=Lamina sleeps and resumes on the lid itself",
+        return subprocess.Popen(["systemd-inhibit", "--what=handle-lid-switch:handle-power-key", "--mode=block",
+                                 "--who=lamina-power", "--why=Lamina sleeps and resumes on the lid and the power key itself",
                                  "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 preexec_fn=lambda: __import__("ctypes").CDLL(None).prctl(1, 9))
     except OSError as e:
@@ -748,6 +767,9 @@ def main():
     if state == "sleep":                       # we died between "sleep" and "awake": it is awake now
         say("awake")
     fds = {}
+    pfds = {}                                  # power key devices (v0.7.13: short press = sleep)
+    power_down = 0.0                           # when the power key went down (0 = up)
+    power_quiet_until = 0.0
     last_scan = 0.0
     lidup = None                               # (version, since) of a restart into it with the lid closed
     try:
@@ -789,6 +811,13 @@ def main():
                 pass
         if time.monotonic() - last_scan > 3:           # lid devices can appear later (and in tests)
             last_scan = time.monotonic()
+            for dev in power_devices():
+                if dev not in pfds:
+                    try:
+                        pfds[dev] = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                        mark(f"power key: watching {dev} (short press: sleep; held {POWER_LONG:.0f} s: power off)")
+                    except OSError as e:
+                        mark(f"power key: cannot open {dev}: {e}")
             for dev in lid_devices():
                 if dev not in fds:
                     try:
@@ -796,10 +825,36 @@ def main():
                         mark(f"lid: watching {dev} ({'closed' if lid_closed(fds[dev]) else 'open'})")
                     except OSError as e:
                         mark(f"lid: cannot open {dev}: {e}")
-        if not fds:
+        if power_down and time.monotonic() - power_down >= POWER_LONG:
+            mark(f"power key: held {POWER_LONG:.0f} s: powering off")
+            power_down = 0.0
+            subprocess.run(["systemctl", "poweroff"], timeout=30)
+        if not fds and not pfds:
             time.sleep(3)
             continue
-        r, _, _ = select.select(list(fds.values()), [], [], 3)
+        r, _, _ = select.select(list(fds.values()) + list(pfds.values()), [], [], 0.25 if power_down else 3)
+        for fd in [x for x in r if x in pfds.values()]:
+            try:
+                data = os.read(fd, EVENT.size * 64)
+            except OSError:
+                for k, v in list(pfds.items()):
+                    if v == fd:
+                        os.close(fd); del pfds[k]
+                continue
+            for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                _, _, typ, code, value = EVENT.unpack_from(data, i)
+                if typ != EV_KEY or code != KEY_POWER or time.monotonic() < power_quiet_until:
+                    continue
+                if value == 1 and not power_down:
+                    power_down = time.monotonic()
+                elif value == 0 and power_down:
+                    held = time.monotonic() - power_down
+                    power_down = 0.0
+                    if held < POWER_LONG:
+                        mark(f"power key: short press ({held * 1000:.0f} ms): sleeping, as with the lid")
+                        sleep_now()
+                        power_quiet_until = time.monotonic() + 2   # the press that wakes it is not a new one
+        r = [x for x in r if x in fds.values()]
         for fd in r:
             try:
                 data = os.read(fd, EVENT.size * 64)

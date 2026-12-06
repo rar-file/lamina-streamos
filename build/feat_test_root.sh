@@ -150,6 +150,21 @@ def loss(pct, secs):
     time.sleep(float(secs))
     sh("tc qdisc change dev ifb0 root netem loss 0% limit 10000")
 
+# v0.7.13: a power key ("powerkey SECONDS": held that long), made at its first use
+pkfd = None
+def powerkey(secs):
+    global pkfd
+    if pkfd is None:
+        pkfd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(pkfd, UI_SET_EVBIT, 1)
+        fcntl.ioctl(pkfd, 0x40045565, 116)            # UI_SET_KEYBIT, KEY_POWER
+        fcntl.ioctl(pkfd, UI_DEV_SETUP, struct.pack("HHHH80sI", 0x19, 0x4C41, 0x0003, 1, b"Lamina test power key", 0))
+        fcntl.ioctl(pkfd, UI_DEV_CREATE)
+        time.sleep(4)                                  # lamina-power looks for new devices every 3 s
+    os.write(pkfd, struct.pack("qqHHi", 0, 0, 1, 116, 1) + struct.pack("qqHHi", 0, 0, 0, 0, 0))
+    time.sleep(secs)
+    os.write(pkfd, struct.pack("qqHHi", 0, 0, 1, 116, 0) + struct.pack("qqHHi", 0, 0, 0, 0, 0))
+
 port = "/dev/virtio-ports/lamina.ctl"
 while True:
     while not os.path.exists(port):
@@ -172,6 +187,8 @@ while True:
                         lid(0)
                     elif w[:1] == ["battery"] and len(w) == 3:
                         open("/run/lamina-test/battery", "w").write(f"{int(w[1])} {w[2]}\n")
+                    elif w[:1] == ["powerkey"] and len(w) == 2:
+                        threading.Thread(target=powerkey, args=(float(w[1]),), daemon=True).start()
                     elif w[:1] == ["tap"] and len(w) == 3 and tfd is not None:
                         tap(float(w[1]), float(w[2]))
                     elif w[:1] == ["pause"] and len(w) == 2:

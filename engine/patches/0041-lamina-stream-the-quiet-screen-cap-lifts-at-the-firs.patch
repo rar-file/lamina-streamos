@@ -1,0 +1,42 @@
+From ca079e0ecba33e1c91497df49749b018676f88b0 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 21:31:30 +0000
+Subject: [PATCH] lamina-stream: the quiet-screen cap lifts at the first key or
+ mouse input after 3 s without any, before the picture moves (the Windows lock
+ screen's PIN panel sliding up stuttered under the cap)
+
+---
+ src/lamina/lm_kiosk.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index 2685467..70e0eff 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -1558,10 +1558,21 @@ static void stream_once(PSERVER_DATA server, PCONFIGURATION cfg, const char *nam
+         if (seen_t0 != t0) { seen_t0 = t0; low_on = false; quiet_since = 0; rx_t = 0; }   /* a new stream */
+         if (!rx_t || now < rx_t) { rx_t = now; rx_last = lm_rx_bytes; }
+         lm_big_frame_bytes = (unsigned)(low_kbps * 1000ull / 8 / (cfg->stream.fps > 0 ? cfg->stream.fps : 60) * 8 / 10);
+-        if (low_on && lm_big_frame_us > low_since) {
++        /* v0.7.13: the first key or mouse input after 3 s without any lifts it too, before the
++         * picture moves: the PC gets the full rate for the first frames of what the input starts
++         * (the Windows lock screen's PIN panel sliding up stuttered under the cap) */
++        static unsigned long long seen_input;
++        bool first_input = false;
++        unsigned long long in_us = evdev_last_input_us;
++        if (in_us != seen_input) {
++          first_input = seen_input && in_us - seen_input >= 3000000ull;
++          seen_input = in_us;
++        }
++        if (low_on && (lm_big_frame_us > low_since || (first_input && in_us > low_since))) {
+           low_on = false;
+           quiet_since = 0;
+-          if (LiLaminaSetBitrate(abr_cur) == 0) lm_mark("bitrate: motion: back to %d kbps at once", abr_cur);
++          if (LiLaminaSetBitrate(abr_cur) == 0)
++            lm_mark("bitrate: %s: back to %d kbps at once", lm_big_frame_us > low_since ? "motion" : "input after a pause", abr_cur);
+         }
+         if (now - rx_t >= 500000ull) {
+           double used = (double)(lm_rx_bytes - rx_last) * 8.0 / ((now - rx_t) / 1e6) / 1000.0;   /* kbps */
+-- 
+2.56.0.windows.3
+

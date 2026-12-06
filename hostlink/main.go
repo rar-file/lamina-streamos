@@ -194,6 +194,11 @@ func main() {
 		pres.onGone = func(ip string) { zoom.gone(ip); font.gone(ip) }
 		go pres.run()
 		go watchPeers(lc)
+		// the logs readable without an administrator (publiclogs.go; the service only)
+		if inService {
+			go publicLogs(filepath.Join(filepath.Dir(filepath.Dir(*dir)), "logs-public"),
+				map[string]string{"sunshine.log": *sunLog, "hostlink.log": lf})
+		}
 		// Lamina Host updates itself (the Windows service only; signed; only while no Lamina streams)
 		if *hostFeed != "off" && inService {
 			exe, _ := os.Executable()

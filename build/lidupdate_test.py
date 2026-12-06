@@ -11,6 +11,7 @@ next version, then X, a broken one).
      reaches no PC, G is confirmed, and it sleeps again
   4. lid opened: G downloads X; lid closed: it restarts into X, X fails its check, the old G comes
      back by itself, and it sleeps again, the lid shut all along; the failed X is never planned again
+  5. the power key: a short press sleeps (as the lid), held 4 s powers off (v0.7.13)
 
 usage: lidupdate_test.py DISK OUTDIR OVERRIDE V G X AFTER
 Writes OUTDIR/lidupd-markers.log, -serial.log, -timeline.txt and lidupd-results.json. No screenshots
@@ -162,6 +163,19 @@ try:
         fail(f"the failed v{X} was planned again")
     res["steps"].append([round(vm.T(), 1), f"the failed v{X} is not planned again"])
     open_lid()
+
+    # v0.7.13: the power key. A short press (the VM's own ACPI power button) sleeps, as the lid
+    # does; held 4 s (a test power key) powers off
+    time.sleep(5)
+    vm.qmp("system_powerdown")
+    need("power key: short press", 30)
+    asleep("the power key's short press")
+    time.sleep(3)
+    vm.qmp("system_wakeup")
+    need("lid: awake", 30)
+    time.sleep(4)
+    vm.send("powerkey 5")
+    need("power key: held 4 s: powering off", 40)
 finally:
     vm.stop()
     json.dump(res, open(os.path.join(out, "lidupd-results.json"), "w"), indent=1)
