@@ -1,0 +1,38 @@
+name: measure-codecs
+
+# H.264 vs HEVC 4:2:0 at 5, 10 and 20 Mbps, 1080p60, synthetic content only (build/measure_codecs.sh).
+# A measurement: nothing here is shipped and no default changes from it.
+on:
+  push:
+    branches: [measure/codecs]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: FFmpeg with libvmaf, x264 and x265 (static build; its sha256 is kept with the results)
+        run: |
+          mkdir -p dl out/measure
+          curl -fsSL -o dl/ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz
+          sha256sum dl/ffmpeg.tar.xz | tee out/measure/ffmpeg-sha256.txt
+          tar -xJf dl/ffmpeg.tar.xz -C dl
+          echo "FFMPEG=$(ls -d $PWD/dl/ffmpeg-*/bin)/ffmpeg" >> "$GITHUB_ENV"
+          echo "FFPROBE=$(ls -d $PWD/dl/ffmpeg-*/bin)/ffprobe" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq fonts-dejavu-core time > /dev/null
+          nproc; lscpu | grep 'Model name'
+      - name: Measure
+        run: bash build/measure_codecs.sh out/measure
+      - name: Table
+        if: always()
+        run: column -s, -t out/measure/results.csv || cat out/measure/results.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure-codecs
+          path: out/measure/
+          retention-days: 14
