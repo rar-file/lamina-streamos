@@ -1,0 +1,47 @@
+From 488f7302bc68d99d9905ae748e22884f1f037cf0 Mon Sep 17 00:00:00 2001
+From: Lamina <dev@lamina.invalid>
+Date: Sun, 6 Dec 2026 01:35:50 +0000
+Subject: [PATCH] lamina-stream: one PC online is the one in use.
+ Ctrl+Alt+Shift+N with one PC online says 'no other PC online, staying' and
+ keeps the first-online choice (it re-picked the same PC as 'next' and
+ remembered it when the PC in use had no name yet); and the first pick waits
+ up to 2 s for Lamina Link's list when only its one-PC file is there yet, so
+ it says which PC and why (v0.7.9 starts sooner: release build 47591016413,
+ test 11)
+
+---
+ src/lamina/lm_kiosk.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/lamina/lm_kiosk.c b/src/lamina/lm_kiosk.c
+index e932130..b3dd3d0 100644
+--- a/src/lamina/lm_kiosk.c
++++ b/src/lamina/lm_kiosk.c
+@@ -576,6 +576,7 @@ static void hotkey(int key) {
+     bool other = false;
+     for (int i = 0; i < n; i++)
+       if (strcmp(pcs[i].node, pc_node_now)) other = true;
++    if (n <= 1) other = false;  /* one PC online is the one in use, named or not (v0.7.9 test 11) */
+     if (!other) {           /* no other PC online: stay, and say which PC this is */
+       lm_show_label(*pc_label_now ? pc_label_now : "your PC", 2000);
+       lm_mark("pc: Ctrl+Alt+Shift+N: no other PC online (%d), staying", n < 0 ? 0 : n);
+@@ -1702,6 +1703,16 @@ int lamina_kiosk_main(int argc, char *argv[]) {
+       last_host[0] = 0;
+     }
+     char link[64] = "", node[96] = "";
++    static int list_waits;
++    if (!pc_pick(link, sizeof(link), node, sizeof(node)) && access("/run/lamina/link-host", F_OK) == 0 &&
++        access("/run/lamina/link-hosts", F_OK) != 0 && list_waits < 10) {
++      /* lamina-link writes its one PC a moment before the list of all of them: wait for the list
++       * (up to 2 s), so the pick says which PC and why (v0.7.9 boots sooner and read the one PC
++       * first: release build 47591016413, test 11) */
++      list_waits++;
++      usleep(200000);
++      continue;
++    }
+     if (!pc_pick(link, sizeof(link), node, sizeof(node))) {
+       FILE *lf = fopen("/run/lamina/link-host", "r");  /* no list (older lamina-link): its one PC */
+       if (lf) {
+-- 
+2.56.0.windows.3
+
