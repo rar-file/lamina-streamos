@@ -47,5 +47,9 @@ and applies the patches below, in order. Nothing else of Sunshine is changed or 
         that frame), then the bitrate goes back; again only after the next change and the next
         still period. LAMINA_SHARPEN=0 turns it off. Native NVENC and libx264 (whose bitrate now
         also changes between two frames, through FFmpeg's own reconfiguration).
+  0007  NVENC rate control: VBR capped at the bitrate (maxBitRate = averageBitRate, the same
+        one-frame VBV) instead of CBR. H.264 CBR padded every frame up to the bitrate: a typing
+        screen went out at the full 20 Mbps (GTX 1660 Super: 20000 kbps CBR, 117 kbps VBR; with
+        motion 18.8 Mbps VBR; no slower to encode). LAMINA_NVENC_CBR=1 brings CBR back.
 Status: prototype, tested only as a second Sunshine instance beside the PC's own (own config
 folder, port offset, a second lamina-hostlink node). It does not replace the installed Sunshine.

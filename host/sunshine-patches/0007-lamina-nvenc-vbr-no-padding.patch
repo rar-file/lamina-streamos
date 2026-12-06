@@ -1,0 +1,43 @@
+Lamina: NVENC VBR capped at the bitrate instead of CBR (maxBitRate = averageBitRate, the same
+one-frame VBV). H.264 CBR pads every frame up to the bitrate: a typing screen went out at the full
+20 Mbps (GTX 1660 Super: 20000 kbps CBR, 117 kbps VBR; with motion 18.8 Mbps VBR; no slower to
+encode). LAMINA_NVENC_CBR=1 brings CBR back.
+
+diff --git a/src/nvenc/nvenc_base.cpp b/src/nvenc/nvenc_base.cpp
+index dfbaadd..05fee4f 100644
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -6,6 +6,8 @@
+ #include "nvenc_base.h"
+ 
+ // standard includes
++#include <cstdlib>
++#include <string_view>
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -259,7 +261,13 @@ namespace NVENC_NAMESPACE {
+   ) {
+     enc_config.gopLength = NVENC_INFINITE_GOPLENGTH;
+     enc_config.frameIntervalP = 1;
+-    enc_config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
++    // Lamina: VBR capped at the bitrate (maxBitRate = averageBitRate, the same one-frame VBV), not
++    // CBR: H.264 CBR pads every frame up to the bitrate, so a typing screen went out at the full
++    // 20 Mbps (measured on a GTX 1660 Super: 20000 kbps CBR, 117 kbps VBR; with motion 18.8 Mbps
++    // VBR, and no slower to encode). LAMINA_NVENC_CBR=1: the old CBR.
++    enc_config.rcParams.rateControlMode = (std::getenv("LAMINA_NVENC_CBR") && std::string_view(std::getenv("LAMINA_NVENC_CBR")) == "1") ?
++                                            NV_ENC_PARAMS_RC_CBR :
++                                            NV_ENC_PARAMS_RC_VBR;
+     enc_config.rcParams.zeroReorderDelay = 1;
+     enc_config.rcParams.enableLookahead = 0;
+     enc_config.rcParams.lowDelayKeyFrameScale = 1;
+@@ -275,6 +283,9 @@ namespace NVENC_NAMESPACE {
+ 
+     enc_config.rcParams.enableAQ = config.adaptive_quantization;
+     enc_config.rcParams.averageBitRate = client_config.bitrate * 1000;
++    if (enc_config.rcParams.rateControlMode == NV_ENC_PARAMS_RC_VBR) {
++      enc_config.rcParams.maxBitRate = enc_config.rcParams.averageBitRate;   // never above the bitrate
++    }
+     if (get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
+       enc_config.rcParams.vbvBufferSize = client_config.bitrate * 1000 / client_config.framerate;
+       if (config.vbv_percentage_increase > 0) {
