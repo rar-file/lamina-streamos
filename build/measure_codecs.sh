@@ -17,7 +17,7 @@ FF=${FFMPEG:-ffmpeg}
 FONT=$(fc-match -f '%{file}' monospace 2>/dev/null || echo /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf)
 
 # --- synthetic clips, 10 s, 1080p60, yuv420p
-# desktop: windows on a flat background, small text scrolling in one, a pointer moving, a clock
+# desktop: windows on a flat background, small text scrolling in one, a clock
 "$FF" -hide_banner -loglevel error -y -f lavfi -i "color=c=0x2c2d30:s=1920x1080:r=60:d=10" -vf "\
 drawbox=x=120:y=90:w=1100:h=820:color=0xf4f4f4:t=fill,\
 drawbox=x=1280:y=90:w=520:h=520:color=0xffffff:t=fill,\
