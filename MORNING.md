@@ -1,10 +1,23 @@
 # Where StreamOS and Lamina Host stand (6 Dec 2026)
 
-Software work is stopped by the owner's decision after StreamOS v0.7.10, the last release. Nothing is
-running.
+Software work is stopped by the owner's decision after StreamOS v0.7.11 and Lamina Host 0.2.3, the
+last update. Nothing is running.
 
 ## Shipped
 
+- **StreamOS v0.7.11**, stable feed (build 47654622703; robot run 47662777132 confirmed it from
+  v0.7.0 and v0.7.5):
+  - Fast is the default frame mode, and Ctrl+Alt+Shift+S switches Fast and Auto only.
+  - A battery saver's or metered network's cap is never learned as the line's rate.
+- **Lamina Host 0.2.3**, host-stable (installer CI 47663987994):
+  - ClearType is off (greyscale) while a Lamina streams. The user's own setting comes back when the
+    last Lamina has gone, or at the next start after a crash. CI saw all three.
+  - NVENC preset P4, spatial AQ and a quarter-resolution first pass. On a GTX 1660 Super this cost
+    3.4 ms per 1080p frame, against 2.2 ms for P1 without AQ; an RTX should be faster.
+  - "Sharpen when still" (Sunshine patch 0006) ships OFF; LAMINA_SHARPEN=1 turns it on. Measured
+    on still text it gained next to nothing: SSIM 0.9986 -> 0.9987, PSNR +0.1 dB, for a 38 KB key
+    frame. Its key frame also read as motion to the battery saver's switch, which waits for a still
+    moment.
 - **StreamOS v0.7.10**, stable feed (build 47644478776; robot run 47646912857 confirmed it from v0.7.0 and v0.7.5):
   - The backlight is found when it comes late: lamina-power looks again every second for 30 s and
     at each brightness key. On the ThinkPad, v0.7.9 started before amdgpu_bl0 existed.
@@ -48,6 +61,10 @@ running.
 
 ## Pending
 
+0. **CI (Windows, software encoder) at 1920x1200@75**: v0.7.11's main session ran at 19 fps, with
+   the Lamina converting most of each frame (43-46 ms). The likely cause is the software encoder
+   still refining at v0.7.10's higher ceiling (27.7 Mbps at that mode), since frame 1 converted in
+   14.5 ms. The ThinkPad on v0.7.10 against the owner's NVENC PC: 54 fps, 1.2 ms per frame.
 1. **HEVC for weak lines**: worth it only when the line holds under 10 Mbps. The client would need
    to advertise HEVC with H.264 as the fallback; HEVC decode is about 1-3 ms per frame in software
    here, and VCN2 / RK3576 decode it in hardware.
